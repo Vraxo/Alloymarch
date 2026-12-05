@@ -221,7 +221,6 @@ export type EffectKind =
   | "explosion"
   | "beam"
   | "intercept"
-  | "build"
   | "death"
   | "repair";
 

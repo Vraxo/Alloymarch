@@ -1291,7 +1291,7 @@ select.text-input {
 
 .command-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
   gap: 7px;
   overflow-y: auto;
   flex: 1 1 auto;
@@ -1309,13 +1309,13 @@ select.text-input {
 
 .cmd-btn {
   position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: center;
-  gap: 2px;
-  height: 52px;
-  padding: 6px 9px;
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  grid-template-rows: 1fr auto;
+  column-gap: 8px;
+  align-items: center;
+  height: 56px;
+  padding: 6px 8px;
   background: linear-gradient(180deg, #22262b, #171a1e);
   border: 1px solid #34393e;
   color: var(--text);
@@ -1337,23 +1337,50 @@ select.text-input {
 }
 
 .cmd-icon {
-  font-family: var(--font-mono);
-  font-size: 8px;
-  letter-spacing: 0.1em;
+  grid-row: 1 / span 2;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 3px;
   color: var(--accent-bright);
-  border: 1px solid rgba(240, 138, 72, 0.35);
-  padding: 1px 4px;
+  background: radial-gradient(circle at 40% 30%, rgba(240, 138, 72, 0.18), rgba(0, 0, 0, 0.28));
+  border: 1px solid rgba(240, 138, 72, 0.3);
+}
+
+.cmd-icon svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.7));
+}
+
+.cmd-icon-building {
+  color: var(--amber);
+  border-color: rgba(239, 182, 74, 0.32);
+  background: radial-gradient(circle at 40% 30%, rgba(239, 182, 74, 0.16), rgba(0, 0, 0, 0.28));
+}
+
+.cmd-icon-action {
+  color: #cbd4dc;
+  border-color: rgba(203, 212, 220, 0.24);
+  background: radial-gradient(circle at 40% 30%, rgba(203, 212, 220, 0.1), rgba(0, 0, 0, 0.28));
 }
 
 .cmd-name {
+  grid-column: 2;
+  align-self: end;
   font-size: 10.5px;
-  white-space: nowrap;
+  line-height: 1.15;
+  color: var(--text);
+  white-space: normal;
   overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 100%;
+  max-height: 2.3em;
 }
 
 .cmd-cost {
+  grid-column: 2;
+  align-self: start;
   font-family: var(--font-mono);
   font-size: 8.5px;
   color: var(--amber);
@@ -1361,10 +1388,17 @@ select.text-input {
 }
 
 .cmd-btn.short {
+  grid-template-columns: 26px minmax(0, 1fr);
+  grid-template-rows: 1fr;
   height: 40px;
-  flex-direction: row;
   align-items: center;
-  gap: 8px;
+}
+
+.cmd-btn.short .cmd-icon {
+  grid-row: 1;
+  width: 26px;
+  height: 26px;
+  padding: 2px;
 }
 
 .cmd-row {
@@ -1379,7 +1413,7 @@ select.text-input {
 
 .cmd-btn.wide {
   grid-column: span 2;
-  height: 44px;
+  height: 50px;
 }
 
 .queue-strip {
@@ -1390,8 +1424,8 @@ select.text-input {
 }
 
 .queue-item {
-  width: 34px;
-  height: 34px;
+  width: 38px;
+  height: 38px;
   border: 1px solid #3a3f45;
   background: #14171a;
   cursor: pointer;
@@ -1405,10 +1439,13 @@ select.text-input {
   border-color: var(--danger);
 }
 
-.queue-code {
-  font-family: var(--font-mono);
-  font-size: 8px;
-  color: var(--muted);
+.queue-icon {
+  grid-row: auto;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  background: none;
 }
 
 .queue-bar {
@@ -1682,7 +1719,7 @@ select.text-input {
   }
 
   .command-grid {
-    grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
   }
 
   .alert-list {

@@ -665,8 +665,8 @@ export class App {
     const controls = el("section", "panel controls-panel");
     controls.append(el("div", "panel-tag", "CONTROLS"));
     const rows: [string, string][] = [
-      ["Left click / drag", "Select unit or box-select"],
-      ["Right click", "Move · attack · assist construction · set rally"],
+      ["Left click / drag", "Select · click ground to move · drag to box-select"],
+      ["Right click", "Attack · assist construction · repair · set rally"],
       ["Double right click / A", "Attack-move"],
       ["S / H", "Stop / hold position"],
       ["Ctrl/Alt + 1-9", "Assign control group"],

@@ -9,6 +9,7 @@ import type {
   MatchMap,
   Projectile,
   TeamId,
+  UnitState,
   Vec2
 } from "../../game/types";
 import { createTerrain, type TerrainView } from "./terrain";
@@ -41,6 +42,9 @@ interface EntityVisual {
   ghost: boolean;
   scaffold: THREE.Object3D | null;
   height: number;
+  /** Solid materials, faded while the structure is under construction. */
+  buildMaterials: THREE.MeshStandardMaterial[];
+  buildAlpha: number;
 }
 
 interface ProjectileVisual {
@@ -79,6 +83,16 @@ export class BattleScene {
   private readonly projectiles = new Map<number, ProjectileVisual>();
   private readonly effectVisuals = new Map<number, EffectVisual>();
   private readonly selectionRings = new Map<number, THREE.Mesh>();
+  private readonly buildBeamCapacity = 96;
+  private readonly buildBeams: THREE.InstancedMesh;
+  private readonly beamMatrix = new THREE.Matrix4();
+  private readonly beamQuaternion = new THREE.Quaternion();
+  private readonly beamStart = new THREE.Vector3();
+  private readonly beamEnd = new THREE.Vector3();
+  private readonly beamDirection = new THREE.Vector3();
+  private readonly beamMid = new THREE.Vector3();
+  private readonly beamScale = new THREE.Vector3();
+  private readonly beamUp = new THREE.Vector3(0, 1, 0);
   private readonly fogCanvas: HTMLCanvasElement;
   private readonly fogTexture: THREE.CanvasTexture;
   private readonly fogMesh: THREE.Mesh;
@@ -137,6 +151,22 @@ export class BattleScene {
     this.scene.add(this.projectileLayer);
     this.scene.add(this.effectLayer);
     this.scene.add(this.selectionLayer);
+
+    this.buildBeams = new THREE.InstancedMesh(
+      new THREE.CylinderGeometry(1, 1, 1, 6, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: 0xffc47a,
+        transparent: true,
+        opacity: 0.8,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      }),
+      this.buildBeamCapacity
+    );
+    this.buildBeams.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.buildBeams.frustumCulled = false;
+    this.buildBeams.count = 0;
+    this.scene.add(this.buildBeams);
 
     this.fogCanvas = document.createElement("canvas");
     this.fogCanvas.width = map.width * 2;
@@ -364,6 +394,7 @@ export class BattleScene {
     for (const [id, visual] of this.entities) {
       if (alive.has(id)) continue;
       this.entityLayer.remove(visual.group);
+      for (const material of visual.buildMaterials) material.dispose();
       disposeGroup(visual.group, false);
       this.entities.delete(id);
       const ring = this.selectionRings.get(id);
@@ -375,6 +406,7 @@ export class BattleScene {
       }
     }
 
+    this.updateConstructionBeams(view);
     this.syncProjectiles(view);
     this.syncEffects(view, dt);
     this.syncSelection(view);
@@ -390,8 +422,18 @@ export class BattleScene {
       entity.category === "unit"
         ? createUnitModel(entity.kind, palette)
         : createBuildingModel(entity.kind, palette);
+    // Building materials are cached and shared by the model factory; clone them
+    // per structure so construction translucency cannot tint other entities.
+    if (entity.category === "building") cloneModelMaterials(group);
     const turret = (group.getObjectByName("turret") ?? null) as THREE.Object3D | null;
     const rotor = (group.getObjectByName("rotor") ?? null) as THREE.Object3D | null;
+    const buildMaterials = new Set<THREE.MeshStandardMaterial>();
+    group.traverse((child) => {
+      if (!(child instanceof THREE.Mesh)) return;
+      const material = child.material;
+      const list = Array.isArray(material) ? material : [material];
+      for (const entry of list) if (entry instanceof THREE.MeshStandardMaterial) buildMaterials.add(entry);
+    });
     let scaffold: THREE.Object3D | null = null;
 
     if (entity.category === "building" && !entity.built) {
@@ -425,7 +467,9 @@ export class BattleScene {
       targetFacing: entity.facing,
       ghost,
       scaffold,
-      height
+      height,
+      buildMaterials: [...buildMaterials],
+      buildAlpha: 0
     };
   }
 
@@ -472,8 +516,71 @@ export class BattleScene {
       visual.group.scale.y = 0.25 + progress * 0.75;
       if (visual.scaffold) visual.scaffold.visible = !building.built;
       visual.group.position.y = 0;
+      this.applyConstructionAppearance(visual, building.built, progress);
+    }
+  }
+
+  private applyConstructionAppearance(visual: EntityVisual, built: boolean, progress: number): void {
+    const alpha = built ? 1 : 0.22 + progress * 0.58;
+    if (Math.abs(visual.buildAlpha - alpha) < 0.015) return;
+    visual.buildAlpha = alpha;
+    for (const material of visual.buildMaterials) {
+      material.transparent = !built;
+      material.opacity = alpha;
+      material.depthWrite = built;
+      material.needsUpdate = true;
+    }
+  }
+
+  private updateConstructionBeams(view: MatchView): void {
+    const buildersByTarget = new Map<number, UnitState[]>();
+    const renderables = renderableEntities(view);
+    for (const entity of renderables) {
+      if (entity.category !== "unit" || entity.order.mode !== "build" || entity.order.targetId === null) continue;
+      const list = buildersByTarget.get(entity.order.targetId) ?? [];
+      list.push(entity);
+      buildersByTarget.set(entity.order.targetId, list);
     }
 
+    let count = 0;
+    search: for (const building of renderables) {
+      if (building.category !== "building" || building.built) continue;
+      const builders = buildersByTarget.get(building.id);
+      if (!builders) continue;
+      const progress = Math.max(0.08, building.buildProgress);
+      for (const builder of builders) {
+        const spec = unitDefinition(builder.kind).builder;
+        if (!spec) continue;
+        if (Math.hypot(builder.x - building.x, builder.y - building.y) > spec.range + building.radius + 8) continue;
+        const origin = this.entities.get(builder.id);
+        const sx = origin?.x ?? builder.x;
+        const sz = origin?.y ?? builder.y;
+        for (let beam = 0; beam < 3; beam += 1) {
+          if (count >= this.buildBeamCapacity) break search;
+          const phase = this.elapsed * 2.8 + builder.id * 1.37 + beam * 2.094;
+          const spread = building.radius * (0.34 + beam * 0.17);
+          this.beamStart.set(sx, 30, sz);
+          this.beamEnd.set(
+            building.x + Math.sin(phase) * spread,
+            14 + progress * Math.min(118, building.radius * 0.95) + beam * 4,
+            building.y + Math.cos(phase * 1.17) * spread
+          );
+          this.beamDirection.subVectors(this.beamEnd, this.beamStart);
+          const length = this.beamDirection.length();
+          if (length < 0.001) continue;
+          this.beamQuaternion.setFromUnitVectors(this.beamUp, this.beamDirection.normalize());
+          this.beamMid.addVectors(this.beamStart, this.beamEnd).multiplyScalar(0.5);
+          this.beamScale.set(1.15, length, 1.15);
+          this.beamMatrix.compose(this.beamMid, this.beamQuaternion, this.beamScale);
+          this.buildBeams.setMatrixAt(count, this.beamMatrix);
+          count += 1;
+        }
+      }
+    }
+
+    this.buildBeams.count = count;
+    this.buildBeams.instanceMatrix.needsUpdate = true;
+    (this.buildBeams.material as THREE.MeshBasicMaterial).opacity = 0.62 + Math.sin(this.elapsed * 9) * 0.16;
   }
 
   private syncProjectiles(view: MatchView): void {
@@ -623,10 +730,9 @@ export class BattleScene {
         mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction.normalize());
         return { object: mesh, age: 0, ttl: 0.22, baseScale: 1, fade: [material] };
       }
-      case "build":
       case "repair": {
         const material = new THREE.MeshBasicMaterial({
-          color: effect.kind === "build" ? 0xffc06a : 0x7dffb0,
+          color: 0x7dffb0,
           transparent: true,
           opacity: 0.65,
           side: THREE.DoubleSide,
@@ -812,6 +918,22 @@ function createProjectileMesh(projectile: Projectile, ownPalette: TeamPalette, t
  * `owned` is false for entity models because their geometry and materials are
  * cached and shared across every instance of that unit type.
  */
+function cloneModelMaterials(group: THREE.Object3D): void {
+  const cache = new Map<THREE.Material, THREE.Material>();
+  const clone = (material: THREE.Material): THREE.Material => {
+    const existing = cache.get(material);
+    if (existing) return existing;
+    const copy = material.clone();
+    cache.set(material, copy);
+    return copy;
+  };
+  group.traverse((child) => {
+    if (!(child instanceof THREE.Mesh)) return;
+    const material = child.material;
+    child.material = Array.isArray(material) ? material.map(clone) : clone(material);
+  });
+}
+
 function disposeGroup(object: THREE.Object3D, owned: boolean): void {
   if (!owned) return;
   object.traverse((child) => {
