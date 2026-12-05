@@ -317,6 +317,7 @@ select:focus-visible {
   max-width: 920px;
   min-width: 0;
   padding-top: 10px;
+  container-type: inline-size;
 }
 
 .eyebrow {
@@ -330,6 +331,9 @@ select:focus-visible {
 .hero-title {
   margin: 0;
   font-size: clamp(46px, 7.1vw, 116px);
+  /* Scale to the hero column itself so the final R can never spill under the
+     dossier at awkward viewport widths. */
+  font-size: clamp(30px, 12.6cqi, 116px);
   line-height: 0.88;
   letter-spacing: -0.025em;
   white-space: nowrap;
