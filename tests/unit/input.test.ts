@@ -222,6 +222,25 @@ describe("battle input", () => {
     }
   });
 
+  it("sets a selected factory's destination by left-clicking the ground", () => {
+    const factory = unfinishedBuilding(41, 0, 1600, true);
+    const game = harness([factory]);
+    try {
+      game.pick(41);
+      game.click("pointerdown", 520, 310);
+      game.click("pointerup", 520, 310);
+      expect(game.selection.has(41)).toBe(true);
+
+      game.pick(null);
+      game.click("pointerdown", 700, 460);
+      game.click("pointerup", 700, 460);
+      expect(game.issued).toEqual([{ playerId: 0, type: "set-rally", buildingId: 41, x: 700, y: 460 }]);
+      expect(game.selection.has(41)).toBe(true);
+    } finally {
+      game.cleanup();
+    }
+  });
+
   it("sends a selected builder to repair a damaged friendly structure", () => {
     const unit = builder(22, 0);
     const structure = unfinishedBuilding(31, 0, 420, true);

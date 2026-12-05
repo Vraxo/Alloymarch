@@ -694,6 +694,7 @@ export class App {
       ["Left click / drag", "Select · click ground to move · drag to box-select"],
       ["Double left click", "Select every on-screen unit of that kind"],
       ["Left click (engineer)", "Assist construction · repair a friendly structure"],
+      ["Left click (factory)", "Set the destination for newly produced units"],
       ["Right click", "Attack · assist construction · repair · set rally"],
       ["Double right click / A", "Attack-move"],
       ["S / H", "Stop / hold position"],

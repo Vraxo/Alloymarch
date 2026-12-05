@@ -110,6 +110,7 @@ function addShadow(group: THREE.Group, radius: number): void {
     depthWrite: false
   });
   const mesh = new THREE.Mesh(new THREE.CircleGeometry(radius, 16), material);
+  mesh.name = "shadow";
   mesh.rotation.x = -Math.PI / 2;
   mesh.position.y = 0.6;
   mesh.renderOrder = 1;

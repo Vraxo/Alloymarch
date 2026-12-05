@@ -224,11 +224,11 @@ export function findSpawnPoint(ctx: SimContext, building: BuildingState, isAir: 
   }
   const map = ctx.state.map;
   const origin = worldToTile(map, building.x, building.y);
-  const startRadius = Math.max(building.footprint.w, building.footprint.h) / 2 + 1;
+  const startRadius = Math.ceil(Math.max(building.footprint.w, building.footprint.h) / 2 + 1);
   for (let radius = startRadius; radius < startRadius + 8; radius += 1) {
     for (let dy = -radius; dy <= radius; dy += 1) {
       for (let dx = -radius; dx <= radius; dx += 1) {
-        if (Math.max(Math.abs(dx), Math.abs(dy)) !== Math.ceil(radius)) continue;
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== radius) continue;
         const tx = origin.x + dx;
         const ty = origin.y + dy;
         if (isBlocked(ctx.nav, tx, ty)) continue;

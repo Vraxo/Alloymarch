@@ -12,6 +12,9 @@ describe("map previews", () => {
       expect(markup).toContain("#d4873f");
       expect(markup).toContain("#ff6f4f");
       expect(markup).toContain("#63a9ff");
+      expect(markup.includes("#3f5c2e") || markup.includes("#40502f")).toBe(true);
+      if (preset.water) expect(markup).toContain("#2f6d80");
+      if (preset.lava) expect(markup).toContain("#c9481f");
       seen.add(markup);
     }
     expect(seen.size).toBe(MAP_PRESETS.length);
