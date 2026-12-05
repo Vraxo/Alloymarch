@@ -519,7 +519,7 @@ export class BattleHud {
     const hint = el(
       "div",
       "placement-copy",
-      "Click the ground to move · Right-click for attack, assist or rally · A + click for attack-move · Ctrl/Alt+1-9 for groups"
+      "Click ground to move · Double-click to select all of a type · Right-click for attack, assist or rally · A + click for attack-move"
     );
     this.commandGrid.appendChild(hint);
     if (selected.length === 0) {

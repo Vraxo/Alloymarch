@@ -84,6 +84,9 @@ export class BattleScene {
   private readonly projectiles = new Map<number, ProjectileVisual>();
   private readonly effectVisuals = new Map<number, EffectVisual>();
   private readonly selectionRings = new Map<number, THREE.Mesh>();
+  private readonly destinationPositions = new Float32Array(512 * 6);
+  private readonly destinationGeometry = new THREE.BufferGeometry();
+  private readonly destinationLines: THREE.LineSegments;
   private readonly buildBeamCapacity = 96;
   private readonly buildBeams: THREE.InstancedMesh;
   private readonly repairBeamCapacity = 144;
@@ -154,6 +157,20 @@ export class BattleScene {
     this.scene.add(this.projectileLayer);
     this.scene.add(this.effectLayer);
     this.scene.add(this.selectionLayer);
+
+    this.destinationGeometry.setAttribute("position", new THREE.BufferAttribute(this.destinationPositions, 3));
+    this.destinationGeometry.setDrawRange(0, 0);
+    this.destinationLines = new THREE.LineSegments(
+      this.destinationGeometry,
+      new THREE.LineBasicMaterial({
+        color: this.palette.glow,
+        transparent: true,
+        opacity: 0.4,
+        depthWrite: false
+      })
+    );
+    this.destinationLines.frustumCulled = false;
+    this.selectionLayer.add(this.destinationLines);
 
     this.buildBeams = createBeamMesh(0xffc47a, this.buildBeamCapacity);
     this.scene.add(this.buildBeams);
@@ -403,6 +420,7 @@ export class BattleScene {
     this.syncProjectiles(view);
     this.syncEffects(view, dt);
     this.syncSelection(view);
+    this.updateDestinationLines(view);
     this.syncFog(view);
     this.ghostGroup.visible = this.ghostKind !== null && this.pointerWorld !== null;
     this.ghostMaterial.opacity = 0.22 + Math.sin(this.elapsed * 4) * 0.05;
@@ -859,6 +877,37 @@ export class BattleScene {
     }
   }
 
+  private updateDestinationLines(view: MatchView): void {
+    const positions = this.destinationPositions;
+    let cursor = 0;
+    for (const id of this.selectionRings.keys()) {
+      const entity = view.entities.get(id);
+      if (!entity || entity.category !== "unit") continue;
+      let destination: Vec2 | null = null;
+      if (entity.order.targetId !== null) {
+        const target = view.entities.get(entity.order.targetId);
+        if (target) destination = { x: target.x, y: target.y };
+      }
+      if (!destination && entity.order.goal) destination = entity.order.goal;
+      if (!destination) continue;
+      const visual = this.entities.get(id);
+      const startX = visual?.x ?? entity.x;
+      const startY = visual?.y ?? entity.y;
+      if (Math.hypot(destination.x - startX, destination.y - startY) < 18) continue;
+      if (cursor + 6 > positions.length) break;
+      positions[cursor] = startX;
+      positions[cursor + 1] = 7;
+      positions[cursor + 2] = startY;
+      positions[cursor + 3] = destination.x;
+      positions[cursor + 4] = 7;
+      positions[cursor + 5] = destination.y;
+      cursor += 6;
+    }
+    this.destinationGeometry.setDrawRange(0, cursor / 3);
+    (this.destinationGeometry.getAttribute("position") as THREE.BufferAttribute).needsUpdate = true;
+    (this.destinationLines.material as THREE.LineBasicMaterial).opacity = 0.34 + Math.sin(this.elapsed * 5) * 0.08;
+  }
+
   private syncFog(view: MatchView): void {
     if (!view.fogDirty && !this.fogDirty) return;
     view.fogDirty = false;
@@ -939,6 +988,13 @@ export class BattleScene {
     this.projectiles.clear();
     for (const visual of this.effectVisuals.values()) disposeGroup(visual.object, true);
     this.effectVisuals.clear();
+    for (const ring of this.selectionRings.values()) {
+      ring.geometry.dispose();
+      (ring.material as THREE.Material).dispose();
+    }
+    this.selectionRings.clear();
+    this.destinationGeometry.dispose();
+    (this.destinationLines.material as THREE.Material).dispose();
     this.terrain.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();

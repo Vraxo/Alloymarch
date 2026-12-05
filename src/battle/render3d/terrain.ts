@@ -57,6 +57,9 @@ export function createTerrain(map: MatchMap): TerrainView {
     flatShading: false
   });
   const ground = new THREE.Mesh(geometry, groundMaterial);
+  // Geometry is centred on the origin while map/rock/pool coordinates are
+  // zero-based, so shift it onto the actual map footprint.
+  ground.position.set(width / 2, 0, height / 2);
   ground.receiveShadow = true;
   group.add(ground);
 
@@ -66,7 +69,7 @@ export function createTerrain(map: MatchMap): TerrainView {
     new THREE.MeshStandardMaterial({ color: 0x3f3a31, roughness: 1 })
   );
   apron.rotation.x = -Math.PI / 2;
-  apron.position.y = -2.5;
+  apron.position.set(width / 2, -2.5, height / 2);
   group.add(apron);
 
   /* ---------------- rocks ---------------- */

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { BattleInput, type InputOptions } from "../../src/battle/input";
 import type { BattleScene } from "../../src/battle/render3d/battleScene";
 import type { BattleHud } from "../../src/battle/hud";
-import type { Command, MatchMap, TeamId, UnitState } from "../../src/game/types";
+import type { BuildingState, Command, EntityState, MatchMap, TeamId, UnitState } from "../../src/game/types";
 import { createMap } from "../../src/game/map";
 
 function fakeMap(): MatchMap {
@@ -35,7 +35,35 @@ function builder(id: number, team: TeamId): UnitState {
   };
 }
 
-function harness(units: UnitState[]) {
+function unfinishedBuilding(id: number, team: TeamId, hp: number, built: boolean): BuildingState {
+  return {
+    category: "building",
+    id,
+    kind: "land-factory",
+    ownerId: team,
+    team,
+    x: 500,
+    y: 300,
+    hp,
+    maxHp: 900,
+    radius: 42,
+    vision: 300,
+    facing: 0,
+    cooldown: 0,
+    kills: 0,
+    level: 1,
+    built,
+    buildProgress: built ? 1 : 0.4,
+    footprint: { w: 3, h: 3 },
+    queue: [],
+    upgrade: null,
+    rally: null,
+    createdAt: 0,
+    lastDamageAt: -99
+  };
+}
+
+function harness(units: EntityState[]) {
   const host = document.createElement("div");
   document.body.appendChild(host);
   host.getBoundingClientRect = () =>
@@ -148,6 +176,66 @@ describe("battle input", () => {
       expect(game.issued).toHaveLength(1);
       expect(game.issued[0]).toMatchObject({ type: "move", playerId: 0, unitIds: [7], x: 640, y: 420 });
       expect(game.selection.has(7)).toBe(true);
+    } finally {
+      game.cleanup();
+    }
+  });
+
+  it("double-clicking a unit selects every on-screen unit of that kind", () => {
+    const first = builder(11, 0);
+    const second = builder(12, 0);
+    const game = harness([first, second]);
+    try {
+      game.pick(11);
+      game.click("pointerdown", 400, 300);
+      game.click("pointerup", 400, 300);
+      expect([...game.selection]).toEqual([11]);
+
+      // A second click on another unit of the same kind also fans out to all.
+      game.pick(12);
+      game.click("pointerdown", 400, 300);
+      game.click("pointerup", 400, 300);
+      expect([...game.selection].sort()).toEqual([11, 12]);
+      expect(game.issued).toHaveLength(0);
+    } finally {
+      game.cleanup();
+    }
+  });
+
+  it("sends a selected builder to assist an unfinished friendly structure", () => {
+    const unit = builder(21, 0);
+    const site = unfinishedBuilding(30, 0, 900, false);
+    const game = harness([unit, site]);
+    try {
+      game.pick(21);
+      game.click("pointerdown", 400, 300);
+      game.click("pointerup", 400, 300);
+      game.issued.length = 0;
+
+      game.pick(30);
+      game.click("pointerdown", 520, 310);
+      game.click("pointerup", 520, 310);
+      expect(game.issued).toEqual([{ playerId: 0, type: "assist-build", builderIds: [21], buildingId: 30 }]);
+      expect(game.selection.has(21)).toBe(true);
+    } finally {
+      game.cleanup();
+    }
+  });
+
+  it("sends a selected builder to repair a damaged friendly structure", () => {
+    const unit = builder(22, 0);
+    const structure = unfinishedBuilding(31, 0, 420, true);
+    const game = harness([unit, structure]);
+    try {
+      game.pick(22);
+      game.click("pointerdown", 400, 300);
+      game.click("pointerup", 400, 300);
+      game.issued.length = 0;
+
+      game.pick(31);
+      game.click("pointerdown", 520, 310);
+      game.click("pointerup", 520, 310);
+      expect(game.issued).toEqual([{ playerId: 0, type: "repair", builderIds: [22], targetId: 31 }]);
     } finally {
       game.cleanup();
     }

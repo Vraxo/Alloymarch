@@ -38,6 +38,7 @@ export class BattleInput {
   private pointer = { x: 0, y: 0 };
   private attackMoveArmed = false;
   private lastRightClick = { time: 0, x: 0, y: 0 };
+  private lastUnitClick = { kind: "", time: 0 };
   private controlGroups = new Map<number, number[]>();
   private lastGroupTap = { group: -1, time: 0 };
   private disposed = false;
@@ -237,10 +238,44 @@ export class BattleInput {
     const view = this.options.getView();
     const own = this.viewEntities().filter((entity) => entity.team === view.viewerTeam);
     const id = this.options.scene.pickEntity(event.clientX, event.clientY, own);
+    const picked = id !== null ? own.find((entity) => entity.id === id) : undefined;
     const next = new Set(additive ? this.options.getSelection() : []);
-    if (id !== null) {
-      if (additive && next.has(id)) next.delete(id);
-      else next.add(id);
+
+    // An engineer clicking a friendly structure turns the click into a job:
+    // assist an unfinished site, or repair a damaged completed one.
+    if (!additive && picked?.category === "building") {
+      const builders = this.selectedUnits().filter((unit) => unitDefinition(unit.kind).builder);
+      if (builders.length > 0) {
+        const builderIds = builders.map((builder) => builder.id);
+        if (!picked.built) {
+          this.options.issue({ playerId: view.viewerPlayerId, type: "assist-build", builderIds, buildingId: picked.id });
+          return;
+        }
+        if (picked.hp < picked.maxHp) {
+          this.options.issue({ playerId: view.viewerPlayerId, type: "repair", builderIds, targetId: picked.id });
+          return;
+        }
+      }
+    }
+
+    // Double-clicking one of your units selects every on-screen unit of the
+    // same kind.
+    if (!additive && picked?.category === "unit") {
+      const now = performance.now();
+      const doubleClick =
+        this.lastUnitClick.kind === picked.kind && now - this.lastUnitClick.time < 360;
+      this.lastUnitClick = { kind: picked.kind, time: doubleClick ? 0 : now };
+      if (doubleClick) {
+        this.selectSameKind(picked);
+        return;
+      }
+    } else {
+      this.lastUnitClick = { kind: "", time: 0 };
+    }
+
+    if (picked) {
+      if (additive && next.has(picked.id)) next.delete(picked.id);
+      else next.add(picked.id);
       this.applySelection(next);
       return;
     }
@@ -278,6 +313,20 @@ export class BattleInput {
         }
       }
       next.clear();
+    }
+    this.applySelection(next);
+  }
+
+  private selectSameKind(unit: UnitState): void {
+    const view = this.options.getView();
+    const rect = this.hostRect();
+    const next = new Set<number>();
+    for (const entity of this.viewEntities()) {
+      if (entity.team !== view.viewerTeam || entity.category !== "unit" || entity.kind !== unit.kind) continue;
+      const screen = this.options.scene.worldToScreen(entity.x, entity.y, 10);
+      if (screen.x < rect.left - 4 || screen.x > rect.right + 4) continue;
+      if (screen.y < rect.top - 4 || screen.y > rect.bottom + 4) continue;
+      next.add(entity.id);
     }
     this.applySelection(next);
   }

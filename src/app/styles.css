@@ -306,7 +306,7 @@ select:focus-visible {
   z-index: 2;
   flex: 1 1 auto;
   display: grid;
-  grid-template-columns: minmax(0, 1.5fr) minmax(320px, 0.7fr);
+  grid-template-columns: minmax(0, 1.6fr) minmax(300px, 0.66fr);
   align-items: center;
   gap: clamp(24px, 4vw, 70px);
   padding: 2vh 0;
@@ -314,7 +314,8 @@ select:focus-visible {
 }
 
 .home-hero {
-  max-width: 780px;
+  max-width: 920px;
+  min-width: 0;
   padding-top: 10px;
 }
 
@@ -328,9 +329,10 @@ select:focus-visible {
 
 .hero-title {
   margin: 0;
-  font-size: clamp(58px, 9.4vw, 148px);
-  line-height: 0.84;
-  letter-spacing: -0.02em;
+  font-size: clamp(46px, 7.1vw, 116px);
+  line-height: 0.88;
+  letter-spacing: -0.025em;
+  white-space: nowrap;
   font-weight: 900;
   text-transform: uppercase;
   background: linear-gradient(180deg, #fbf4e6 12%, #cdbfa6 52%, #8c6a4a 82%, #5a3418 100%);
@@ -1880,6 +1882,11 @@ select.text-input {
 }
 
 @media (max-width: 560px) {
+  .hero-title {
+    font-size: clamp(32px, 11.5vw, 52px);
+    letter-spacing: -0.035em;
+  }
+
   .map-card {
     grid-template-columns: 1fr;
     grid-template-rows: auto auto auto;
@@ -1966,5 +1973,147 @@ select.text-input {
   .alert-list {
     width: 56vw;
     top: 64px;
+  }
+}
+
+/* ==========================================================================
+   Interaction feedback — every control eases through hover / press / release
+   ========================================================================== */
+
+.primary-button,
+.secondary-button,
+.ghost-button,
+.danger-button,
+.action-card,
+.back-button,
+.map-card,
+.difficulty-card,
+.toggle,
+.cmd-btn,
+.queue-item {
+  transition:
+    transform 0.16s cubic-bezier(0.22, 0.72, 0.28, 1.18),
+    background 0.16s ease,
+    border-color 0.16s ease,
+    color 0.16s ease,
+    box-shadow 0.2s ease,
+    filter 0.16s ease,
+    opacity 0.16s ease;
+  will-change: transform;
+}
+
+.primary-button:not(:disabled):hover,
+.secondary-button:not(:disabled):hover,
+.ghost-button:not(:disabled):hover,
+.danger-button:not(:disabled):hover,
+.action-card:not(:disabled):hover {
+  transform: translateY(-2px);
+  filter: brightness(1.06);
+}
+
+.primary-button:not(:disabled):active,
+.secondary-button:not(:disabled):active,
+.ghost-button:not(:disabled):active,
+.danger-button:not(:disabled):active,
+.action-card:not(:disabled):active {
+  transform: translateY(1px) scale(0.985);
+  filter: brightness(0.9);
+  transition-duration: 0.05s;
+}
+
+.back-button:hover {
+  transform: translateX(-2px);
+}
+
+.back-button:active {
+  transform: translateX(0) scale(0.95);
+  transition-duration: 0.05s;
+}
+
+.map-card:hover,
+.difficulty-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(240, 138, 72, 0.55);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.36);
+  filter: brightness(1.05);
+}
+
+.map-card:active,
+.difficulty-card:active {
+  transform: translateY(0) scale(0.993);
+  transition-duration: 0.05s;
+}
+
+.map-card:hover .map-art {
+  border-color: rgba(240, 138, 72, 0.45);
+}
+
+.text-input {
+  transition: border-color 0.16s ease, box-shadow 0.2s ease, background 0.16s ease;
+}
+
+.text-input:hover {
+  border-color: rgba(240, 138, 72, 0.45);
+}
+
+.toggle-row:hover .toggle-label {
+  color: var(--text);
+}
+
+.toggle:hover {
+  border-color: rgba(240, 138, 72, 0.55);
+  box-shadow: 0 0 10px rgba(240, 138, 72, 0.14);
+}
+
+.toggle:active {
+  transform: scale(0.92);
+  transition-duration: 0.05s;
+}
+
+.cmd-btn:not(.disabled):hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.32);
+}
+
+.cmd-btn:not(.disabled):active {
+  transform: translateY(1px) scale(0.975);
+  transition-duration: 0.05s;
+}
+
+.queue-item:hover {
+  transform: translateY(-1px);
+}
+
+.queue-item:active {
+  transform: scale(0.93);
+  transition-duration: 0.05s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .primary-button,
+  .secondary-button,
+  .ghost-button,
+  .danger-button,
+  .action-card,
+  .back-button,
+  .map-card,
+  .difficulty-card,
+  .toggle,
+  .cmd-btn,
+  .queue-item {
+    transition: none;
+  }
+
+  .primary-button:not(:disabled):hover,
+  .secondary-button:not(:disabled):hover,
+  .ghost-button:not(:disabled):hover,
+  .danger-button:not(:disabled):hover,
+  .action-card:not(:disabled):hover,
+  .back-button:hover,
+  .map-card:hover,
+  .difficulty-card:hover,
+  .cmd-btn:not(.disabled):hover,
+  .queue-item:hover {
+    transform: none;
   }
 }

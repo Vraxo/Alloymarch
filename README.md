@@ -31,7 +31,7 @@ Open <http://localhost:5173>. Or run the two processes separately with `npm run 
 | Combat | Armour classes (light/heavy/building/air), damage types, projectiles, splash, artillery that must stop, anti-air that cannot hit ground, laser interception |
 | Defence | Turrets, AA batteries, Repair Bay aura, Laser Defence that shoots down shells and missiles |
 | Vision | Radius fog of war; server snapshots are filtered per team so the wire cannot leak hidden units or enemy credits |
-| Command | Box select, left-click move, context orders, attack-move, control groups, formation moves, building placement, minimap, edge scroll, icon command card |
+| Command | Box select, left-click move, double-click select-all-of-type, context orders, attack-move, control groups, formation moves, building placement, minimap, optional edge scroll, icon command card |
 | AI | Three difficulty profiles that use the same commands and the same validation as a human; probes early, expands, upgrades, and escalates into combined-arms waves |
 | Multiplayer | Server-authoritative 30 Hz matches, 15 Hz snapshots, quick match, six-character private rooms, practice-vs-AI on the server, 75-second reconnect window, surrender and results |
 | Presentation | Three.js low-poly battlefield, DOM command card, 2D HUD overlay, procedural WebAudio effects — no external art or audio assets |
@@ -42,18 +42,20 @@ The slice is deliberately 1v1. Naval, mech, experimental and superweapon product
 
 | Input | Action |
 | --- | --- |
-| Left click / drag | Select a unit or box-select; click open ground to move the selection |
+| Left click / drag | Select a unit or box-select; double-click a unit to select every on-screen unit of that kind; click open ground to move the selection |
+| Left click on a friendly structure (engineer selected) | Assist its construction, or repair it if damaged |
 | Right click | Attack, assist construction, repair, or set a factory rally |
 | Double right click / `A` + click | Attack-move |
 | `S` / `H` | Stop / hold position |
 | `Ctrl` + `1`–`9` | Assign control group |
 | `1`–`9` | Recall group (double-tap to centre) |
 | Arrow keys / middle-drag | Pan camera |
+| Screen-edge scroll | **Off by default**; enable it under Settings on the home screen |
 | Mouse wheel | Zoom |
 | `F` / `Space` | Focus Command Center / last alert |
 | `P` / `M` / `Esc` | Pause menu / mute / cancel |
 
-Buildings are placed from the command card: pick a structure, move the ghost, left-click to queue it with the selected engineer. Right-click an unfinished site to assist.
+Buildings are placed from the command card: pick a structure, move the ghost, left-click to queue it with the selected engineer. With engineers selected, left- or right-click an unfinished site to assist it, or a damaged friendly structure to repair it. Selected units draw a thin line to their current destination. The camera only edge-scrolls when you opt in; arrow keys and middle-drag always work.
 
 ## Multiplayer
 
