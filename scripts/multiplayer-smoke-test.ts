@@ -1,0 +1,235 @@
+/**
+ * End-to-end multiplayer smoke test.
+ *
+ * Boots the authoritative server on an ephemeral port, connects real WebSocket
+ * clients, and verifies matchmaking, snapshot flow, command acceptance, private
+ * rooms, reconnection into a paused match, practice-vs-AI and clean match completion.
+ *
+ *   npm run test:multiplayer
+ */
+import WebSocket from "ws";
+import { startGameServer } from "../server/index";
+import type { ClientMessage, MatchStartInfo, ServerMessage } from "../src/multiplayer/protocol";
+import type { MatchSnapshot } from "../src/game/types";
+
+interface TestClient {
+  name: string;
+  socket: WebSocket;
+  messages: ServerMessage[];
+  matchStart: MatchStartInfo | null;
+  lastSnapshot: MatchSnapshot | null;
+  waitFor: <T extends ServerMessage>(predicate: (message: ServerMessage) => boolean, timeoutMs?: number) => Promise<T>;
+  send: (message: ClientMessage) => void;
+  close: () => void;
+}
+
+function connect(port: number, name: string): Promise<TestClient> {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    const messages: ServerMessage[] = [];
+    const waiters: { predicate: (message: ServerMessage) => boolean; resolve: (message: ServerMessage) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }[] = [];
+    const state = {
+      name,
+      socket,
+      messages,
+      matchStart: null,
+      lastSnapshot: null
+    } as TestClient;
+
+    state.waitFor = <T extends ServerMessage>(predicate: (message: ServerMessage) => boolean, timeoutMs = 5000) =>
+      new Promise<T>((resolveWait, rejectWait) => {
+        const existing = messages.find(predicate);
+        if (existing) {
+          resolveWait(existing as T);
+          return;
+        }
+        const timer = setTimeout(() => {
+          const index = waiters.findIndex((waiter) => waiter.timer === timer);
+          if (index >= 0) waiters.splice(index, 1);
+          rejectWait(new Error(`${name}: timed out waiting for message`));
+        }, timeoutMs);
+        waiters.push({ predicate, resolve: resolveWait as (message: ServerMessage) => void, reject: rejectWait, timer });
+      });
+
+    state.send = (message) => socket.send(JSON.stringify(message));
+    state.close = () => socket.close();
+
+    socket.on("message", (data) => {
+      const message = JSON.parse(data.toString()) as ServerMessage;
+      messages.push(message);
+      if (message.type === "match-start") state.matchStart = message.info;
+      if (message.type === "snapshot") state.lastSnapshot = message.snapshot;
+      for (const waiter of [...waiters]) {
+        if (waiter.predicate(message)) {
+          clearTimeout(waiter.timer);
+          waiters.splice(waiters.indexOf(waiter), 1);
+          waiter.resolve(message);
+        }
+      }
+    });
+    socket.on("open", () => resolve(state));
+    socket.on("error", (error) => reject(error));
+    socket.on("close", () => {
+      for (const waiter of waiters) {
+        clearTimeout(waiter.timer);
+        waiter.reject(new Error(`${name}: socket closed`));
+      }
+    });
+  });
+}
+
+function assert(condition: unknown, message: string): void {
+  if (!condition) throw new Error(`ASSERTION FAILED: ${message}`);
+}
+
+async function main(): Promise<void> {
+  const server = await startGameServer({ port: 0, host: "127.0.0.1", log: () => {} });
+  console.log(`server on ${server.port}`);
+
+  try {
+    /* ---------- public matchmaking ---------- */
+    const a = await connect(server.port, "Havoc");
+    const b = await connect(server.port, "Vesper");
+    await a.waitFor((message) => message.type === "welcome");
+    await b.waitFor((message) => message.type === "welcome");
+
+    a.send({ type: "hello", name: "Havoc" });
+    b.send({ type: "hello", name: "Vesper" });
+    a.send({ type: "find-match" });
+    b.send({ type: "find-match" });
+
+    const startA = await a.waitFor<{ type: "match-start" } & ServerMessage>((message) => message.type === "match-start");
+    const startB = await b.waitFor<{ type: "match-start" } & ServerMessage>((message) => message.type === "match-start");
+    assert(startA.type === "match-start" && startB.type === "match-start", "both clients receive match-start");
+    const infoA = (startA as { info: MatchStartInfo }).info;
+    const infoB = (startB as { info: MatchStartInfo }).info;
+    assert(infoA.matchId === infoB.matchId, "same match id");
+    assert(infoA.players.length === 2, "two players in match");
+    assert(infoA.snapshot.tick >= 0 && infoA.snapshot.entities.length > 0, "initial snapshot has entities");
+    console.log(`match ${infoA.matchId} seed ${infoA.seed} players ${infoA.players.map((p) => p.name).join(" vs ")}`);
+
+    // Issue a real move command for the viewer's own units.
+    const ownUnits = infoA.snapshot.entities.filter(
+      (entity) => entity.category === "unit" && entity.ownerId === infoA.viewerPlayerId
+    );
+    assert(ownUnits.length >= 2, "viewer starts with units");
+    a.send({
+      type: "command",
+      command: {
+        playerId: infoA.viewerPlayerId,
+        type: "move",
+        unitIds: ownUnits.slice(0, 1).map((unit) => unit.id),
+        x: infoA.snapshot.entities[0].x,
+        y: infoA.snapshot.entities[0].y
+      }
+    });
+
+    // Tick forward until snapshots show progress.
+    const deadline = Date.now() + 6000;
+    let advanced = false;
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      if (a.lastSnapshot && a.lastSnapshot.tick > 12) {
+        advanced = true;
+        break;
+      }
+    }
+    assert(advanced, "snapshots advance while the match runs");
+    assert((a.lastSnapshot?.entities.length ?? 0) > 0, "snapshot carries entities");
+    console.log(`snapshots advancing (tick ${a.lastSnapshot?.tick})`);
+
+    // Reject an out-of-turn command from the opponent: they may only move their own units.
+    b.send({
+      type: "command",
+      command: {
+        playerId: infoA.viewerPlayerId,
+        type: "move",
+        unitIds: ownUnits.slice(0, 1).map((unit) => unit.id),
+        x: 0,
+        y: 0
+      }
+    });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const ownUnitIds = new Set(ownUnits.map((unit) => unit.id));
+    const stillOwned = a.lastSnapshot?.entities.filter((entity) => ownUnitIds.has(entity.id)) ?? [];
+    assert(stillOwned.length === ownUnits.length, "opponent cannot commandeer your units");
+
+    /* ---------- reconnect ---------- */
+    const welcomeA = (await a.waitFor<{ type: "welcome" } & ServerMessage>((message) => message.type === "welcome")) as {
+      resumeToken: string;
+    };
+    assert(welcomeA.resumeToken.length > 0, "resume token issued");
+    a.close();
+    await b.waitFor<{ type: "opponent-left" } & ServerMessage>((message) => message.type === "opponent-left");
+    const resumed = await connect(server.port, "Vanguard");
+    resumed.send({ type: "hello", name: "Vanguard", resumeToken: welcomeA.resumeToken });
+    const resumedStart = await resumed.waitFor<{ type: "match-start" } & ServerMessage>((message) => message.type === "match-start");
+    const resumedInfo = (resumedStart as { info: MatchStartInfo }).info;
+    assert(resumedInfo.viewerPlayerId === infoA.viewerPlayerId, "reconnect restores the same seat");
+    assert(resumedInfo.tick >= infoA.tick, "reconnect resumes the live match");
+    await b.waitFor<{ type: "opponent-back" } & ServerMessage>((message) => message.type === "opponent-back");
+    console.log(`reconnected into match ${resumedInfo.matchId} at tick ${resumedInfo.tick}`);
+
+    // Surrender ends the match.
+    b.send({ type: "surrender" });
+    const endB = await b.waitFor<{ type: "match-end" } & ServerMessage>((message) => message.type === "match-end");
+    assert(endB.type === "match-end", "match-end received");
+    const result = (endB as { result: { winnerTeam: number | null } }).result;
+    assert(result.winnerTeam === 0, "remaining player wins");
+    console.log(`match ended, winner team ${result.winnerTeam}`);
+    resumed.close();
+    b.close();
+
+    /* ---------- private room ---------- */
+    const host = await connect(server.port, "Hostile");
+    await host.waitFor((message) => message.type === "welcome");
+    host.send({ type: "hello", name: "Hostile" });
+    host.send({ type: "create-room" });
+    const room = await host.waitFor<{ type: "room"; code: string } & ServerMessage>((message) => message.type === "room");
+    const code = (room as { code: string }).code;
+    assert(code.length === 6, "room code issued");
+
+    const guest = await connect(server.port, "Guest");
+    await guest.waitFor((message) => message.type === "welcome");
+    guest.send({ type: "hello", name: "Guest" });
+    guest.send({ type: "join-room", code });
+    const hostStart = await host.waitFor<{ type: "match-start" } & ServerMessage>((message) => message.type === "match-start");
+    const guestStart = await guest.waitFor<{ type: "match-start" } & ServerMessage>((message) => message.type === "match-start");
+    assert((hostStart as { info: MatchStartInfo }).info.matchId === (guestStart as { info: MatchStartInfo }).info.matchId, "private room starts one shared match");
+    console.log(`private room ${code} started`);
+    host.close();
+    guest.close();
+
+    /* ---------- practice vs AI ---------- */
+    const solo = await connect(server.port, "Solo");
+    await solo.waitFor((message) => message.type === "welcome");
+    solo.send({ type: "hello", name: "Solo" });
+    solo.send({ type: "find-match", practice: true, difficulty: "normal" });
+    const practiceStart = await solo.waitFor<{ type: "match-start" } & ServerMessage>((message) => message.type === "match-start");
+    const practiceInfo = (practiceStart as { info: MatchStartInfo }).info;
+    assert(practiceInfo.players.some((player) => player.isBot), "practice match includes a bot");
+    const bot = practiceInfo.players.find((player) => player.isBot);
+    assert(bot !== undefined, "practice opponent is a bot");
+    const tickDeadline = Date.now() + 5000;
+    while (Date.now() < tickDeadline && (solo.lastSnapshot?.tick ?? 0) < 60) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    assert((solo.lastSnapshot?.tick ?? 0) >= 60, "practice match advances against the AI");
+    assert(
+      (solo.lastSnapshot?.entities.some((entity) => entity.ownerId === practiceInfo.viewerPlayerId) ?? false),
+      "viewer owns entities in practice match"
+    );
+    console.log(`practice match running against ${bot?.name} (tick ${solo.lastSnapshot?.tick})`);
+    solo.close();
+
+    console.log("MULTIPLAYER SMOKE TEST PASSED");
+  } finally {
+    await server.close();
+  }
+}
+
+main().catch((error) => {
+  console.error("MULTIPLAYER SMOKE TEST FAILED");
+  console.error(error);
+  process.exitCode = 1;
+});

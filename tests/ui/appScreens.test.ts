@@ -1,0 +1,80 @@
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it } from "vitest";
+import { App } from "../../src/app/app";
+import { MAP_PRESETS } from "../../src/game/map";
+
+function mount(): { app: App; root: HTMLElement } {
+  document.body.innerHTML = '<div id="app"></div>';
+  const root = document.getElementById("app") as HTMLElement;
+  const app = new App(root);
+  app.showHome();
+  return { app, root };
+}
+
+describe("application shell", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  it("renders the title screen with primary navigation", () => {
+    const { app, root } = mount();
+    expect(app.currentScreen).toBe("home");
+    expect(root.querySelector(".hero-title")?.textContent).toBe("ALLOYMARCH");
+    const labels = [...root.querySelectorAll(".home-actions button")].map((node) => node.textContent);
+    expect(labels).toEqual(["SKIRMISH", "MULTIPLAYER", "FIELD MANUAL"]);
+    expect(root.querySelectorAll(".dossier-list li")).toHaveLength(5);
+  });
+
+  it("opens skirmish setup with every map and difficulty", () => {
+    const { app, root } = mount();
+    (root.querySelector(".home-actions button") as HTMLButtonElement).click();
+    expect(app.currentScreen).toBe("skirmish");
+    expect(root.querySelectorAll(".map-card")).toHaveLength(MAP_PRESETS.length);
+    expect(root.querySelectorAll(".difficulty-card")).toHaveLength(3);
+    expect(root.querySelector(".setup-panel")?.textContent).toContain("DEPLOY FORCES");
+  });
+
+  it("remembers the selected map and difficulty", () => {
+    const { app, root } = mount();
+    (root.querySelectorAll(".home-actions button")[0] as HTMLButtonElement).click();
+    const maps = root.querySelectorAll(".map-card");
+    (maps[1] as HTMLButtonElement).click();
+    expect(maps[1].classList.contains("selected")).toBe(true);
+    expect(maps[0].classList.contains("selected")).toBe(false);
+
+    const difficulties = root.querySelectorAll(".difficulty-card");
+    (difficulties[2] as HTMLButtonElement).click();
+    expect(difficulties[2].classList.contains("selected")).toBe(true);
+    expect(root.querySelector(".setup-panel")?.textContent).toContain("VETERAN");
+    expect(app.currentScreen).toBe("skirmish");
+  });
+
+  it("opens the multiplayer lobby and the field manual", () => {
+    const { app, root } = mount();
+    (root.querySelectorAll(".home-actions button")[1] as HTMLButtonElement).click();
+    expect(app.currentScreen).toBe("lobby");
+    expect(root.querySelector(".lobby-title")?.textContent).toBe("FIND A WAR");
+    expect(root.querySelectorAll(".lobby-actions button")).toHaveLength(2);
+    expect(root.querySelector(".code-input")).toBeTruthy();
+
+    app.showManual();
+    expect(app.currentScreen).toBe("manual");
+    expect(root.querySelectorAll(".manual-card").length).toBeGreaterThan(5);
+    expect(root.querySelectorAll(".controls-row").length).toBeGreaterThanOrEqual(10);
+
+    app.showHome();
+    expect(app.currentScreen).toBe("home");
+  });
+
+  it("persists the callsign and audio preference", () => {
+    const { root } = mount();
+    const toggles = root.querySelectorAll(".toggle");
+    expect(toggles).toHaveLength(2);
+    (toggles[0] as HTMLButtonElement).click();
+    expect(window.localStorage.getItem("alloymarch.muted")).toBe("1");
+    (toggles[0] as HTMLButtonElement).click();
+    expect(window.localStorage.getItem("alloymarch.muted")).toBe("0");
+    (toggles[1] as HTMLButtonElement).click();
+    expect(window.localStorage.getItem("alloymarch.edgeScroll")).toBe("off");
+  });
+});

@@ -1,0 +1,342 @@
+import { nextRandom, type RngState } from "./rng";
+import { TERRAIN_GROUND, TERRAIN_POOL, TERRAIN_ROCK, TERRAIN_WATER, type MatchMap, type Terrain, type Vec2 } from "./types";
+
+/**
+ * Symmetric skirmish maps generated from a seed.
+ *
+ * Layouts are point-symmetric so neither spawn has a terrain advantage. Rock
+ * blobs and absorption ridges are seeded, then a connectivity pass carves the
+ * minimum corridor needed to keep every base and resource pool reachable.
+ */
+
+export const MAP_WIDTH = 56;
+export const MAP_HEIGHT = 44;
+export const TILE_SIZE = 64;
+
+export interface MapPreset {
+  id: string;
+  name: string;
+  description: string;
+  rockBlobs: number;
+  ridge: boolean;
+}
+
+export const MAP_PRESETS: MapPreset[] = [
+  {
+    id: "dust-basin",
+    name: "Dust Basin",
+    description: "Open central basin, wide flanks and ten resource pools. Fast, aggressive games.",
+    rockBlobs: 12,
+    ridge: false
+  },
+  {
+    id: "rusted-pass",
+    name: "Rusted Pass",
+    description: "A broken ridge splits the basin into three approaches. Chokepoints reward turrets.",
+    rockBlobs: 20,
+    ridge: true
+  }
+];
+
+const BASE_TILES: Vec2[] = [
+  { x: 13, y: 32 },
+  { x: 42, y: 11 }
+];
+
+const POOL_ANCHORS: Vec2[] = [
+  { x: 12, y: 26 },
+  { x: 8, y: 30 },
+  { x: 18, y: 34 },
+  { x: 21, y: 27 },
+  { x: 33, y: 27 },
+  { x: 27, y: 21 }
+];
+
+const BASE_RADIUS_TILES = 7;
+const POOL_RADIUS_TILES = 2;
+
+function mirrorAnchor(anchor: Vec2, size = 2): Vec2 {
+  return { x: MAP_WIDTH - size - anchor.x, y: MAP_HEIGHT - size - anchor.y };
+}
+
+export function createMap(seed: number, presetId = "dust-basin"): MatchMap {
+  const preset = MAP_PRESETS.find((entry) => entry.id === presetId) ?? MAP_PRESETS[0];
+  const safeSeed = (seed >>> 0) || 0x5eed;
+  const rng: RngState = { seed: safeSeed };
+  const terrain: Terrain[] = new Array(MAP_WIDTH * MAP_HEIGHT).fill(TERRAIN_GROUND);
+
+  const set = (x: number, y: number, value: Terrain): void => {
+    if (x < 0 || y < 0 || x >= MAP_WIDTH || y >= MAP_HEIGHT) return;
+    terrain[y * MAP_WIDTH + x] = value;
+  };
+
+  // Outer rock rim keeps units inside the playfield.
+  for (let x = 0; x < MAP_WIDTH; x += 1) {
+    for (let y = 0; y < MAP_HEIGHT; y += 1) {
+      if (x < 2 || y < 2 || x >= MAP_WIDTH - 2 || y >= MAP_HEIGHT - 2) set(x, y, TERRAIN_ROCK);
+    }
+  }
+
+  const allPools: Vec2[] = [];
+  for (const pool of POOL_ANCHORS) {
+    allPools.push(pool, mirrorAnchor(pool));
+  }
+
+  const protectedZones: { x: number; y: number; radius: number }[] = [];
+  for (const base of BASE_TILES) protectedZones.push({ ...base, radius: BASE_RADIUS_TILES });
+  for (const base of [BASE_TILES[1]]) protectedZones.push({ ...base, radius: BASE_RADIUS_TILES });
+  for (const pool of allPools) protectedZones.push({ x: pool.x + 0.5, y: pool.y + 0.5, radius: POOL_RADIUS_TILES });
+
+  const isProtected = (x: number, y: number): boolean =>
+    protectedZones.some((zone) => Math.hypot(zone.x - x, zone.y - y) < zone.radius);
+
+  const paintBlob = (cx: number, cy: number, radius: number): void => {
+    for (let y = Math.floor(cy - radius); y <= Math.ceil(cy + radius); y += 1) {
+      for (let x = Math.floor(cx - radius); x <= Math.ceil(cx + radius); x += 1) {
+        if (Math.hypot(x - cx, y - cy) > radius) continue;
+        if (isProtected(x, y)) continue;
+        set(x, y, TERRAIN_ROCK);
+      }
+    }
+  };
+
+  for (let blob = 0; blob < preset.rockBlobs; blob += 1) {
+    const cx = 4 + nextRandom(rng) * (MAP_WIDTH / 2 - 8);
+    const cy = 4 + nextRandom(rng) * (MAP_HEIGHT - 8);
+    const radius = 1 + nextRandom(rng) * 2.2;
+    paintBlob(cx, cy, radius);
+    paintBlob(MAP_WIDTH - 1 - cx, MAP_HEIGHT - 1 - cy, radius);
+  }
+
+  if (preset.ridge) {
+    for (let x = 6; x <= 20; x += 1) {
+      for (let y = 20; y <= 23; y += 1) {
+        if (isProtected(x, y)) continue;
+        set(x, y, TERRAIN_ROCK);
+        set(MAP_WIDTH - 1 - x, y, TERRAIN_ROCK);
+      }
+    }
+    // Break the ridge into three lanes.
+    for (const gapX of [8, 14, 19]) {
+      for (let dy = -1; dy <= 2; dy += 1) {
+        set(gapX, 21 + dy, TERRAIN_GROUND);
+        set(gapX + 1, 21 + dy, TERRAIN_GROUND);
+        set(MAP_WIDTH - 1 - gapX, 21 + dy, TERRAIN_GROUND);
+        set(MAP_WIDTH - 1 - gapX - 1, 21 + dy, TERRAIN_GROUND);
+      }
+    }
+  }
+
+  // Resource pools are exactly the extractor footprint (2x2) and always flat.
+  for (const pool of allPools) {
+    for (let y = 0; y < 2; y += 1) {
+      for (let x = 0; x < 2; x += 1) {
+        set(pool.x + x, pool.y + y, TERRAIN_POOL);
+        set(pool.x - 2 + x, pool.y - 1 + y, TERRAIN_GROUND);
+        set(pool.x + 2 + x, pool.y + 2 + y, TERRAIN_GROUND);
+      }
+    }
+  }
+
+  const passable = (x: number, y: number): boolean => {
+    if (x < 0 || y < 0 || x >= MAP_WIDTH || y >= MAP_HEIGHT) return false;
+    const tile = terrain[y * MAP_WIDTH + x];
+    return tile !== TERRAIN_ROCK && tile !== TERRAIN_WATER;
+  };
+
+  const reachableFrom = (start: Vec2): Uint8Array => {
+    const visited = new Uint8Array(MAP_WIDTH * MAP_HEIGHT);
+    const queue: number[] = [Math.round(start.y) * MAP_WIDTH + Math.round(start.x)];
+    visited[queue[0]] = 1;
+    let head = 0;
+    while (head < queue.length) {
+      const index = queue[head++];
+      const x = index % MAP_WIDTH;
+      const y = Math.floor(index / MAP_WIDTH);
+      for (const [dx, dy] of [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1]
+      ]) {
+        const nx = x + dx;
+        const ny = y + dy;
+        const next = ny * MAP_WIDTH + nx;
+        if (!passable(nx, ny) || visited[next]) continue;
+        visited[next] = 1;
+        queue.push(next);
+      }
+    }
+    return visited;
+  };
+
+  const carveLine = (from: Vec2, to: Vec2, radius: number): void => {
+    const steps = Math.max(Math.abs(to.x - from.x), Math.abs(to.y - from.y)) * 2 + 1;
+    for (let step = 0; step <= steps; step += 1) {
+      const t = steps === 0 ? 0 : step / steps;
+      const cx = from.x + (to.x - from.x) * t;
+      const cy = from.y + (to.y - from.y) * t;
+      for (let y = Math.floor(cy - radius); y <= Math.ceil(cy + radius); y += 1) {
+        for (let x = Math.floor(cx - radius); x <= Math.ceil(cx + radius); x += 1) {
+          if (Math.hypot(x - cx, y - cy) > radius) continue;
+          const tile = terrain[y * MAP_WIDTH + x];
+          if (tile === TERRAIN_ROCK) set(x, y, TERRAIN_GROUND);
+        }
+      }
+    }
+  };
+
+  // Keep both spawns connected, then make every pool reachable from a spawn.
+  let reach = reachableFrom(BASE_TILES[0]);
+  const targetIndex = BASE_TILES[1].y * MAP_WIDTH + BASE_TILES[1].x;
+  if (!reach[targetIndex]) {
+    carveLine(BASE_TILES[0], BASE_TILES[1], 3);
+    reach = reachableFrom(BASE_TILES[0]);
+  }
+
+  for (const pool of allPools) {
+    const anchor = { x: pool.x, y: pool.y + 1 };
+    if (reach[anchor.y * MAP_WIDTH + anchor.x]) continue;
+    const nearestBase = BASE_TILES[0];
+    carveLine(anchor, nearestBase, 2);
+    reach = reachableFrom(BASE_TILES[0]);
+  }
+
+  // Ensure the mirrored spawn can reach its own pools too.
+  const reachMirror = reachableFrom(BASE_TILES[1]);
+  for (const base of [BASE_TILES[1]]) {
+    let visited = reachMirror;
+    const index = base.y * MAP_WIDTH + base.x;
+    if (!visited[index]) {
+      carveLine(base, BASE_TILES[0], 3);
+      visited = reachableFrom(BASE_TILES[1]);
+    }
+  }
+
+  // Flatten the base pads after everything else so construction always fits.
+  for (const base of BASE_TILES) {
+    for (let y = base.y - 3; y <= base.y + 3; y += 1) {
+      for (let x = base.x - 3; x <= base.x + 3; x += 1) {
+        if (Math.hypot(x - base.x, y - base.y) > 4) continue;
+        if (terrain[y * MAP_WIDTH + x] === TERRAIN_ROCK) set(x, y, TERRAIN_GROUND);
+      }
+    }
+  }
+
+  const pools: Vec2[] = allPools.map((pool) => ({ x: pool.x, y: pool.y }));
+  const spawns = BASE_TILES.map((base) => ({
+    x: (base.x + 0.5) * TILE_SIZE,
+    y: (base.y + 0.5) * TILE_SIZE
+  }));
+
+  return {
+    id: preset.id,
+    name: preset.name,
+    width: MAP_WIDTH,
+    height: MAP_HEIGHT,
+    tileSize: TILE_SIZE,
+    terrain,
+    pools,
+    spawns,
+    seed: safeSeed
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Grid helpers                                                        */
+/* ------------------------------------------------------------------ */
+
+export function inBounds(map: MatchMap, tx: number, ty: number): boolean {
+  return tx >= 0 && ty >= 0 && tx < map.width && ty < map.height;
+}
+
+export function tileIndex(map: MatchMap, tx: number, ty: number): number {
+  return ty * map.width + tx;
+}
+
+export function terrainAt(map: MatchMap, tx: number, ty: number): Terrain {
+  if (!inBounds(map, tx, ty)) return TERRAIN_ROCK;
+  return map.terrain[tileIndex(map, tx, ty)];
+}
+
+export function isPassableTile(map: MatchMap, tx: number, ty: number): boolean {
+  const terrain = terrainAt(map, tx, ty);
+  return terrain !== TERRAIN_ROCK && terrain !== TERRAIN_WATER;
+}
+
+export function isPoolTile(map: MatchMap, tx: number, ty: number): boolean {
+  return terrainAt(map, tx, ty) === TERRAIN_POOL;
+}
+
+export function worldToTile(map: MatchMap, x: number, y: number): { x: number; y: number } {
+  return { x: Math.floor(x / map.tileSize), y: Math.floor(y / map.tileSize) };
+}
+
+export function tileCenter(map: MatchMap, tx: number, ty: number): Vec2 {
+  return { x: (tx + 0.5) * map.tileSize, y: (ty + 0.5) * map.tileSize };
+}
+
+export function footprintTiles(
+  map: MatchMap,
+  x: number,
+  y: number,
+  w: number,
+  h: number
+): { tileX: number; tileY: number }[] {
+  const anchor = worldToTile(map, x - (w * map.tileSize) / 2, y - (h * map.tileSize) / 2);
+  const tiles: { tileX: number; tileY: number }[] = [];
+  for (let ty = 0; ty < h; ty += 1) {
+    for (let tx = 0; tx < w; tx += 1) {
+      tiles.push({ tileX: anchor.x + tx, tileY: anchor.y + ty });
+    }
+  }
+  return tiles;
+}
+
+/** World centre for a building whose top-left tile is (tileX, tileY). */
+export function footprintCenter(map: MatchMap, tileX: number, tileY: number, w: number, h: number): Vec2 {
+  return {
+    x: (tileX + w / 2) * map.tileSize,
+    y: (tileY + h / 2) * map.tileSize
+  };
+}
+
+export function clampWorld(map: MatchMap, point: Vec2): Vec2 {
+  const margin = map.tileSize * 2;
+  return {
+    x: Math.min(Math.max(point.x, margin), map.width * map.tileSize - margin),
+    y: Math.min(Math.max(point.y, margin), map.height * map.tileSize - margin)
+  };
+}
+
+/** Straight-line tile walk used for placement fog checks and scouting hints. */
+export function tilesAlongLine(map: MatchMap, from: Vec2, to: Vec2): { x: number; y: number }[] {
+  const start = worldToTile(map, from.x, from.y);
+  const end = worldToTile(map, to.x, to.y);
+  const tiles: { x: number; y: number }[] = [];
+  let x = start.x;
+  let y = start.y;
+  const dx = Math.abs(end.x - start.x);
+  const dy = Math.abs(end.y - start.y);
+  const sx = start.x < end.x ? 1 : -1;
+  const sy = start.y < end.y ? 1 : -1;
+  let error = dx - dy;
+  for (let guard = 0; guard < map.width + map.height + 4; guard += 1) {
+    tiles.push({ x, y });
+    if (x === end.x && y === end.y) break;
+    const e2 = error * 2;
+    if (e2 > -dy) {
+      error -= dy;
+      x += sx;
+    }
+    if (e2 < dx) {
+      error += dx;
+      y += sy;
+    }
+  }
+  return tiles;
+}
+
+export function hasLineOfSight(map: MatchMap, from: Vec2, to: Vec2): boolean {
+  return tilesAlongLine(map, from, to).every((tile) => isPassableTile(map, tile.x, tile.y));
+}

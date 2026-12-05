@@ -1,0 +1,848 @@
+import { BUILDING_DEFINITIONS, BUILDABLE_BUILDINGS, buildingDefinition, buildingLevel } from "../content/buildings";
+import { UNIT_DEFINITIONS, unitDefinition } from "../content/units";
+import type {
+  BuildingKind,
+  BuildingState,
+  EntityState,
+  SimEvent,
+  TeamId,
+  UnitKind,
+  UnitState
+} from "../game/types";
+import { TEAM_PALETTES } from "./render3d/models";
+import type { BattleScene } from "./render3d/battleScene";
+import { renderableEntities, type MatchView } from "./viewState";
+import { clear, el, formatNumber } from "../app/dom";
+import { formatClock } from "../game/util";
+
+/**
+ * Battlefield HUD.
+ *
+ * A DOM command card plus a 2D overlay canvas for health bars, selection boxes
+ * and rally lines. The HUD is presentation-only: every button dispatches a
+ * command through the controller, which validates and forwards it.
+ */
+
+export interface HudCallbacks {
+  onBuild: (kind: BuildingKind) => void;
+  onProduce: (buildingId: number, kind: UnitKind) => void;
+  onCancelProduction: (buildingId: number, index: number) => void;
+  onUpgrade: (buildingId: number) => void;
+  onStop: () => void;
+  onHold: () => void;
+  onSurrender: () => void;
+  onExit: () => void;
+  onRestart: () => void;
+  onTogglePause: () => void;
+}
+
+interface AlertEntry {
+  id: number;
+  text: string;
+  tone: "info" | "warn" | "good";
+  at: number;
+}
+
+const BUILDING_CODES: Record<BuildingKind, string> = {
+  "command-center": "CC",
+  extractor: "EX",
+  fabricator: "FB",
+  "land-factory": "LF",
+  "air-factory": "AF",
+  turret: "TR",
+  "aa-turret": "AA",
+  "repair-bay": "RB",
+  "laser-defense": "LD"
+};
+
+const UNIT_CODES: Record<UnitKind, string> = {
+  builder: "BD",
+  scout: "SC",
+  tank: "TK",
+  "hover-tank": "HV",
+  artillery: "AR",
+  "heavy-tank": "HT",
+  "laser-tank": "LZ",
+  "missile-vehicle": "MV",
+  "combat-engineer": "EN",
+  gunship: "GS",
+  bomber: "BM",
+  interceptor: "IN"
+};
+
+export class BattleHud {
+  private readonly host: HTMLElement;
+  private readonly scene: BattleScene;
+  private readonly callbacks: HudCallbacks;
+  private readonly root: HTMLElement;
+  private readonly overlay: HTMLCanvasElement;
+  private readonly overlayContext: CanvasRenderingContext2D;
+  private readonly topbar: HTMLElement;
+  private readonly creditsValue: HTMLElement;
+  private readonly incomeValue: HTMLElement;
+  private readonly clockValue: HTMLElement;
+  private readonly armyValue: HTMLElement;
+  private readonly factionName: HTMLElement;
+  private readonly opponentName: HTMLElement;
+  private readonly opponentMeta: HTMLElement;
+  private readonly alertList: HTMLElement;
+  private readonly minimap: HTMLCanvasElement;
+  private readonly minimapContext: CanvasRenderingContext2D;
+  private readonly minimapTerrain: HTMLCanvasElement;
+  private readonly selectionTitle: HTMLElement;
+  private readonly selectionBody: HTMLElement;
+  private readonly commandHead: HTMLElement;
+  private readonly commandGrid: HTMLElement;
+  private readonly commandFooter: HTMLElement;
+  private readonly pauseOverlay: HTMLElement;
+  private readonly resultsOverlay: HTMLElement;
+  private readonly statusPill: HTMLElement;
+  private dragRect: { x0: number; y0: number; x1: number; y1: number } | null = null;
+  private alerts: AlertEntry[] = [];
+  private alertId = 1;
+  private lastSignature = "";
+  private lastDomUpdate = 0;
+  private placementKind: BuildingKind | null = null;
+  private view: MatchView | null = null;
+  private selection: Set<number> = new Set();
+  private toastTimer: number | null = null;
+  private readonly toast: HTMLElement;
+
+  constructor(host: HTMLElement, scene: BattleScene, callbacks: HudCallbacks) {
+    this.host = host;
+    this.scene = scene;
+    this.callbacks = callbacks;
+
+    this.root = el("div", "battle-ui");
+    host.appendChild(this.root);
+
+    this.overlay = el("canvas", "hud-overlay");
+    this.root.appendChild(this.overlay);
+    const overlayContext = this.overlay.getContext("2d");
+    if (!overlayContext) throw new Error("2D canvas unavailable");
+    this.overlayContext = overlayContext;
+
+    /* top bar */
+    this.topbar = el("div", "battle-topbar");
+    const faction = el("div", "faction-block");
+    const crest = el("div", "faction-crest");
+    crest.innerHTML = "<span></span>";
+    this.factionName = el("div", "faction-name", "CRIMSON PACT");
+    const factionText = el("div", "faction-text");
+    factionText.append(this.factionName, el("div", "faction-sub", "Field Command"));
+    faction.append(crest, factionText);
+
+    const resources = el("div", "resource-block");
+    resources.append(el("div", "resource-label", "CREDITS"));
+    this.creditsValue = el("div", "resource-value", "$0");
+    this.incomeValue = el("div", "resource-income", "+0/s");
+    const resourceText = el("div", "resource-text");
+    resourceText.append(this.creditsValue, this.incomeValue);
+    resources.append(resourceText);
+
+    this.armyValue = el("div", "army-block", "0 UNITS");
+
+    const clockBlock = el("div", "clock-block");
+    clockBlock.append(el("div", "clock-label", "MISSION TIME"), (this.clockValue = el("div", "clock-value", "0:00")));
+
+    const opponent = el("div", "opponent-block");
+    this.opponentName = el("div", "opponent-name", "AZURE COMPACT");
+    this.opponentMeta = el("div", "opponent-meta", "Standing by");
+    opponent.append(el("div", "opponent-label", "OPPOSITION"), this.opponentName, this.opponentMeta);
+
+    const actions = el("div", "top-actions");
+    const pauseButton = el("button", "ghost-button", "MENU");
+    pauseButton.type = "button";
+    pauseButton.addEventListener("click", () => this.callbacks.onTogglePause());
+    actions.append(pauseButton);
+
+    this.topbar.append(faction, resources, this.armyValue, clockBlock, opponent, actions);
+
+    this.alertList = el("div", "alert-list");
+    const minimapWrap = el("div", "minimap-wrap");
+    this.minimap = el("canvas", "minimap");
+    this.minimap.width = 224;
+    this.minimap.height = 176;
+    const minimapContext = this.minimap.getContext("2d");
+    if (!minimapContext) throw new Error("2D canvas unavailable");
+    this.minimapContext = minimapContext;
+    this.minimapTerrain = document.createElement("canvas");
+    minimapWrap.append(this.minimap, el("div", "minimap-label", "DUST BASIN"));
+
+    const commandPanel = el("div", "command-panel");
+    const selectionPanel = el("div", "selection-panel");
+    this.selectionTitle = el("div", "selection-title", "NO SELECTION");
+    this.selectionBody = el("div", "selection-body", "Drag to select units. Right-click to issue orders.");
+    selectionPanel.append(el("div", "panel-tag", "BATTALION"), this.selectionTitle, this.selectionBody);
+
+    const commandCard = el("div", "command-card");
+    this.commandHead = el("div", "panel-tag", "COMMAND");
+    this.commandGrid = el("div", "command-grid");
+    this.commandFooter = el("div", "command-footer", "");
+    commandCard.append(this.commandHead, this.commandGrid, this.commandFooter);
+
+    const statusBar = el("div", "status-bar");
+    this.statusPill = el("div", "status-pill", "SIMULATION 30 Hz · SERVER AUTHORITATIVE");
+    statusBar.append(this.statusPill);
+
+    commandPanel.append(selectionPanel, commandCard);
+    this.root.append(this.topbar, this.alertList, minimapWrap, commandPanel, statusBar);
+
+    this.toast = el("div", "toast");
+    this.root.appendChild(this.toast);
+
+    this.pauseOverlay = el("div", "overlay-screen hidden");
+    this.resultsOverlay = el("div", "overlay-screen hidden");
+    this.root.append(this.pauseOverlay, this.resultsOverlay);
+
+    this.layout();
+    window.addEventListener("resize", this.layout);
+    this.paintMinimapTerrain();
+  }
+
+  private layout(): void {
+    const width = this.host.clientWidth;
+    const height = this.host.clientHeight;
+    const dpr = Math.min(window.devicePixelRatio, 2);
+    this.overlay.width = Math.max(1, Math.floor(width * dpr));
+    this.overlay.height = Math.max(1, Math.floor(height * dpr));
+    this.overlay.style.width = `${width}px`;
+    this.overlay.style.height = `${height}px`;
+    this.overlayContext.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  destroy(): void {
+    window.removeEventListener("resize", this.layout);
+    this.root.remove();
+  }
+
+  /* ---------------- updates ---------------- */
+
+  update(view: MatchView, selection: Set<number>, options: { placementKind: BuildingKind | null; connection?: string; pingMs?: number }): void {
+    this.view = view;
+    this.selection = selection;
+    this.placementKind = options.placementKind;
+    const now = performance.now();
+    if (now - this.lastDomUpdate < 100) {
+      this.drawOverlay();
+      this.drawMinimap();
+      return;
+    }
+    this.lastDomUpdate = now;
+
+    const palette = TEAM_PALETTES[view.viewerTeam];
+    this.root.style.setProperty("--team-color", `#${palette.primary.toString(16).padStart(6, "0")}`);
+    this.root.style.setProperty("--team-glow", `#${palette.glow.toString(16).padStart(6, "0")}`);
+
+    const me = view.players.find((player) => player.id === view.viewerPlayerId);
+    this.creditsValue.textContent = `$${formatNumber(me?.credits ?? 0)}`;
+    this.incomeValue.textContent = `+${formatNumber(me?.income ?? 0)}/s`;
+    this.clockValue.textContent = formatClock(view.time);
+    const own = [...view.entities.values()].filter((entity) => entity.team === view.viewerTeam);
+    const unitCount = own.filter((entity) => entity.category === "unit").length;
+    const buildingCount = own.filter((entity) => entity.category === "building").length;
+    this.armyValue.textContent = `${unitCount} UNITS · ${buildingCount} STRUCTURES`;
+    this.factionName.textContent = view.viewerTeam === 0 ? "CRIMSON PACT" : "AZURE COMPACT";
+
+    const opponent = view.players.find((player) => player.team !== view.viewerTeam);
+    this.opponentName.textContent = opponent?.name.toUpperCase() ?? "UNKNOWN";
+    this.opponentMeta.textContent =
+      opponent && !opponent.alive
+        ? "ELIMINATED"
+        : `${options.connection ?? "LOCAL SIM"}${options.pingMs !== undefined ? ` · ${Math.round(options.pingMs)} ms` : ""}`;
+    this.statusPill.textContent =
+      view.phase === "finished"
+        ? "MATCH COMPLETE"
+        : `${options.connection ?? "LOCAL SIMULATION"} · TICK ${view.tick} · ${Math.round(view.time)}s`;
+
+    this.renderAlerts(now);
+    this.renderSelection(view, selection);
+    this.renderCommandCard(view, selection);
+    this.drawOverlay();
+    this.drawMinimap();
+  }
+
+  pushEvent(event: SimEvent, view: MatchView): void {
+    const own = event.ownerId === view.viewerPlayerId;
+    let text: string | null = null;
+    let tone: AlertEntry["tone"] = "info";
+
+    switch (event.type) {
+      case "unit-ready":
+        if (!own) return;
+        text = `${UNIT_DEFINITIONS[event.kind as UnitKind]?.name ?? "Unit"} ready`;
+        tone = "good";
+        break;
+      case "building-ready":
+        if (!own) return;
+        text = `${BUILDING_DEFINITIONS[event.kind as BuildingKind]?.name ?? "Structure"} online`;
+        tone = "good";
+        break;
+      case "upgrade-ready":
+        if (!own) return;
+        text = "Upgrade complete";
+        tone = "good";
+        break;
+      case "entity-destroyed": {
+        const name = event.kind ? displayName(event.kind) : "Unit";
+        const isOwn = event.ownerId === view.viewerPlayerId;
+        text = isOwn ? `${name} lost` : `Enemy ${name} destroyed`;
+        tone = isOwn ? "warn" : "good";
+        break;
+      }
+      case "player-eliminated":
+        text = event.message ?? "Commander eliminated";
+        tone = "info";
+        break;
+      case "command-rejected":
+        text = event.message ?? "Order rejected";
+        tone = "warn";
+        break;
+      case "match-ended":
+        text = event.message ?? "Match ended";
+        tone = "info";
+        break;
+      default:
+        return;
+    }
+    if (!text) return;
+    this.alerts.unshift({ id: this.alertId++, text, tone, at: performance.now() });
+    this.alerts = this.alerts.slice(0, 5);
+    this.renderAlerts(performance.now(), true);
+  }
+
+  private renderAlerts(now: number, force = false): void {
+    const visible = this.alerts.filter((alert) => now - alert.at < 9000);
+    if (visible.length !== this.alerts.length) this.alerts = visible;
+    const signature = this.alerts.map((alert) => alert.id).join(",");
+    if (!force && signature === this.alertList.dataset.signature) return;
+    this.alertList.dataset.signature = signature;
+    clear(this.alertList);
+    for (const alert of this.alerts) {
+      const item = el("div", `alert alert-${alert.tone}`, alert.text);
+      this.alertList.appendChild(item);
+    }
+  }
+
+  showToast(message: string): void {
+    this.toast.textContent = message;
+    this.toast.classList.add("visible");
+    if (this.toastTimer !== null) window.clearTimeout(this.toastTimer);
+    this.toastTimer = window.setTimeout(() => this.toast.classList.remove("visible"), 2200);
+  }
+
+  setDragRect(rect: { x0: number; y0: number; x1: number; y1: number } | null): void {
+    this.dragRect = rect;
+  }
+
+  /* ---------------- selection and commands ---------------- */
+
+  private renderSelection(view: MatchView, selection: Set<number>): void {
+    const selected = [...selection]
+      .map((id) => view.entities.get(id))
+      .filter((entity): entity is EntityState => Boolean(entity) && entity!.team === view.viewerTeam);
+
+    if (selected.length === 0) {
+      this.selectionTitle.textContent = "NO SELECTION";
+      this.selectionBody.textContent = "Drag to select units. Right-click to move, attack or set a rally point.";
+      return;
+    }
+
+    if (selected.length === 1) {
+      const entity = selected[0];
+      this.selectionTitle.textContent = entityName(entity).toUpperCase();
+      const lines: string[] = [];
+      lines.push(`${Math.ceil(entity.hp)} / ${Math.ceil(entity.maxHp)} HP`);
+      if (entity.category === "unit") {
+        const def = unitDefinition(entity.kind);
+        lines.push(`${entity.kills} kills · ${def.role === "builder" ? "Engineer" : def.role === "air" ? "Aircraft" : "Combat"}`);
+        if (entity.order.mode !== "idle") lines.push(`Order: ${entity.order.mode.replace("-", " ")}`);
+      } else {
+        const level = buildingLevel(entity.kind, entity.level);
+        lines.push(entity.built ? `Operational · Tier ${entity.level}` : `Constructing ${Math.round(entity.buildProgress * 100)}%`);
+        if (level.income) lines.push(`Income +${level.income}/s`);
+        if (entity.upgrade) lines.push(`Upgrading ${Math.round((1 - entity.upgrade.remaining / entity.upgrade.total) * 100)}%`);
+        if (entity.queue.length > 0) lines.push(`Queue: ${entity.queue.length}`);
+      }
+      this.selectionBody.textContent = lines.join("\n");
+      return;
+    }
+
+    const units = selected.filter((entity): entity is UnitState => entity.category === "unit");
+    const hp = selected.reduce((sum, entity) => sum + entity.hp, 0);
+    const maxHp = selected.reduce((sum, entity) => sum + entity.maxHp, 0);
+    this.selectionTitle.textContent = `${selected.length} SELECTED`;
+    const composition = new Map<string, number>();
+    for (const entity of selected) {
+      const name = entityName(entity);
+      composition.set(name, (composition.get(name) ?? 0) + 1);
+    }
+    const summary = [...composition.entries()].slice(0, 4).map(([name, count]) => `${count}× ${name}`).join("  ·  ");
+    this.selectionBody.textContent = `${summary}\n${Math.round(hp)} / ${Math.round(maxHp)} HP${units.length ? ` · ${units.length} mobile` : ""}`;
+  }
+
+  private renderCommandCard(view: MatchView, selection: Set<number>): void {
+    const selected = [...selection]
+      .map((id) => view.entities.get(id))
+      .filter((entity): entity is EntityState => Boolean(entity) && entity!.team === view.viewerTeam);
+    const builders = selected.filter(
+      (entity): entity is UnitState => entity.category === "unit" && Boolean(unitDefinition(entity.kind).builder)
+    );
+    const factory = selected.find(
+      (entity): entity is BuildingState =>
+        entity.category === "building" && Boolean(buildingLevel(entity.kind, entity.level).produces?.length)
+    );
+    const me = view.players.find((player) => player.id === view.viewerPlayerId);
+    const credits = me?.credits ?? 0;
+
+    const signature = [
+      selection.size,
+      [...selection].sort((a, b) => a - b).join("-"),
+      this.placementKind ?? "-",
+      factory ? `${factory.id}:${factory.level}:${factory.queue.map((item) => item.kind).join(",")}:${factory.upgrade ? "u" : "-"}` : "-",
+      Math.floor(credits / 100)
+    ].join("|");
+
+    if (signature === this.lastSignature) return;
+    this.lastSignature = signature;
+
+    clear(this.commandGrid);
+    this.commandHead.textContent = this.placementKind
+      ? "PLACEMENT"
+      : builders.length > 0
+        ? "ENGINEERS"
+        : factory
+          ? "PRODUCTION"
+          : "COMMAND";
+    this.commandFooter.textContent = "";
+
+    if (this.placementKind) {
+      const def = buildingDefinition(this.placementKind);
+      const hint = el("div", "placement-hint");
+      hint.append(
+        el("div", "placement-title", `PLACING ${def.name.toUpperCase()}`),
+        el("div", "placement-copy", `$${formatNumber(def.cost)} · Left-click to deploy · Right-click or Esc to cancel`)
+      );
+      this.commandGrid.appendChild(hint);
+      return;
+    }
+
+    if (builders.length > 0) {
+      for (const kind of BUILDABLE_BUILDINGS) {
+        const def = buildingDefinition(kind);
+        const affordable = credits >= def.cost;
+        const node = el("button", `cmd-btn${affordable ? "" : " disabled"}`);
+        node.type = "button";
+        node.dataset.action = "build";
+        node.dataset.kind = kind;
+        node.append(
+          el("span", "cmd-icon", BUILDING_CODES[kind]),
+          el("span", "cmd-name", def.name),
+          el("span", "cmd-cost", `$${formatNumber(def.cost)}`)
+        );
+        node.title = `${def.name} — ${def.description}`;
+        node.addEventListener("click", () => {
+          if (!affordable) {
+            this.showToast("Not enough credits.");
+            return;
+          }
+          this.callbacks.onBuild(kind);
+        });
+        this.commandGrid.appendChild(node);
+      }
+      const discipline = el("div", "cmd-row");
+      discipline.append(this.commandButton("Hold", "HOLD", () => this.callbacks.onHold()), this.commandButton("Stop", "STOP", () => this.callbacks.onStop()));
+      this.commandGrid.appendChild(discipline);
+      this.commandFooter.textContent = "Shift-click to place several structures. Right-click your own construction site to assist.";
+      return;
+    }
+
+    if (factory) {
+      const level = buildingLevel(factory.kind, factory.level);
+      const produces = level.produces ?? [];
+      for (const kind of produces) {
+        const def = unitDefinition(kind);
+        const affordable = credits >= def.cost && factory.built && !factory.upgrade;
+        const node = el("button", `cmd-btn${affordable ? "" : " disabled"}`);
+        node.type = "button";
+        node.append(
+          el("span", "cmd-icon", UNIT_CODES[kind]),
+          el("span", "cmd-name", def.name),
+          el("span", "cmd-cost", `$${formatNumber(def.cost)}`)
+        );
+        node.title = `${def.name} — ${def.description}`;
+        node.addEventListener("click", () => {
+          if (!factory.built) {
+            this.showToast("Structure is still under construction.");
+            return;
+          }
+          if (!affordable) {
+            this.showToast("Not enough credits.");
+            return;
+          }
+          this.callbacks.onProduce(factory.id, kind);
+        });
+        this.commandGrid.appendChild(node);
+      }
+
+      if (factory.queue.length > 0) {
+        const queue = el("div", "queue-strip");
+        factory.queue.forEach((item, index) => {
+          const fraction = item.total > 0 ? 1 - item.remaining / item.total : 0;
+          const entry = el("button", "queue-item");
+          entry.type = "button";
+          entry.title = `Cancel ${unitDefinition(item.kind).name} (refund)`;
+          entry.dataset.action = "cancel";
+          entry.dataset.building = String(factory.id);
+          entry.dataset.index = String(index);
+          entry.append(
+            el("span", "queue-code", UNIT_CODES[item.kind]),
+            el("span", "queue-bar")
+          );
+          const bar = entry.querySelector(".queue-bar") as HTMLElement;
+          bar.style.setProperty("--progress", `${Math.round(fraction * 100)}%`);
+          entry.addEventListener("click", () => this.callbacks.onCancelProduction(factory.id, index));
+          queue.appendChild(entry);
+        });
+        this.commandGrid.appendChild(queue);
+      }
+
+      const def = buildingDefinition(factory.kind);
+      const currentLevel = def.levels[factory.level - 1];
+      if (currentLevel?.upgradeCost && !factory.upgrade) {
+        const affordable = credits >= currentLevel.upgradeCost;
+        const upgradeButton = el("button", `cmd-btn wide${affordable ? "" : " disabled"}`);
+        upgradeButton.type = "button";
+        upgradeButton.append(
+          el("span", "cmd-icon", "UP"),
+          el("span", "cmd-name", `Upgrade to Tier ${factory.level + 1}`),
+          el("span", "cmd-cost", `$${formatNumber(currentLevel.upgradeCost)} · ${currentLevel.upgradeTime}s`)
+        );
+        upgradeButton.addEventListener("click", () => {
+          if (!affordable) {
+            this.showToast("Not enough credits.");
+            return;
+          }
+          this.callbacks.onUpgrade(factory.id);
+        });
+        this.commandGrid.appendChild(upgradeButton);
+      }
+      if (factory.upgrade) {
+        const progress = 1 - factory.upgrade.remaining / factory.upgrade.total;
+        this.commandFooter.textContent = `Upgrading to tier ${factory.upgrade.targetLevel} — ${Math.round(progress * 100)}%`;
+      } else {
+        this.commandFooter.textContent = "Right-click the battlefield to set a rally point. Click a queued unit to refund it.";
+      }
+      return;
+    }
+
+    const row = el("div", "cmd-row");
+    row.append(
+      this.commandButton("Stop", "STOP", () => this.callbacks.onStop()),
+      this.commandButton("Hold", "HOLD", () => this.callbacks.onHold())
+    );
+    this.commandGrid.appendChild(row);
+    const hint = el("div", "placement-copy", "A + click for attack-move · Right-click to move or attack · Ctrl+1-9 to group");
+    this.commandGrid.appendChild(hint);
+    if (selected.length === 0) {
+      this.commandFooter.textContent = "Select units or a structure.";
+    }
+  }
+
+  private commandButton(label: string, code: string, handler: () => void): HTMLElement {
+    const node = el("button", "cmd-btn short");
+    node.type = "button";
+    node.append(el("span", "cmd-icon", code), el("span", "cmd-name", label));
+    node.addEventListener("click", handler);
+    return node;
+  }
+
+  /* ---------------- overlay drawing ---------------- */
+
+  private drawOverlay(): void {
+    const view = this.view;
+    if (!view) return;
+    const context = this.overlayContext;
+    const rect = this.host.getBoundingClientRect();
+    context.clearRect(0, 0, rect.width, rect.height);
+
+    const width = this.host.clientWidth;
+    const height = this.host.clientHeight;
+
+    if (this.dragRect) {
+      const x = Math.min(this.dragRect.x0, this.dragRect.x1);
+      const y = Math.min(this.dragRect.y0, this.dragRect.y1);
+      const w = Math.abs(this.dragRect.x1 - this.dragRect.x0);
+      const h = Math.abs(this.dragRect.y1 - this.dragRect.y0);
+      context.fillStyle = "rgba(255, 138, 84, 0.12)";
+      context.strokeStyle = "rgba(255, 168, 110, 0.9)";
+      context.lineWidth = 1.5;
+      context.fillRect(x, y, w, h);
+      context.strokeRect(x, y, w, h);
+    }
+
+    const entities = renderableEntities(view);
+    for (const entity of entities) {
+      if (entity.team !== view.viewerTeam && !(view.visible[Math.floor(entity.y / 64) * view.map.width + Math.floor(entity.x / 64)] === 2)) {
+        continue;
+      }
+      const selected = this.selection.has(entity.id);
+      if (!selected && entity.hp >= entity.maxHp) continue;
+      const screen = this.scene.worldToScreen(entity.x, entity.y, entity.category === "building" ? 80 : 34);
+      const barWidth = entity.category === "building" ? 56 : 34;
+      const ratio = Math.max(0, Math.min(1, entity.hp / entity.maxHp));
+      const x = screen.x - barWidth / 2;
+      const y = screen.y;
+      if (screen.x < -80 || screen.y < -40 || screen.x > width + 80 || screen.y > height + 40) continue;
+      context.fillStyle = "rgba(8, 9, 10, 0.82)";
+      context.fillRect(x - 1, y - 1, barWidth + 2, 6);
+      context.fillStyle = ratio > 0.6 ? "#7ee08a" : ratio > 0.3 ? "#e8c35a" : "#e25548";
+      context.fillRect(x, y, barWidth * ratio, 4);
+      if (selected) {
+        context.strokeStyle = "rgba(255, 212, 150, 0.9)";
+        context.lineWidth = 1;
+        context.strokeRect(x - 1, y - 1, barWidth + 2, 6);
+      }
+    }
+
+    // Rally lines for selected production structures.
+    for (const id of this.selection) {
+      const entity = view.entities.get(id);
+      if (!entity || entity.category !== "building") continue;
+      if (!buildingLevel(entity.kind, entity.level).produces?.length) continue;
+      if (!entity.rally) continue;
+      const from = this.scene.worldToScreen(entity.x, entity.y, 30);
+      const to = this.scene.worldToScreen(entity.rally.x, entity.rally.y, 2);
+      context.strokeStyle = "rgba(255, 196, 120, 0.55)";
+      context.setLineDash([6, 6]);
+      context.lineWidth = 1.4;
+      context.beginPath();
+      context.moveTo(from.x, from.y);
+      context.lineTo(to.x, to.y);
+      context.stroke();
+      context.setLineDash([]);
+      context.fillStyle = "rgba(255, 196, 120, 0.85)";
+      context.beginPath();
+      context.arc(to.x, to.y, 4, 0, Math.PI * 2);
+      context.fill();
+    }
+  }
+
+  private paintMinimapTerrain(): void {
+    const view = this.view;
+    void view;
+    const terrain = this.minimapTerrain;
+    const canvasWidth = 224;
+    const canvasHeight = 176;
+    terrain.width = canvasWidth;
+    terrain.height = canvasHeight;
+    const context = terrain.getContext("2d");
+    if (!context || !this.scene) return;
+    context.fillStyle = "#17140f";
+    context.fillRect(0, 0, canvasWidth, canvasHeight);
+  }
+
+  paintTerrain(map: MatchView["map"]): void {
+    const terrain = this.minimapTerrain;
+    const context = terrain.getContext("2d");
+    if (!context) return;
+    const cellW = terrain.width / map.width;
+    const cellH = terrain.height / map.height;
+    context.fillStyle = "#17140f";
+    context.fillRect(0, 0, terrain.width, terrain.height);
+    for (let y = 0; y < map.height; y += 1) {
+      for (let x = 0; x < map.width; x += 1) {
+        const tile = map.terrain[y * map.width + x];
+        context.fillStyle = tile === 1 ? "#4c463d" : tile === 2 ? "#c99a3d" : "#7d6a51";
+        context.fillRect(x * cellW, y * cellH, Math.ceil(cellW), Math.ceil(cellH));
+      }
+    }
+  }
+
+  private drawMinimap(): void {
+    const view = this.view;
+    if (!view) return;
+    const context = this.minimapContext;
+    const width = this.minimap.width;
+    const height = this.minimap.height;
+    context.imageSmoothingEnabled = false;
+    context.clearRect(0, 0, width, height);
+    context.drawImage(this.minimapTerrain, 0, 0, width, height);
+
+    const cellW = width / view.map.width;
+    const cellH = height / view.map.height;
+
+    // Fog overlay from the client's explored/visible grids.
+    const fog = document.createElement("canvas");
+    fog.width = view.map.width;
+    fog.height = view.map.height;
+    const fogContext = fog.getContext("2d");
+    if (fogContext) {
+      const image = fogContext.createImageData(view.map.width, view.map.height);
+      for (let index = 0; index < view.visible.length; index += 1) {
+        const offset = index * 4;
+        const visible = view.visible[index] === 2;
+        const explored = view.explored[index] === 1;
+        image.data[offset] = 6;
+        image.data[offset + 1] = 8;
+        image.data[offset + 2] = 10;
+        image.data[offset + 3] = visible ? 0 : explored ? 120 : 220;
+      }
+      fogContext.putImageData(image, 0, 0);
+      context.drawImage(fog, 0, 0, width, height);
+    }
+
+    for (const entity of renderableEntities(view)) {
+      const visible =
+        entity.team === view.viewerTeam ||
+        view.visible[Math.min(view.map.height - 1, Math.max(0, Math.floor(entity.y / 64))) * view.map.width +
+          Math.min(view.map.width - 1, Math.max(0, Math.floor(entity.x / 64)))] === 2;
+      if (!visible) continue;
+      const x = (entity.x / (view.map.width * view.map.tileSize)) * width;
+      const y = (entity.y / (view.map.height * view.map.tileSize)) * height;
+      const palette = TEAM_PALETTES[entity.team];
+      context.fillStyle = `#${palette.glow.toString(16).padStart(6, "0")}`;
+      if (entity.category === "building") {
+        const size = Math.max(3, entity.radius / 22);
+        context.fillRect(x - size, y - size, size * 2, size * 2);
+      } else {
+        context.fillRect(x - 1.5, y - 1.5, 3, 3);
+      }
+    }
+
+    // Camera footprint
+    const corners = [
+      this.scene.screenToWorld(0, 0),
+      this.scene.screenToWorld(window.innerWidth, 0),
+      this.scene.screenToWorld(window.innerWidth, window.innerHeight),
+      this.scene.screenToWorld(0, window.innerHeight)
+    ];
+    if (corners.every((corner) => corner !== null)) {
+      context.strokeStyle = "rgba(255, 226, 176, 0.75)";
+      context.lineWidth = 1;
+      context.beginPath();
+      corners.forEach((corner, index) => {
+        const x = (corner!.x / (view.map.width * view.map.tileSize)) * width;
+        const y = (corner!.y / (view.map.height * view.map.tileSize)) * height;
+        if (index === 0) context.moveTo(x, y);
+        else context.lineTo(x, y);
+      });
+      context.closePath();
+      context.stroke();
+    }
+
+    void cellW;
+    void cellH;
+  }
+
+  minimapWorldPoint(clientX: number, clientY: number, view: MatchView): { x: number; y: number } {
+    const rect = this.minimap.getBoundingClientRect();
+    const x = ((clientX - rect.left) / rect.width) * view.map.width * view.map.tileSize;
+    const y = ((clientY - rect.top) / rect.height) * view.map.height * view.map.tileSize;
+    return { x, y };
+  }
+
+  get minimapElement(): HTMLCanvasElement {
+    return this.minimap;
+  }
+
+  /* ---------------- overlays ---------------- */
+
+  showPause(options: { online: boolean }): void {
+    this.pauseOverlay.classList.remove("hidden");
+    clear(this.pauseOverlay);
+    const panel = el("div", "modal-panel");
+    panel.append(
+      el("div", "modal-tag", "FIELD PAUSE"),
+      el("h2", "modal-title", "OPERATION SUSPENDED"),
+      el("p", "modal-copy", options.online ? "Online matches keep running while this menu is open." : "The simulation is paused.")
+    );
+    const actions = el("div", "modal-actions");
+    const resume = el("button", "primary-button", options.online ? "RETURN TO BATTLE" : "RESUME");
+    resume.type = "button";
+    resume.addEventListener("click", () => {
+      // The controller owns pause state and hides the overlay.
+      this.callbacks.onTogglePause();
+    });
+    const surrender = el("button", "danger-button", "SURRENDER");
+    surrender.type = "button";
+    surrender.addEventListener("click", () => this.callbacks.onSurrender());
+    actions.append(resume, surrender);
+    if (!options.online) {
+      const restart = el("button", "ghost-button", "RESTART SKIRMISH");
+      restart.type = "button";
+      restart.addEventListener("click", () => this.callbacks.onRestart());
+      actions.append(restart);
+    }
+    const exit = el("button", "ghost-button", "ABANDON MISSION");
+    exit.type = "button";
+    exit.addEventListener("click", () => this.callbacks.onExit());
+    actions.append(exit);
+    panel.appendChild(actions);
+    this.pauseOverlay.appendChild(panel);
+  }
+
+  hidePause(): void {
+    this.pauseOverlay.classList.add("hidden");
+  }
+
+  showResults(options: {
+    victory: boolean | null;
+    durationSeconds: number;
+    players: { name: string; team: TeamId; isBot: boolean; stats: { kills: number; unitsBuilt: number; unitsLost: number; buildingsLost: number; creditsEarned: number } }[];
+    viewerTeam: TeamId;
+    online: boolean;
+  }): void {
+    this.resultsOverlay.classList.remove("hidden");
+    clear(this.resultsOverlay);
+    const panel = el("div", "modal-panel results-panel");
+    const title = options.victory === null ? "STALEMATE" : options.victory ? "VICTORY" : "DEFEAT";
+    panel.append(
+      el("div", "modal-tag", `MISSION ${options.victory ? "ACCOMPLISHED" : options.victory === null ? "INCONCLUSIVE" : "FAILED"}`),
+      el("h2", `modal-title ${options.victory ? "victory" : options.victory === null ? "" : "defeat"}`, title),
+      el("p", "modal-copy", `Engagement duration ${formatClock(options.durationSeconds)}`)
+    );
+
+    const table = el("div", "results-table");
+    for (const player of options.players) {
+      const row = el("div", `results-row${player.team === options.viewerTeam ? " own" : ""}`);
+      row.append(
+        el("span", "results-name", `${player.name}${player.isBot ? " (AI)" : ""}`),
+        el("span", "results-stat", `${player.stats.kills} kills`),
+        el("span", "results-stat", `${player.stats.unitsBuilt} built`),
+        el("span", "results-stat", `${player.stats.unitsLost} lost`),
+        el("span", "results-stat", `${player.stats.buildingsLost} structures lost`)
+      );
+      table.appendChild(row);
+    }
+    panel.appendChild(table);
+
+    const actions = el("div", "modal-actions");
+    if (!options.online) {
+      const rematch = el("button", "primary-button", "RUN IT AGAIN");
+      rematch.type = "button";
+      rematch.addEventListener("click", () => this.callbacks.onRestart());
+      actions.append(rematch);
+    }
+    const exit = el("button", options.online ? "primary-button" : "ghost-button", "RETURN TO COMMAND");
+    exit.type = "button";
+    exit.addEventListener("click", () => this.callbacks.onExit());
+    actions.append(exit);
+    panel.appendChild(actions);
+    this.resultsOverlay.appendChild(panel);
+  }
+
+  hideResults(): void {
+    this.resultsOverlay.classList.add("hidden");
+  }
+}
+
+function entityName(entity: EntityState): string {
+  return entity.category === "unit" ? unitDefinition(entity.kind).name : buildingDefinition(entity.kind).name;
+}
+
+function displayName(kind: string): string {
+  if (kind in UNIT_DEFINITIONS) return UNIT_DEFINITIONS[kind as UnitKind].name;
+  if (kind in BUILDING_DEFINITIONS) return BUILDING_DEFINITIONS[kind as BuildingKind].name;
+  return kind;
+}
