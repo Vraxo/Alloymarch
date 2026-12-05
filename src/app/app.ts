@@ -5,6 +5,7 @@ import { OnlineClient, type ConnectionState } from "../multiplayer/onlineClient"
 import type { MatchStartInfo } from "../multiplayer/protocol";
 import { clear, el } from "./dom";
 import { uiIcon, type UiIconKey } from "./uiIcons";
+import { mapPreviewMarkup } from "./mapPreview";
 
 /**
  * Application shell: title screen, skirmish setup, multiplayer lobby, field
@@ -228,7 +229,7 @@ export class App {
       card.type = "button";
       card.dataset.map = preset.id;
       const art = el("span", `map-art map-art-${preset.id}`);
-      art.append(uiIcon("map", "map-glyph"));
+      art.innerHTML = `<span class="map-preview">${mapPreviewMarkup(preset.id)}</span>`;
       const title = el("span", "card-title-row");
       title.append(el("span", "map-name", preset.name), uiIcon("check", "card-check"));
       card.append(art, title, el("span", "map-copy", preset.description));

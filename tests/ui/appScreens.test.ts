@@ -33,7 +33,7 @@ describe("application shell", () => {
     expect(app.currentScreen).toBe("skirmish");
     expect(root.querySelectorAll(".map-card")).toHaveLength(MAP_PRESETS.length);
     expect(root.querySelectorAll(".difficulty-card")).toHaveLength(3);
-    expect(root.querySelectorAll(".map-card .map-glyph svg")).toHaveLength(MAP_PRESETS.length);
+    expect(root.querySelectorAll(".map-card .map-preview svg")).toHaveLength(MAP_PRESETS.length);
     expect(root.querySelectorAll(".difficulty-card .rank-icon svg")).toHaveLength(3);
     expect(root.querySelector(".setup-panel")?.textContent).toContain("DEPLOY FORCES");
   });
