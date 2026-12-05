@@ -1,0 +1,100 @@
+import { describe, expect, it } from "vitest";
+import { createMatch, stepMatch } from "../../src/game/match";
+import { createSnapshot } from "../../src/game/snapshot";
+import { SIM_HZ } from "../../src/game/constants";
+import type { Command, UnitState } from "../../src/game/types";
+
+function twoPlayers(seed = 20261205) {
+  return createMatch({
+    seed,
+    mapId: "rusted-pass",
+    players: [{ name: "Vanguard" }, { name: "Compact" }],
+    startingCredits: 3500
+  });
+}
+
+function run(match: ReturnType<typeof createMatch>, ticks: number, onTick?: (tick: number) => void): void {
+  for (let tick = 0; tick < ticks; tick += 1) {
+    stepMatch(match);
+    onTick?.(tick);
+  }
+}
+
+describe("deterministic simulation", () => {
+  it("produces identical worlds from the same seed", () => {
+    const a = twoPlayers(4242);
+    const b = twoPlayers(4242);
+    expect(a.state.map.terrain).toEqual(b.state.map.terrain);
+    expect(a.state.entities.map((entity) => [entity.id, entity.kind, entity.ownerId, entity.x, entity.y])).toEqual(
+      b.state.entities.map((entity) => [entity.id, entity.kind, entity.ownerId, entity.x, entity.y])
+    );
+    expect(a.state.counts).toEqual(b.state.counts);
+  });
+
+  it("advances two independent matches to identical snapshots under identical orders", () => {
+    const a = twoPlayers(77);
+    const b = twoPlayers(77);
+
+    const orders = (match: ReturnType<typeof createMatch>): Command[] => {
+      const scout = match.state.entities.find(
+        (entity): entity is UnitState => entity.category === "unit" && entity.ownerId === 0 && entity.kind === "scout"
+      );
+      const builder = match.state.entities.find(
+        (entity): entity is UnitState => entity.category === "unit" && entity.ownerId === 0 && entity.kind === "builder"
+      );
+      expect(scout).toBeDefined();
+      expect(builder).toBeDefined();
+      return [
+        { playerId: 0, type: "move", unitIds: [scout!.id], x: 1200, y: 1400 },
+        { playerId: 0, type: "move", unitIds: [builder!.id], x: 1000, y: 1500 }
+      ];
+    };
+
+    for (const command of orders(a)) a.state.commandQueue.push({ ...command, tick: 1 });
+    for (const command of orders(b)) b.state.commandQueue.push({ ...command, tick: 1 });
+
+    run(a, SIM_HZ * 20);
+    run(b, SIM_HZ * 20);
+
+    expect(a.state.tick).toBe(SIM_HZ * 20);
+    expect(JSON.stringify(createSnapshot(a.state, null))).toBe(JSON.stringify(createSnapshot(b.state, null)));
+  });
+
+  it("changes terrain generation when the seed changes", () => {
+    const a = twoPlayers(1);
+    const b = twoPlayers(2);
+    expect(a.state.map.terrain).not.toEqual(b.state.map.terrain);
+  });
+
+  it("keeps simulating the economy at a fixed rate", () => {
+    const match = twoPlayers(9);
+    const start = match.state.players[0].credits;
+    run(match, SIM_HZ * 2);
+    const twoSeconds = match.state.players[0].credits;
+    run(match, SIM_HZ * 2);
+    const fourSeconds = match.state.players[0].credits;
+
+    expect(match.state.players[0].income).toBeGreaterThan(0);
+    expect(twoSeconds).toBeGreaterThan(start);
+    expect(fourSeconds).toBeGreaterThan(twoSeconds);
+    expect(fourSeconds - start).toBeCloseTo(2 * (twoSeconds - start), 0);
+  });
+
+  it("ends the match when a player loses every structure", () => {
+    const match = twoPlayers(11);
+    const enemyBuildings = match.state.entities.filter((entity) => entity.category === "building" && entity.ownerId === 1);
+    expect(enemyBuildings.length).toBeGreaterThan(0);
+
+    // Simulate the final structures falling: what matters here is the
+    // elimination rule, not the damage pipeline (covered by combat tests).
+    match.state.entities = match.state.entities.filter(
+      (entity) => !(entity.category === "building" && entity.ownerId === 1)
+    );
+    match.state.counts.entities = match.state.entities.length;
+
+    run(match, 2);
+    expect(match.state.phase).toBe("finished");
+    expect(match.state.winnerTeam).toBe(0);
+    expect(match.state.players[1].alive).toBe(false);
+  });
+});

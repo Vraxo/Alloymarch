@@ -1,0 +1,438 @@
+import { createBot, thinkAndEnqueue, type BotController } from "../game/ai";
+import { validateCommand } from "../game/commands";
+import { SIM_DT } from "../game/constants";
+import { createMatch, stepMatch, type Match } from "../game/match";
+import { createSnapshot } from "../game/snapshot";
+import type { BuildingKind, Command, MatchMap, MatchResult, MatchSnapshot, SimEvent, TeamId } from "../game/types";
+import type { MatchStartInfo } from "../multiplayer/protocol";
+import type { OnlineClient } from "../multiplayer/onlineClient";
+import { GameAudio } from "../audio/gameAudio";
+import { BattleHud } from "./hud";
+import { BattleInput } from "./input";
+import { BattleScene } from "./render3d/battleScene";
+import { applySnapshot, createView, type MatchView } from "./viewState";
+
+/**
+ * Battle controller: the browser host for a local skirmish or an online match.
+ * It owns the render loop, selection, command forwarding and result screens.
+ */
+
+export interface LocalBattleConfig {
+  mode: "local";
+  seed: number;
+  mapId: string;
+  playerName: string;
+  opponentName: string;
+  difficulty: "easy" | "normal" | "hard";
+  startingCredits?: number;
+}
+
+export interface OnlineBattleConfig {
+  mode: "online";
+  client: OnlineClient;
+  start: MatchStartInfo;
+}
+
+export type BattleConfig = LocalBattleConfig | OnlineBattleConfig;
+
+export interface BattleCallbacks {
+  onExit: () => void;
+  onRestart: () => void;
+}
+
+export class BattleController {
+  private readonly config: BattleConfig;
+  private readonly callbacks: BattleCallbacks;
+  private readonly view: MatchView;
+  private readonly scene: BattleScene;
+  private readonly hud: BattleHud;
+  private readonly input: BattleInput;
+  private readonly audio = new GameAudio();
+  private readonly selection = new Set<number>();
+  private readonly localBots: BotController[] = [];
+  private readonly localMatch: Match | null;
+  private unsubscribeOnline: (() => void) | null = null;
+  private placementKind: BuildingKind | null = null;
+  private paused = false;
+  private menuOpen = false;
+  private resultsShown = false;
+  private lastFrame = 0;
+  private accumulator = 0;
+  private frameHandle = 0;
+  private stopped = false;
+  private pendingEvents: SimEvent[] = [];
+  private maxEffectIdSeen = 0;
+  private lastAlertPoint: { x: number; y: number } | null = null;
+  private onlineOpponentAway = false;
+
+  constructor(host: HTMLElement, config: BattleConfig, callbacks: BattleCallbacks) {
+    this.config = config;
+    this.callbacks = callbacks;
+
+    const session = resolveSession(config);
+    this.localMatch = session.match;
+    this.view = createView(session.map, session.viewerTeam, session.viewerPlayerId);
+
+    this.scene = new BattleScene(host, session.map, session.viewerTeam);
+    this.hud = new BattleHud(host, this.scene, {
+      onBuild: (kind) => this.startPlacement(kind),
+      onProduce: (buildingId, kind) =>
+        this.issue({ playerId: this.view.viewerPlayerId, type: "produce", buildingId, unitKind: kind }),
+      onCancelProduction: (buildingId, index) =>
+        this.issue({ playerId: this.view.viewerPlayerId, type: "cancel-production", buildingId, index }),
+      onUpgrade: (buildingId) => this.issue({ playerId: this.view.viewerPlayerId, type: "upgrade", buildingId }),
+      onStop: () =>
+        this.issueToSelected((unitIds) => ({ playerId: this.view.viewerPlayerId, type: "stop", unitIds })),
+      onHold: () =>
+        this.issueToSelected((unitIds) => ({ playerId: this.view.viewerPlayerId, type: "hold", unitIds, hold: true })),
+      onSurrender: () => this.surrender(),
+      onExit: () => this.exit(),
+      onRestart: () => this.restart(),
+      onTogglePause: () => this.togglePause()
+    });
+
+    this.input = new BattleInput({
+      container: host,
+      scene: this.scene,
+      hud: this.hud,
+      getView: () => this.view,
+      getSelection: () => this.selection,
+      setSelection: (ids) => this.setSelection(ids),
+      getPlacement: () => this.placementKind,
+      setPlacement: (kind) => this.setPlacement(kind),
+      issue: (command) => this.issue(command),
+      isOnline: config.mode === "online",
+      edgeScroll: window.localStorage.getItem("alloymarch.edgeScroll") !== "off",
+      onTogglePause: () => this.togglePause(),
+      onMute: () => this.toggleMute(),
+      onFocusAlert: () => this.focusAlert(),
+      onSelectionChanged: (ids) => {
+        if (ids.size > 0) this.audio.play("ui");
+      }
+    });
+
+    this.hud.paintTerrain(session.map);
+    this.scene.focus({ x: session.map.spawns[session.viewerTeam].x, y: session.map.spawns[session.viewerTeam].y });
+
+    if (config.mode === "local" && this.localMatch) {
+      const bot = createBot(1, config.difficulty);
+      this.localBots.push(bot);
+      applySnapshot(this.view, createSnapshot(this.localMatch.state, 0, []));
+      this.snapshotApplied();
+    } else if (config.mode === "online") {
+      this.setupOnline(config);
+    }
+  }
+
+  private setupOnline(config: OnlineBattleConfig): void {
+    applySnapshot(this.view, config.start.snapshot, []);
+    this.snapshotApplied();
+    this.unsubscribeOnline = config.client.subscribe({
+      snapshot: (snapshot) => this.applyOnlineSnapshot(snapshot),
+      matchStart: (info) => this.applyOnlineStart(info),
+      matchEnd: (result) => this.handleOnlineResult(result),
+      opponentLeft: ({ playerName, reconnectSeconds }) => {
+        this.onlineOpponentAway = true;
+        this.hud.showToast(`${playerName} disconnected — waiting up to ${reconnectSeconds}s`);
+      },
+      opponentBack: ({ playerName }) => {
+        this.onlineOpponentAway = false;
+        this.hud.showToast(`${playerName} reconnected`);
+      },
+      error: (message) => this.hud.showToast(message),
+      connection: (state) => {
+        if (state === "reconnecting") this.hud.showToast("Connection lost — reconnecting…");
+        else if (state === "offline") this.hud.showToast("Disconnected from the match server.");
+      }
+    });
+  }
+
+  /* ---------------- lifecycle ---------------- */
+
+  start(): void {
+    this.lastFrame = performance.now();
+    this.resumeAudio();
+    const loop = (now: number): void => {
+      if (this.stopped) return;
+      this.frameHandle = requestAnimationFrame(loop);
+      const dt = Math.min(0.08, Math.max(0, (now - this.lastFrame) / 1000));
+      this.lastFrame = now;
+      this.update(dt);
+    };
+    this.frameHandle = requestAnimationFrame(loop);
+  }
+
+  stop(): void {
+    if (this.stopped) return;
+    this.stopped = true;
+    cancelAnimationFrame(this.frameHandle);
+    this.unsubscribeOnline?.();
+    this.input.dispose();
+    this.hud.destroy();
+    this.scene.dispose();
+    this.audio.dispose();
+  }
+
+  private exit(): void {
+    if (this.config.mode === "online") this.config.client.leaveRoom();
+    this.stop();
+    this.callbacks.onExit();
+  }
+
+  private restart(): void {
+    this.stop();
+    this.callbacks.onRestart();
+  }
+
+  private togglePause(): void {
+    if (this.config.mode === "online") {
+      // The server never pauses, but the menu itself still toggles.
+      this.menuOpen = !this.menuOpen;
+      if (this.menuOpen) this.hud.showPause({ online: true });
+      else this.hud.hidePause();
+      return;
+    }
+    if (this.view.phase === "finished") return;
+    this.paused = !this.paused;
+    if (this.paused) this.hud.showPause({ online: false });
+    else this.hud.hidePause();
+  }
+
+  private toggleMute(): void {
+    const muted = !this.audio.isMuted;
+    this.audio.setMuted(muted);
+    window.localStorage.setItem("alloymarch.muted", muted ? "1" : "0");
+    this.hud.showToast(muted ? "Audio muted" : "Audio enabled");
+  }
+
+  private resumeAudio(): void {
+    const onGesture = (): void => {
+      void this.audio.resume();
+      window.removeEventListener("pointerdown", onGesture);
+      window.removeEventListener("keydown", onGesture);
+    };
+    window.addEventListener("pointerdown", onGesture);
+    window.addEventListener("keydown", onGesture);
+    if (window.localStorage.getItem("alloymarch.muted") === "1") this.audio.setMuted(true);
+  }
+
+  /* ---------------- loop ---------------- */
+
+  private update(dt: number): void {
+    if (this.localMatch && !this.paused && this.view.phase === "playing") {
+      this.accumulator += dt;
+      let steps = 0;
+      while (this.accumulator >= SIM_DT && steps < 4) {
+        for (const bot of this.localBots) thinkAndEnqueue(this.localMatch.state, bot);
+        const events = stepMatch(this.localMatch, SIM_DT);
+        this.pendingEvents.push(...events);
+        this.accumulator -= SIM_DT;
+        steps += 1;
+      }
+      if (steps > 0) {
+        const snapshot = createSnapshot(this.localMatch.state, this.view.viewerTeam, this.pendingEvents);
+        applySnapshot(this.view, snapshot, this.pendingEvents);
+        this.pendingEvents = [];
+        this.snapshotApplied();
+      }
+    }
+
+    this.pruneSelection();
+    this.scene.sync(this.view, dt);
+    this.input.update(dt);
+    this.hud.update(this.view, this.selection, {
+      placementKind: this.placementKind,
+      connection: this.connectionLabel(),
+      pingMs: this.config.mode === "online" ? this.config.client.pingMs : undefined
+    });
+    this.processEffects();
+    this.scene.render();
+
+    if (this.view.phase === "finished" && !this.resultsShown) {
+      this.showResults(this.view.winnerTeam);
+    }
+  }
+
+  private snapshotApplied(): void {
+    for (const event of this.view.events) {
+      this.hud.pushEvent(event, this.view);
+      this.audio.handleEvent(event, this.view.viewerPlayerId);
+      if (event.x !== undefined && event.y !== undefined) this.lastAlertPoint = { x: event.x, y: event.y };
+    }
+    if (this.selection.size > 0) this.scene.setSelection(this.selection);
+  }
+
+  private processEffects(): void {
+    const effects = this.view.effects;
+    if (effects.length === 0) return;
+    const fresh = [];
+    let newest = this.maxEffectIdSeen;
+    for (const effect of effects) {
+      if (effect.id > this.maxEffectIdSeen) {
+        fresh.push(effect);
+        newest = Math.max(newest, effect.id);
+      }
+    }
+    if (fresh.length === 0) return;
+    this.maxEffectIdSeen = newest;
+    this.audio.handleEffects(fresh, this.scene.centerOnView(), 1500);
+  }
+
+  /* ---------------- online ---------------- */
+
+  private applyOnlineSnapshot(snapshot: MatchSnapshot): void {
+    applySnapshot(this.view, snapshot, snapshot.events);
+    this.snapshotApplied();
+    if (snapshot.phase === "finished" && !this.resultsShown) this.showResults(snapshot.winnerTeam);
+  }
+
+  private applyOnlineStart(info: MatchStartInfo): void {
+    applySnapshot(this.view, info.snapshot, info.snapshot.events);
+    this.snapshotApplied();
+  }
+
+  private handleOnlineResult(result: MatchResult): void {
+    if (!this.resultsShown) this.showResults(result.winnerTeam, result);
+    this.onlineOpponentAway = false;
+  }
+
+  private connectionLabel(): string {
+    if (this.config.mode === "local") return "LOCAL SIM";
+    const state = this.config.client.connectionState;
+    if (state === "online") return this.onlineOpponentAway ? "OPPONENT AWAY" : "ONLINE";
+    if (state === "reconnecting") return "RECONNECTING";
+    if (state === "offline") return "DISCONNECTED";
+    return "CONNECTING";
+  }
+
+  /* ---------------- commands ---------------- */
+
+  private issue(command: Command): void {
+    if (this.view.phase !== "playing") return;
+    if (this.config.mode === "online") {
+      this.config.client.sendCommand(command);
+      return;
+    }
+    if (!this.localMatch) return;
+    const error = validateCommand(this.localMatch.state, command);
+    if (error) {
+      this.hud.showToast(error);
+      this.audio.play("alarm");
+      return;
+    }
+    this.localMatch.state.commandQueue.push({ ...command, tick: this.localMatch.state.tick + 1 });
+  }
+
+  private issueToSelected(builder: (unitIds: number[]) => Command): void {
+    const unitIds = [...this.selection]
+      .map((id) => this.view.entities.get(id))
+      .filter((entity): entity is NonNullable<typeof entity> => Boolean(entity) && entity!.category === "unit" && entity!.team === this.view.viewerTeam)
+      .map((entity) => entity!.id);
+    if (unitIds.length === 0) return;
+    this.issue(builder(unitIds));
+  }
+
+  private startPlacement(kind: BuildingKind): void {
+    this.placementKind = kind;
+    this.scene.setPlacement(kind);
+    this.scene.setGhostValidity(true);
+    this.hud.showToast(`Place ${kind.replace("-", " ")} — left-click to deploy`);
+  }
+
+  private setPlacement(kind: BuildingKind | null): void {
+    this.placementKind = kind;
+    this.scene.setPlacement(kind);
+  }
+
+  private setSelection(ids: Set<number>): void {
+    this.selection.clear();
+    for (const id of ids) this.selection.add(id);
+    this.scene.setSelection(this.selection);
+  }
+
+  private pruneSelection(): void {
+    for (const id of [...this.selection]) {
+      const entity = this.view.entities.get(id);
+      if (!entity || entity.team !== this.view.viewerTeam) this.selection.delete(id);
+    }
+  }
+
+  /* ---------------- results ---------------- */
+
+  private surrender(): void {
+    if (this.config.mode === "online") {
+      this.config.client.surrender();
+      this.hud.hidePause();
+      return;
+    }
+    if (!this.localMatch) return;
+    const state = this.localMatch.state;
+    if (state.phase === "playing") {
+      state.phase = "finished";
+      state.winnerTeam = 1;
+      state.endedAt = state.time;
+      state.events.push({ type: "match-ended", team: 1, message: "You surrendered." });
+      const snapshot = createSnapshot(state, this.view.viewerTeam, state.events);
+      applySnapshot(this.view, snapshot, state.events);
+      this.snapshotApplied();
+    }
+    this.hud.hidePause();
+  }
+
+  private showResults(winnerTeam: TeamId | null, result?: MatchResult): void {
+    this.resultsShown = true;
+    this.hud.hidePause();
+    const victory = winnerTeam === null ? null : winnerTeam === this.view.viewerTeam;
+    const players = (result ? result.players : this.view.players).map((player) => ({
+      name: player.name,
+      team: player.team,
+      isBot: player.isBot,
+      stats: player.stats
+    }));
+    this.hud.showResults({
+      victory,
+      durationSeconds: result?.durationSeconds ?? this.view.time,
+      players,
+      viewerTeam: this.view.viewerTeam,
+      online: this.config.mode === "online"
+    });
+  }
+
+  private focusAlert(): void {
+    if (this.lastAlertPoint) this.scene.focus(this.lastAlertPoint);
+  }
+}
+
+function resolveSession(config: BattleConfig): {
+  map: MatchMap;
+  viewerTeam: TeamId;
+  viewerPlayerId: number;
+  match: Match | null;
+} {
+  if (config.mode === "online") {
+    const player = config.start.players.find((entry) => entry.id === config.start.viewerPlayerId);
+    return {
+      map: config.start.map,
+      viewerTeam: player?.team ?? 0,
+      viewerPlayerId: config.start.viewerPlayerId,
+      match: null
+    };
+  }
+
+  const match = createMatch({
+    seed: config.seed,
+    mapId: config.mapId,
+    startingCredits: config.startingCredits,
+    players: [
+      { name: config.playerName, team: 0, isBot: false },
+      {
+        name: config.opponentName,
+        team: 1,
+        isBot: true,
+        difficulty: config.difficulty,
+        incomeMultiplier: config.difficulty === "hard" ? 1.15 : config.difficulty === "easy" ? 0.9 : 1
+      }
+    ]
+  });
+  return { map: match.state.map, viewerTeam: 0, viewerPlayerId: 0, match };
+}

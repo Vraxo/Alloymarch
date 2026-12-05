@@ -1,0 +1,268 @@
+import type { Effect, SimEvent } from "../game/types";
+
+/**
+ * Procedural WebAudio effects. No external sound assets: everything is
+ * synthesised, which keeps the slice self-contained and fast to load.
+ */
+
+type SoundName = "cannon" | "laser" | "explosion" | "blast" | "ui" | "chime" | "alarm" | "build" | "ready";
+
+const MIN_INTERVAL: Record<SoundName, number> = {
+  cannon: 55,
+  laser: 70,
+  explosion: 90,
+  blast: 160,
+  ui: 40,
+  chime: 400,
+  alarm: 1400,
+  build: 260,
+  ready: 120
+};
+
+export class GameAudio {
+  private context: AudioContext | null = null;
+  private master: GainNode | null = null;
+  private noiseBuffer: AudioBuffer | null = null;
+  private lastPlayed = new Map<SoundName, number>();
+  private muted = false;
+  private ambientNodes: AudioNode[] = [];
+
+  get isMuted(): boolean {
+    return this.muted;
+  }
+
+  setMuted(muted: boolean): void {
+    this.muted = muted;
+    if (this.master && this.context) {
+      this.master.gain.setTargetAtTime(muted ? 0 : 0.32, this.context.currentTime, 0.05);
+    }
+    if (muted) this.stopAmbient();
+    else this.startAmbient();
+  }
+
+  async resume(): Promise<void> {
+    if (!this.context) {
+      const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!Ctor) return;
+      this.context = new Ctor();
+      const master = this.context.createGain();
+      master.gain.value = this.muted ? 0 : 0.32;
+      master.connect(this.context.destination);
+      this.master = master;
+
+      const length = Math.floor(this.context.sampleRate * 1.2);
+      const buffer = this.context.createBuffer(1, length, this.context.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let index = 0; index < length; index += 1) data[index] = Math.random() * 2 - 1;
+      this.noiseBuffer = buffer;
+    }
+    if (this.context.state === "suspended") await this.context.resume();
+    this.startAmbient();
+  }
+
+  private startAmbient(): void {
+    if (!this.context || !this.master || this.muted || this.ambientNodes.length > 0) return;
+    const context = this.context;
+    const gain = context.createGain();
+    gain.gain.value = 0.035;
+    gain.connect(this.master);
+
+    const filter = context.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.frequency.value = 320;
+    filter.connect(gain);
+
+    const low = context.createOscillator();
+    low.type = "sine";
+    low.frequency.value = 44;
+    low.connect(filter);
+
+    const fifth = context.createOscillator();
+    fifth.type = "triangle";
+    fifth.frequency.value = 66;
+    const fifthGain = context.createGain();
+    fifthGain.gain.value = 0.35;
+    fifth.connect(fifthGain);
+    fifthGain.connect(filter);
+
+    const wind = context.createBufferSource();
+    wind.buffer = this.noiseBuffer;
+    wind.loop = true;
+    const windFilter = context.createBiquadFilter();
+    windFilter.type = "bandpass";
+    windFilter.frequency.value = 480;
+    windFilter.Q.value = 0.6;
+    const windGain = context.createGain();
+    windGain.gain.value = 0.22;
+    wind.connect(windFilter);
+    windFilter.connect(windGain);
+    windGain.connect(gain);
+
+    low.start();
+    fifth.start();
+    wind.start();
+    this.ambientNodes = [low, fifth, wind, gain, filter, fifthGain, windFilter, windGain];
+  }
+
+  private stopAmbient(): void {
+    for (const node of this.ambientNodes) {
+      const source = node as OscillatorNode & AudioBufferSourceNode;
+      try {
+        source.stop?.();
+      } catch {
+        // already stopped
+      }
+      try {
+        node.disconnect();
+      } catch {
+        // already disconnected
+      }
+    }
+    this.ambientNodes = [];
+  }
+
+  play(name: SoundName, pan = 0): void {
+    if (!this.context || !this.master || this.muted) return;
+    const now = performance.now();
+    const last = this.lastPlayed.get(name) ?? -Infinity;
+    if (now - last < MIN_INTERVAL[name]) return;
+    this.lastPlayed.set(name, now);
+
+    const context = this.context;
+    const envelope = context.createGain();
+    const panner = context.createStereoPanner();
+    panner.pan.value = Math.max(-1, Math.min(1, pan));
+    envelope.connect(panner);
+    panner.connect(this.master);
+    const time = context.currentTime;
+
+    switch (name) {
+      case "cannon": {
+        const noise = context.createBufferSource();
+        noise.buffer = this.noiseBuffer;
+        const filter = context.createBiquadFilter();
+        filter.type = "lowpass";
+        filter.frequency.setValueAtTime(1800, time);
+        filter.frequency.exponentialRampToValueAtTime(320, time + 0.18);
+        noise.connect(filter);
+        filter.connect(envelope);
+        envelope.gain.setValueAtTime(0.4, time);
+        envelope.gain.exponentialRampToValueAtTime(0.001, time + 0.22);
+        noise.start(time);
+        noise.stop(time + 0.24);
+        this.tone("sine", 90, 48, 0.2, 0.25);
+        break;
+      }
+      case "laser": {
+        const oscillator = context.createOscillator();
+        oscillator.type = "sawtooth";
+        oscillator.frequency.setValueAtTime(1200, time);
+        oscillator.frequency.exponentialRampToValueAtTime(180, time + 0.16);
+        const filter = context.createBiquadFilter();
+        filter.type = "highpass";
+        filter.frequency.value = 240;
+        oscillator.connect(filter);
+        filter.connect(envelope);
+        envelope.gain.setValueAtTime(0.2, time);
+        envelope.gain.exponentialRampToValueAtTime(0.001, time + 0.2);
+        oscillator.start(time);
+        oscillator.stop(time + 0.22);
+        break;
+      }
+      case "explosion":
+      case "blast": {
+        const noise = context.createBufferSource();
+        noise.buffer = this.noiseBuffer;
+        noise.playbackRate.value = 0.65;
+        const filter = context.createBiquadFilter();
+        filter.type = "lowpass";
+        filter.frequency.setValueAtTime(name === "blast" ? 700 : 1100, time);
+        filter.frequency.exponentialRampToValueAtTime(70, time + 0.7);
+        noise.connect(filter);
+        filter.connect(envelope);
+        envelope.gain.setValueAtTime(name === "blast" ? 0.55 : 0.3, time);
+        envelope.gain.exponentialRampToValueAtTime(0.001, time + (name === "blast" ? 0.9 : 0.5));
+        noise.start(time);
+        noise.stop(time + (name === "blast" ? 1 : 0.55));
+        this.tone("sine", 70, 32, 0.5, 0.3);
+        break;
+      }
+      case "ui":
+        this.tone("triangle", 520, 420, 0.06, 0.12, panner);
+        break;
+      case "chime":
+        this.tone("sine", 660, 880, 0.22, 0.14, panner);
+        break;
+      case "alarm":
+        this.tone("square", 320, 240, 0.18, 0.08, panner);
+        break;
+      case "build":
+        this.tone("triangle", 240, 300, 0.12, 0.1, panner);
+        break;
+      case "ready":
+        this.tone("square", 440, 660, 0.09, 0.08, panner);
+        break;
+    }
+  }
+
+  private tone(
+    type: OscillatorType,
+    startFrequency: number,
+    endFrequency: number,
+    duration: number,
+    volume: number,
+    panner?: StereoPannerNode
+  ): void {
+    if (!this.context || !this.master) return;
+    const context = this.context;
+    const oscillator = context.createOscillator();
+    oscillator.type = type;
+    const gain = context.createGain();
+    const time = context.currentTime;
+    oscillator.frequency.setValueAtTime(startFrequency, time);
+    oscillator.frequency.exponentialRampToValueAtTime(Math.max(20, endFrequency), time + duration);
+    gain.gain.setValueAtTime(volume, time);
+    gain.gain.exponentialRampToValueAtTime(0.001, time + duration);
+    oscillator.connect(gain);
+    gain.connect(panner ?? this.master);
+    oscillator.start(time);
+    oscillator.stop(time + duration + 0.02);
+  }
+
+  handleEffects(effects: Effect[], listener: { x: number; y: number }, viewWidth: number): void {
+    for (const effect of effects) {
+      const pan = Math.max(-1, Math.min(1, (effect.x - listener.x) / Math.max(600, viewWidth)));
+      switch (effect.kind) {
+        case "muzzle":
+          this.play("cannon", pan);
+          break;
+        case "beam":
+          this.play("laser", pan);
+          break;
+        case "explosion":
+          this.play(effect.radius > 80 ? "blast" : "explosion", pan);
+          break;
+        case "build":
+          this.play("build", pan);
+          break;
+        default:
+          break;
+      }
+    }
+  }
+
+  handleEvent(event: SimEvent, ownPlayerId: number): void {
+    if (event.type === "unit-ready" && event.ownerId === ownPlayerId) this.play("ready");
+    else if (event.type === "building-ready" && event.ownerId === ownPlayerId) this.play("chime");
+    else if (event.type === "upgrade-ready" && event.ownerId === ownPlayerId) this.play("chime");
+    else if (event.type === "entity-destroyed") this.play("explosion");
+    else if (event.type === "command-rejected") this.play("alarm");
+  }
+
+  dispose(): void {
+    this.stopAmbient();
+    this.context?.close().catch(() => undefined);
+    this.context = null;
+    this.master = null;
+  }
+}

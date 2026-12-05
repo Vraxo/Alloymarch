@@ -1,0 +1,10 @@
+node_modules/
+dist/
+dist-server/
+data/
+release/
+coverage/
+bench-results/
+.vite/
+*.local
+.DS_Store

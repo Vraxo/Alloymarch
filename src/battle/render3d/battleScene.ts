@@ -1,0 +1,825 @@
+import * as THREE from "three";
+import { buildingDefinition } from "../../content/buildings";
+import { unitDefinition } from "../../content/units";
+import type {
+  BuildingKind,
+  BuildingState,
+  Effect,
+  EntityState,
+  MatchMap,
+  Projectile,
+  TeamId,
+  Vec2
+} from "../../game/types";
+import { createTerrain, type TerrainView } from "./terrain";
+import { createBuildingModel, createUnitModel, TEAM_PALETTES, type TeamPalette } from "./models";
+import type { MatchView } from "../viewState";
+import { renderableEntities } from "../viewState";
+
+/**
+ * Three.js battlefield.
+ *
+ * The renderer consumes only `MatchView` snapshots: it creates and recycles
+ * meshes, smooths transforms between network updates, draws fog, projectiles
+ * and transient effects, and answers picking queries. It never mutates the
+ * simulation.
+ */
+
+interface EntityVisual {
+  group: THREE.Group;
+  turret: THREE.Object3D | null;
+  rotor: THREE.Object3D | null;
+  category: "unit" | "building";
+  team: TeamId;
+  kind: string;
+  x: number;
+  y: number;
+  facing: number;
+  targetX: number;
+  targetY: number;
+  targetFacing: number;
+  ghost: boolean;
+  scaffold: THREE.Object3D | null;
+  height: number;
+}
+
+interface ProjectileVisual {
+  mesh: THREE.Mesh;
+  lastX: number;
+  lastY: number;
+}
+
+interface EffectVisual {
+  object: THREE.Object3D;
+  age: number;
+  ttl: number;
+  baseScale: number;
+  fade: THREE.Material[];
+}
+
+const FOG_UNSEEN_ALPHA = 0.88;
+const FOG_EXPLORED_ALPHA = 0.44;
+
+export class BattleScene {
+  readonly scene = new THREE.Scene();
+  readonly camera: THREE.OrthographicCamera;
+  readonly renderer: THREE.WebGLRenderer;
+  readonly viewHeight = 1080;
+
+  private readonly container: HTMLElement;
+  private readonly map: MatchMap;
+  private readonly team: TeamId;
+  private readonly palette: TeamPalette;
+  private readonly terrain: TerrainView;
+  private readonly entityLayer = new THREE.Group();
+  private readonly projectileLayer = new THREE.Group();
+  private readonly effectLayer = new THREE.Group();
+  private readonly selectionLayer = new THREE.Group();
+  private readonly entities = new Map<number, EntityVisual>();
+  private readonly projectiles = new Map<number, ProjectileVisual>();
+  private readonly effectVisuals = new Map<number, EffectVisual>();
+  private readonly selectionRings = new Map<number, THREE.Mesh>();
+  private readonly fogCanvas: HTMLCanvasElement;
+  private readonly fogTexture: THREE.CanvasTexture;
+  private readonly fogMesh: THREE.Mesh;
+  private readonly ghostGroup: THREE.Group;
+  private readonly ghostMaterial: THREE.MeshBasicMaterial;
+  private readonly ghostEdgeMaterial: THREE.LineBasicMaterial;
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  private target: THREE.Vector3;
+  private cameraZoom = 1;
+  private elapsed = 0;
+  private fogDirty = true;
+  private ghostKind: BuildingKind | null = null;
+  private ghostValid = false;
+  private pointerWorld: Vec2 | null = null;
+  private resizeObserver: ResizeObserver | null = null;
+  private disposed = false;
+
+  constructor(container: HTMLElement, map: MatchMap, team: TeamId) {
+    this.container = container;
+    this.map = map;
+    this.team = team;
+    this.palette = TEAM_PALETTES[team];
+
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setSize(container.clientWidth, container.clientHeight);
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.domElement.className = "battle-canvas";
+    container.appendChild(this.renderer.domElement);
+
+    this.scene.background = new THREE.Color(0x0a0c0e);
+    this.scene.fog = new THREE.Fog(0x0a0c0e, 2600, 5200);
+
+    const aspect = Math.max(0.2, container.clientWidth / Math.max(1, container.clientHeight));
+    const halfHeight = this.viewHeight / 2;
+    this.camera = new THREE.OrthographicCamera(-halfHeight * aspect, halfHeight * aspect, halfHeight, -halfHeight, 1, 8000);
+    this.target = new THREE.Vector3(map.spawns[team].x, 0, map.spawns[team].y);
+    this.updateCameraTransform();
+
+    const ambient = new THREE.AmbientLight(0xb8b2a4, 0.55);
+    this.scene.add(ambient);
+    const hemisphere = new THREE.HemisphereLight(0x9fb4cc, 0x4a3a28, 0.9);
+    this.scene.add(hemisphere);
+    const sun = new THREE.DirectionalLight(0xffe0b0, 1.7);
+    sun.position.set(-900, 1500, 700);
+    this.scene.add(sun);
+    const rim = new THREE.DirectionalLight(0x6f8fb5, 0.5);
+    rim.position.set(800, 700, -900);
+    this.scene.add(rim);
+
+    this.terrain = createTerrain(map);
+    this.scene.add(this.terrain.group);
+    this.scene.add(this.entityLayer);
+    this.scene.add(this.projectileLayer);
+    this.scene.add(this.effectLayer);
+    this.scene.add(this.selectionLayer);
+
+    this.fogCanvas = document.createElement("canvas");
+    this.fogCanvas.width = map.width * 2;
+    this.fogCanvas.height = map.height * 2;
+    this.fogTexture = new THREE.CanvasTexture(this.fogCanvas);
+    this.fogTexture.minFilter = THREE.LinearFilter;
+    this.fogTexture.magFilter = THREE.LinearFilter;
+    this.fogMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(map.width * map.tileSize, map.height * map.tileSize),
+      new THREE.MeshBasicMaterial({
+        map: this.fogTexture,
+        transparent: true,
+        depthWrite: false,
+        opacity: 1
+      })
+    );
+    this.fogMesh.rotation.x = -Math.PI / 2;
+    this.fogMesh.position.set((map.width * map.tileSize) / 2, 3.4, (map.height * map.tileSize) / 2);
+    this.fogMesh.renderOrder = 5;
+    this.scene.add(this.fogMesh);
+
+    this.ghostGroup = new THREE.Group();
+    this.ghostGroup.visible = false;
+    this.scene.add(this.ghostGroup);
+    this.ghostMaterial = new THREE.MeshBasicMaterial({
+      color: 0x74ffa8,
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false
+    });
+    this.ghostEdgeMaterial = new THREE.LineBasicMaterial({ color: 0x74ffa8, transparent: true, opacity: 0.9 });
+
+    this.resizeObserver = new ResizeObserver(() => this.resize());
+    this.resizeObserver.observe(container);
+  }
+
+  resize(): void {
+    const width = this.container.clientWidth;
+    const height = this.container.clientHeight;
+    if (width === 0 || height === 0) return;
+    const aspect = width / height;
+    const halfHeight = this.viewHeight / 2;
+    this.camera.left = -halfHeight * aspect;
+    this.camera.right = halfHeight * aspect;
+    this.camera.top = halfHeight;
+    this.camera.bottom = -halfHeight;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(width, height, false);
+  }
+
+  /* ---------------- Camera ---------------- */
+
+  private updateCameraTransform(): void {
+    const distance = 760;
+    const tilt = this.viewHeight * 0.62;
+    this.camera.position.set(this.target.x, distance, this.target.z + tilt);
+    this.camera.lookAt(this.target.x, 0, this.target.z);
+    this.camera.zoom = this.cameraZoom;
+    this.camera.updateProjectionMatrix();
+  }
+
+  get targetPoint(): Vec2 {
+    return { x: this.target.x, y: this.target.z };
+  }
+
+  panByWorld(dx: number, dy: number): void {
+    const margin = 260;
+    const maxX = this.map.width * this.map.tileSize - margin;
+    const maxY = this.map.height * this.map.tileSize - margin;
+    this.target.x = Math.min(maxX, Math.max(margin, this.target.x + dx));
+    this.target.z = Math.min(maxY, Math.max(margin, this.target.z + dy));
+    this.updateCameraTransform();
+  }
+
+  focus(point: Vec2): void {
+    this.target.x = point.x;
+    this.target.z = point.y;
+    this.updateCameraTransform();
+  }
+
+  focusMap(): void {
+    this.focus({ x: (this.map.width * this.map.tileSize) / 2, y: (this.map.height * this.map.tileSize) / 2 });
+    this.cameraZoom = 0.72;
+    this.updateCameraTransform();
+  }
+
+  zoomBy(factor: number): void {
+    this.cameraZoom = Math.min(2.2, Math.max(0.42, this.cameraZoom * factor));
+    this.updateCameraTransform();
+  }
+
+  get zoom(): number {
+    return this.cameraZoom;
+  }
+
+  centerOnView(): { x: number; y: number } {
+    return { x: this.target.x, y: this.target.z };
+  }
+
+  /* ---------------- Picking ---------------- */
+
+  screenToWorld(clientX: number, clientY: number): Vec2 | null {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const point = new THREE.Vector2(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1
+    );
+    this.raycaster.setFromCamera(point, this.camera);
+    const intersection = new THREE.Vector3();
+    const hit = this.raycaster.ray.intersectPlane(this.groundPlane, intersection);
+    if (!hit) return null;
+    return { x: intersection.x, y: intersection.z };
+  }
+
+  worldToScreen(x: number, y: number, z = 0): { x: number; y: number } {
+    const vector = new THREE.Vector3(x, z, y).project(this.camera);
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    return {
+      x: rect.left + ((vector.x + 1) / 2) * rect.width,
+      y: rect.top + ((-vector.y + 1) / 2) * rect.height
+    };
+  }
+
+  pickEntity(clientX: number, clientY: number, entities: EntityState[]): number | null {
+    let bestId: number | null = null;
+    let bestScore = Infinity;
+    for (const entity of entities) {
+      const screen = this.worldToScreen(entity.x, entity.y, entity.category === "building" ? 20 : 12);
+      const distance = Math.hypot(screen.x - clientX, screen.y - clientY);
+      const threshold = entity.category === "building" ? Math.max(26, this.entityScreenRadius(entity) * 1.1) : Math.max(16, this.entityScreenRadius(entity));
+      if (distance > threshold) continue;
+      const score = distance - (entity.category === "building" ? 10 : 0);
+      if (score < bestScore) {
+        bestScore = score;
+        bestId = entity.id;
+      }
+    }
+    return bestId;
+  }
+
+  private entityScreenRadius(entity: EntityState): number {
+    const radiusWorld = entity.category === "building" ? entity.radius * 0.9 : entity.radius;
+    const worldPerPixel = (this.viewHeight / this.cameraZoom) / Math.max(1, this.container.clientHeight);
+    return radiusWorld / worldPerPixel;
+  }
+
+  /* ---------------- Placement preview ---------------- */
+
+  setPlacement(kind: BuildingKind | null): void {
+    this.ghostKind = kind;
+    this.ghostGroup.clear();
+    if (!kind) {
+      this.ghostGroup.visible = false;
+      return;
+    }
+    const def = buildingDefinition(kind);
+    const width = def.footprint.w * this.map.tileSize;
+    const height = def.footprint.h * this.map.tileSize;
+    const pad = new THREE.Mesh(new THREE.PlaneGeometry(width, height), this.ghostMaterial);
+    pad.rotation.x = -Math.PI / 2;
+    pad.position.y = 1;
+    this.ghostGroup.add(pad);
+
+    const box = new THREE.BoxGeometry(width, 36, height);
+    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(box), this.ghostEdgeMaterial);
+    edges.position.y = 18;
+    this.ghostGroup.add(edges);
+    box.dispose();
+    this.ghostGroup.visible = false;
+  }
+
+  setGhostValidity(valid: boolean): void {
+    this.ghostValid = valid;
+    this.ghostMaterial.color.setHex(valid ? 0x74ffa8 : 0xff5a4a);
+    this.ghostEdgeMaterial.color.setHex(valid ? 0x74ffa8 : 0xff5a4a);
+  }
+
+  updatePointer(world: Vec2 | null): void {
+    this.pointerWorld = world;
+    if (!this.ghostKind || !world) {
+      this.ghostGroup.visible = false;
+      return;
+    }
+    const def = buildingDefinition(this.ghostKind);
+    const tileSize = this.map.tileSize;
+    const tileX = Math.floor(world.x / tileSize) - Math.floor(def.footprint.w / 2);
+    const tileY = Math.floor(world.y / tileSize) - Math.floor(def.footprint.h / 2);
+    this.ghostGroup.position.set((tileX + def.footprint.w / 2) * tileSize, 0, (tileY + def.footprint.h / 2) * tileSize);
+    this.ghostGroup.visible = true;
+  }
+
+  get ghostAnchor(): { tileX: number; tileY: number } | null {
+    if (!this.ghostKind || !this.pointerWorld) return null;
+    const def = buildingDefinition(this.ghostKind);
+    return {
+      tileX: Math.floor(this.pointerWorld.x / this.map.tileSize) - Math.floor(def.footprint.w / 2),
+      tileY: Math.floor(this.pointerWorld.y / this.map.tileSize) - Math.floor(def.footprint.h / 2)
+    };
+  }
+
+  get pointer(): Vec2 | null {
+    return this.pointerWorld;
+  }
+
+  /* ---------------- Entities ---------------- */
+
+  sync(view: MatchView, dt: number): void {
+    if (this.disposed) return;
+    this.elapsed += dt;
+    const renderables = renderableEntities(view);
+    const alive = new Set<number>();
+
+    for (const entity of renderables) {
+      alive.add(entity.id);
+      let visual = this.entities.get(entity.id);
+      const ghost = !view.entities.has(entity.id);
+      if (!visual) {
+        visual = this.createVisual(entity, ghost);
+        this.entities.set(entity.id, visual);
+        this.entityLayer.add(visual.group);
+      }
+      this.updateVisual(visual, entity, ghost, view, dt);
+    }
+
+    for (const [id, visual] of this.entities) {
+      if (alive.has(id)) continue;
+      this.entityLayer.remove(visual.group);
+      disposeGroup(visual.group, false);
+      this.entities.delete(id);
+      const ring = this.selectionRings.get(id);
+      if (ring) {
+        this.selectionLayer.remove(ring);
+        ring.geometry.dispose();
+        (ring.material as THREE.Material).dispose();
+        this.selectionRings.delete(id);
+      }
+    }
+
+    this.syncProjectiles(view);
+    this.syncEffects(view, dt);
+    this.syncSelection(view);
+    this.syncFog(view);
+    this.ghostGroup.visible = this.ghostKind !== null && this.pointerWorld !== null;
+    this.ghostMaterial.opacity = 0.22 + Math.sin(this.elapsed * 4) * 0.05;
+    void this.ghostValid;
+  }
+
+  private createVisual(entity: EntityState, ghost: boolean): EntityVisual {
+    const palette = TEAM_PALETTES[entity.team];
+    const group =
+      entity.category === "unit"
+        ? createUnitModel(entity.kind, palette)
+        : createBuildingModel(entity.kind, palette);
+    const turret = (group.getObjectByName("turret") ?? null) as THREE.Object3D | null;
+    const rotor = (group.getObjectByName("rotor") ?? null) as THREE.Object3D | null;
+    let scaffold: THREE.Object3D | null = null;
+
+    if (entity.category === "building" && !entity.built) {
+      const def = buildingDefinition(entity.kind);
+      const box = new THREE.BoxGeometry(def.footprint.w * this.map.tileSize * 0.8, 40, def.footprint.h * this.map.tileSize * 0.8);
+      const edges = new THREE.LineSegments(
+        new THREE.EdgesGeometry(box),
+        new THREE.LineBasicMaterial({ color: 0xffb35c, transparent: true, opacity: 0.6 })
+      );
+      edges.position.y = 30;
+      box.dispose();
+      scaffold = edges;
+      group.add(scaffold);
+    }
+
+    if (ghost) tintGhost(group, true);
+
+    const height = entity.category === "unit" && unitDefinition(entity.kind).domain === "air" ? 28 : 0;
+    return {
+      group,
+      turret,
+      rotor,
+      category: entity.category,
+      team: entity.team,
+      kind: entity.kind,
+      x: entity.x,
+      y: entity.y,
+      facing: entity.facing,
+      targetX: entity.x,
+      targetY: entity.y,
+      targetFacing: entity.facing,
+      ghost,
+      scaffold,
+      height
+    };
+  }
+
+  private updateVisual(
+    visual: EntityVisual,
+    entity: EntityState,
+    ghost: boolean,
+    _view: MatchView,
+    dt: number
+  ): void {
+    if (visual.ghost !== ghost) {
+      tintGhost(visual.group, ghost);
+      visual.ghost = ghost;
+    }
+
+    visual.targetX = entity.x;
+    visual.targetY = entity.y;
+    visual.targetFacing = entity.facing;
+    const smoothing = 1 - Math.exp(-dt * (this.team === entity.team ? 18 : 10));
+    visual.x += (visual.targetX - visual.x) * smoothing;
+    visual.y += (visual.targetY - visual.y) * smoothing;
+    visual.facing = lerpAngle(visual.facing, visual.targetFacing, 1 - Math.exp(-dt * 12));
+
+    const building: BuildingState | null = entity.category === "building" ? entity : null;
+    let yOffset = visual.height;
+    if (entity.category === "unit" && unitDefinition(entity.kind).domain === "air") {
+      yOffset += 26 + Math.sin(this.elapsed * 3 + entity.id) * 4;
+    }
+
+    visual.group.position.set(visual.x, yOffset, visual.y);
+
+    // Units turn their hull; structures keep a fixed base and rotate the turret.
+    if (entity.category === "unit") {
+      visual.group.rotation.y = -visual.facing;
+      if (visual.turret) visual.turret.rotation.y = 0;
+    } else if (visual.turret) {
+      visual.turret.rotation.y = -visual.facing;
+    }
+
+    if (visual.rotor) visual.rotor.rotation.y += dt * 26;
+
+    if (building) {
+      const progress = building.built ? 1 : Math.max(0.08, building.buildProgress);
+      visual.group.scale.y = 0.25 + progress * 0.75;
+      if (visual.scaffold) visual.scaffold.visible = !building.built;
+      visual.group.position.y = 0;
+    }
+
+  }
+
+  private syncProjectiles(view: MatchView): void {
+    const alive = new Set<number>();
+    for (const projectile of view.projectiles) {
+      alive.add(projectile.id);
+      let visual = this.projectiles.get(projectile.id);
+      if (!visual) {
+        const mesh = createProjectileMesh(projectile, this.palette, projectile.team);
+        this.projectileLayer.add(mesh);
+        visual = { mesh, lastX: projectile.x, lastY: projectile.y };
+        this.projectiles.set(projectile.id, visual);
+      }
+      const mesh = visual.mesh;
+      mesh.position.set(projectile.x, projectile.z, projectile.y);
+      const dx = projectile.x - visual.lastX;
+      const dy = projectile.y - visual.lastY;
+      if (Math.abs(dx) + Math.abs(dy) > 0.01) {
+        mesh.rotation.y = Math.atan2(-dy, dx);
+      }
+      visual.lastX = projectile.x;
+      visual.lastY = projectile.y;
+    }
+
+    for (const [id, visual] of this.projectiles) {
+      if (alive.has(id)) continue;
+      this.projectileLayer.remove(visual.mesh);
+      visual.mesh.geometry.dispose();
+      (visual.mesh.material as THREE.Material).dispose();
+      this.projectiles.delete(id);
+    }
+  }
+
+  private syncEffects(view: MatchView, dt: number): void {
+    const seen = new Set<number>();
+    for (const effect of view.effects) {
+      seen.add(effect.id);
+      let visual = this.effectVisuals.get(effect.id);
+      if (!visual) {
+        const created = this.createEffectVisual(effect);
+        if (!created) continue;
+        visual = created;
+        this.effectVisuals.set(effect.id, visual);
+        this.effectLayer.add(visual.object);
+      }
+      visual.age += dt;
+      const t = Math.min(1, visual.age / Math.max(0.001, visual.ttl));
+      if (visual.object instanceof THREE.PointLight) continue;
+      const scale = visual.baseScale * (0.35 + t * 0.9);
+      visual.object.scale.setScalar(scale);
+      for (const material of visual.fade) {
+        if (material instanceof THREE.MeshBasicMaterial || material instanceof THREE.LineBasicMaterial) {
+          material.opacity = Math.max(0, 1 - t) * (material === visual.fade[0] ? 1 : 1);
+        }
+      }
+    }
+
+    for (const [id, visual] of this.effectVisuals) {
+      const stillPresent = seen.has(id) && visual.age <= visual.ttl;
+      if (stillPresent) continue;
+      this.effectLayer.remove(visual.object);
+      disposeGroup(visual.object, true);
+      this.effectVisuals.delete(id);
+    }
+  }
+
+  private createEffectVisual(effect: Effect): EffectVisual | null {
+    const palette = TEAM_PALETTES[effect.team];
+    switch (effect.kind) {
+      case "explosion": {
+        const material = new THREE.MeshBasicMaterial({
+          color: 0xffb257,
+          transparent: true,
+          opacity: 0.9,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending
+        });
+        const mesh = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 1), material);
+        mesh.position.set(effect.x, effect.radius * 0.4 + 4, effect.y);
+        const ringMaterial = new THREE.MeshBasicMaterial({
+          color: 0xffe0a0,
+          transparent: true,
+          opacity: 0.7,
+          side: THREE.DoubleSide,
+          depthWrite: false
+        });
+        const ring = new THREE.Mesh(new THREE.RingGeometry(0.6, 0.9, 18), ringMaterial);
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.y = -effect.radius * 0.4;
+        mesh.add(ring);
+        return { object: mesh, age: 0, ttl: 0.5, baseScale: effect.radius * 0.55, fade: [material, ringMaterial] };
+      }
+      case "muzzle": {
+        const material = new THREE.MeshBasicMaterial({
+          color: 0xfff0c0,
+          transparent: true,
+          opacity: 0.9,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending
+        });
+        const mesh = new THREE.Mesh(new THREE.SphereGeometry(1, 6, 6), material);
+        mesh.position.set(effect.x, 20, effect.y);
+        return { object: mesh, age: 0, ttl: 0.09, baseScale: 7, fade: [material] };
+      }
+      case "impact": {
+        const material = new THREE.MeshBasicMaterial({ color: 0xffcf80, transparent: true, opacity: 0.9, depthWrite: false });
+        const mesh = new THREE.Mesh(new THREE.SphereGeometry(1, 6, 6), material);
+        mesh.position.set(effect.x, 14, effect.y);
+        return { object: mesh, age: 0, ttl: 0.2, baseScale: effect.radius, fade: [material] };
+      }
+      case "death": {
+        const material = new THREE.MeshBasicMaterial({ color: 0x2a2622, transparent: true, opacity: 0.6, depthWrite: false });
+        const mesh = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 0), material);
+        mesh.position.set(effect.x, 10, effect.y);
+        return { object: mesh, age: 0, ttl: 0.7, baseScale: effect.radius * 1.4, fade: [material] };
+      }
+      case "beam": {
+        const from = new THREE.Vector3(effect.fromX ?? effect.x, (effect.fromZ ?? 18) + 4, effect.fromY ?? effect.y);
+        const to = new THREE.Vector3(effect.x, 12, effect.y);
+        const direction = to.clone().sub(from);
+        const length = direction.length();
+        const material = new THREE.MeshBasicMaterial({
+          color: palette.glow,
+          transparent: true,
+          opacity: 0.95,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false
+        });
+        const mesh = new THREE.Mesh(new THREE.CylinderGeometry(1.6, 2.2, length, 6), material);
+        mesh.position.copy(from.clone().add(to).multiplyScalar(0.5));
+        mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction.normalize());
+        return { object: mesh, age: 0, ttl: 0.16, baseScale: 1, fade: [material] };
+      }
+      case "intercept": {
+        const from = new THREE.Vector3(effect.fromX ?? effect.x, (effect.fromZ ?? 40) + 4, effect.fromY ?? effect.y);
+        const to = new THREE.Vector3(effect.x, effect.z + 2, effect.y);
+        const direction = to.clone().sub(from);
+        const material = new THREE.MeshBasicMaterial({
+          color: 0xff8a6a,
+          transparent: true,
+          opacity: 0.9,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false
+        });
+        const mesh = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 0.8, direction.length(), 4), material);
+        mesh.position.copy(from.clone().add(to).multiplyScalar(0.5));
+        mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction.normalize());
+        return { object: mesh, age: 0, ttl: 0.22, baseScale: 1, fade: [material] };
+      }
+      case "build":
+      case "repair": {
+        const material = new THREE.MeshBasicMaterial({
+          color: effect.kind === "build" ? 0xffc06a : 0x7dffb0,
+          transparent: true,
+          opacity: 0.65,
+          side: THREE.DoubleSide,
+          depthWrite: false
+        });
+        const ring = new THREE.Mesh(new THREE.RingGeometry(0.7, 1, 16), material);
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.set(effect.x, 4, effect.y);
+        return { object: ring, age: 0, ttl: 0.3, baseScale: effect.radius, fade: [material] };
+      }
+      default:
+        return null;
+    }
+  }
+
+  /* ---------------- Selection and fog ---------------- */
+
+  setSelection(ids: Set<number>): void {
+    const existing = new Set(this.selectionRings.keys());
+    for (const id of ids) {
+      existing.delete(id);
+      if (this.selectionRings.has(id)) continue;
+      const visual = this.entities.get(id);
+      if (!visual?.group) continue;
+      const entityRadius = visual.category === "building" ? 60 : 22;
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(entityRadius * 0.85, entityRadius, 24),
+        new THREE.MeshBasicMaterial({
+          color: this.palette.glow,
+          transparent: true,
+          opacity: 0.9,
+          side: THREE.DoubleSide,
+          depthWrite: false
+        })
+      );
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.y = 2;
+      this.selectionLayer.add(ring);
+      this.selectionRings.set(id, ring);
+    }
+    for (const id of existing) {
+      const ring = this.selectionRings.get(id);
+      if (!ring) continue;
+      this.selectionLayer.remove(ring);
+      ring.geometry.dispose();
+      (ring.material as THREE.Material).dispose();
+      this.selectionRings.delete(id);
+    }
+  }
+
+  private syncSelection(view: MatchView): void {
+    for (const [id, ring] of this.selectionRings) {
+      const entity = view.entities.get(id);
+      if (!entity) {
+        ring.visible = false;
+        continue;
+      }
+      ring.visible = true;
+      ring.position.set(entity.x, 2, entity.y);
+      ring.rotation.z = this.elapsed * 0.6;
+      const material = ring.material as THREE.MeshBasicMaterial;
+      material.opacity = 0.55 + Math.sin(this.elapsed * 4) * 0.2;
+    }
+  }
+
+  private syncFog(view: MatchView): void {
+    if (!view.fogDirty && !this.fogDirty) return;
+    view.fogDirty = false;
+    this.fogDirty = false;
+    const context = this.fogCanvas.getContext("2d");
+    if (!context) return;
+    const scale = 2;
+    context.clearRect(0, 0, this.fogCanvas.width, this.fogCanvas.height);
+    const image = context.createImageData(this.fogCanvas.width, this.fogCanvas.height);
+    for (let y = 0; y < this.map.height; y += 1) {
+      for (let x = 0; x < this.map.width; x += 1) {
+        const index = y * this.map.width + x;
+        const visible = view.visible[index] === 2;
+        const explored = view.explored[index] === 1;
+        const alpha = visible ? 0 : explored ? FOG_EXPLORED_ALPHA : FOG_UNSEEN_ALPHA;
+        for (let sy = 0; sy < scale; sy += 1) {
+          for (let sx = 0; sx < scale; sx += 1) {
+            const px = x * scale + sx;
+            const py = y * scale + sy;
+            const offset = (py * this.fogCanvas.width + px) * 4;
+            image.data[offset] = 6;
+            image.data[offset + 1] = 8;
+            image.data[offset + 2] = 10;
+            image.data[offset + 3] = Math.round(alpha * 255);
+          }
+        }
+      }
+    }
+    context.putImageData(image, 0, 0);
+    this.fogTexture.needsUpdate = true;
+  }
+
+  render(): void {
+    if (this.disposed) return;
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.resizeObserver?.disconnect();
+    for (const visual of this.entities.values()) disposeGroup(visual.group, false);
+    this.entities.clear();
+    for (const visual of this.projectiles.values()) {
+      this.projectileLayer.remove(visual.mesh);
+      visual.mesh.geometry.dispose();
+      (visual.mesh.material as THREE.Material).dispose();
+    }
+    this.projectiles.clear();
+    for (const visual of this.effectVisuals.values()) disposeGroup(visual.object, true);
+    this.effectVisuals.clear();
+    this.terrain.dispose();
+    this.renderer.dispose();
+    this.renderer.domElement.remove();
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Helpers                                                             */
+/* ------------------------------------------------------------------ */
+
+function lerpAngle(from: number, to: number, t: number): number {
+  let difference = ((to - from + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+  if (Math.abs(difference) < 0.0001) return to;
+  return from + difference * t;
+}
+
+function tintGhost(group: THREE.Group, ghost: boolean): void {
+  group.traverse((child) => {
+    const mesh = child as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const userData = mesh.userData as { originalMaterial?: THREE.Material | THREE.Material[]; ghostMaterial?: THREE.Material };
+    if (ghost) {
+      if (!userData.originalMaterial) userData.originalMaterial = mesh.material;
+      if (!userData.ghostMaterial) {
+        userData.ghostMaterial = new THREE.MeshBasicMaterial({
+          color: 0x8899aa,
+          transparent: true,
+          opacity: 0.34,
+          depthWrite: false
+        });
+      }
+      mesh.material = userData.ghostMaterial;
+    } else if (userData.originalMaterial) {
+      mesh.material = userData.originalMaterial;
+    }
+  });
+}
+
+function createProjectileMesh(projectile: Projectile, ownPalette: TeamPalette, team: TeamId): THREE.Mesh {
+  const palette = team === 0 ? TEAM_PALETTES[0] : TEAM_PALETTES[1];
+  const color = team === 0 || team === 1 ? palette.glow : ownPalette.glow;
+  const material = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false });
+  switch (projectile.kind) {
+    case "bullet": {
+      return new THREE.Mesh(new THREE.BoxGeometry(2, 2, 16), material);
+    }
+    case "shell": {
+      return new THREE.Mesh(new THREE.CapsuleGeometry(1.6, 8, 2, 5), material);
+    }
+    case "missile": {
+      const mesh = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 1.4, 14, 5), material);
+      mesh.rotation.z = Math.PI / 2;
+      return mesh;
+    }
+    case "bomb": {
+      const mesh = new THREE.Mesh(
+        new THREE.SphereGeometry(4, 8, 8),
+        new THREE.MeshStandardMaterial({ color: 0x3a3a3a, roughness: 0.8 })
+      );
+      return mesh;
+    }
+    default:
+      return new THREE.Mesh(new THREE.SphereGeometry(2, 6, 6), material);
+  }
+}
+
+/**
+ * `owned` is false for entity models because their geometry and materials are
+ * cached and shared across every instance of that unit type.
+ */
+function disposeGroup(object: THREE.Object3D, owned: boolean): void {
+  if (!owned) return;
+  object.traverse((child) => {
+    const mesh = child as THREE.Mesh;
+    if (mesh.geometry) mesh.geometry.dispose();
+    const material = mesh.material as THREE.Material | THREE.Material[] | undefined;
+    if (!material) return;
+    if (Array.isArray(material)) material.forEach((entry) => entry.dispose());
+    else material.dispose();
+  });
+}

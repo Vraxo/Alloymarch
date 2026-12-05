@@ -1,0 +1,130 @@
+# Alloymarch
+
+A Rusted Warfare–inspired real-time strategy **vertical slice**: one deterministic simulation, three hosts (browser, AI, authoritative server), one command language.
+
+Build extractors on amber pools, raise factories, mass tanks and artillery, and break the enemy's last structure. Play a skirmish against one of three AI temperaments, or fight a human over the network with matchmaking, private rooms and reconnect.
+
+```bash
+npm install
+npm run dev:all     # client on :5173, match server on :8787
+```
+
+Open <http://localhost:5173>. Or run the two processes separately with `npm run dev` and `npm run server`.
+
+---
+
+## What is in the slice
+
+| Area | Implemented |
+| --- | --- |
+| Economy | Continuous credits, Command Center base income, pool-bound Extractors with three tiers, anywhere-buildable Fabricators, production refunds |
+| Construction | Builders and Combat Engineers, multi-engineer construction, assist-build, repair, partial refunds on cancel |
+| Production | Land and Air factories with tier upgrades and 6-slot queues; rally points; 12 unit types |
+| Combat | Armour classes (light/heavy/building/air), damage types, projectiles, splash, artillery that must stop, anti-air that cannot hit ground, laser interception |
+| Defence | Turrets, AA batteries, Repair Bay aura, Laser Defence that shoots down shells and missiles |
+| Vision | Radius fog of war; server snapshots are filtered per team so the wire cannot leak hidden units or enemy credits |
+| Command | Box select, context orders, attack-move, control groups, formation moves, building placement, minimap, edge scroll |
+| AI | Three difficulty profiles that use the same commands and the same validation as a human; probes early, expands, upgrades, and escalates into combined-arms waves |
+| Multiplayer | Server-authoritative 30 Hz matches, 15 Hz snapshots, quick match, six-character private rooms, practice-vs-AI on the server, 75-second reconnect window, surrender and results |
+| Presentation | Three.js low-poly battlefield, DOM command card, 2D HUD overlay, procedural WebAudio effects — no external art or audio assets |
+
+The slice is deliberately 1v1. Naval, mech, experimental and superweapon production are outside its scope; the data tables leave room for them.
+
+## Controls
+
+| Input | Action |
+| --- | --- |
+| Left click / drag | Select a unit or box-select |
+| Right click | Move, attack, assist construction, repair, or set a factory rally |
+| Double right click / `A` + click | Attack-move |
+| `S` / `H` | Stop / hold position |
+| `Ctrl` + `1`–`9` | Assign control group |
+| `1`–`9` | Recall group (double-tap to centre) |
+| Arrow keys / middle-drag | Pan camera |
+| Mouse wheel | Zoom |
+| `F` / `Space` | Focus Command Center / last alert |
+| `P` / `M` / `Esc` | Pause menu / mute / cancel |
+
+Buildings are placed from the command card: pick a structure, move the ghost, left-click to queue it with the selected engineer. Right-click an unfinished site to assist.
+
+## Multiplayer
+
+The browser never simulates an online match. It sends commands and renders snapshots.
+
+- **Quick match** queues you for the next human commander.
+- **Practice vs AI** creates a server-side match against the same bot used in skirmish.
+- **Private room** returns a six-character code (`ABCDEFGHJKLMNPQRSTUVWXYZ23456789`, no ambiguous `I`/`O`/`0`/`1`). Sharing it starts the match when a second player joins.
+- Every command is re-validated server-side; the server overwrites the claimed `playerId` with the sender's seat.
+- Matches pause while a disconnected player has up to **75 seconds** to return. The browser keeps a resume token in `localStorage` and retries with backoff.
+- `/api/health` reports uptime, connected clients and live rooms.
+
+## Scripts
+
+```bash
+npm run dev            # Vite client (0.0.0.0:5173)
+npm run server         # authoritative server with watch (0.0.0.0:8787)
+npm run dev:all        # both, prefixed logs, one shutdown
+
+npm run build          # typecheck + production bundle in dist/
+npm start              # production server: serves dist/ and /ws
+
+npm run typecheck      # browser + server TypeScript projects
+npm test               # vitest unit suite
+npm run test:multiplayer  # real WebSocket end-to-end smoke test
+npm run test:architecture # layer/determinism guard
+npm run check          # architecture + typecheck + unit + multiplayer + build
+```
+
+Headless tools:
+
+```bash
+npx tsx scripts/simulate.ts 20261205 900 normal   # seed, seconds, difficulty
+```
+
+The simulator prints the winner, duration, per-player economy, army composition and kill/loss stats. It runs the same `createMatch`/`stepMatch` loop as the browser and server.
+
+## Architecture in one minute
+
+```
+src/game, src/content     pure deterministic simulation (no DOM, no Three.js, no Node)
+src/battle                browser host: Three.js scene, HUD, input, audio, controller
+src/app                   menus, skirmish setup, multiplayer lobby
+src/multiplayer           shared wire protocol + browser WebSocket client
+server                    authoritative rooms, command validation, snapshots, static dist
+scripts                   headless simulation, multiplayer smoke test, guards
+tests                     determinism, commands, AI, fog of war, maps, protocol
+```
+
+The browser, the AI and the server all call the same `createMatch` and `stepMatch`. The AI is just a command producer, not a privileged simulation shortcut. Snapshots are built by `createSnapshot(state, viewerTeam)` and filtered through fog of war before they reach a client.
+
+See [ARCHITECTURE.md](./ARCHITECTURE.md) for tick order, the wire protocol, determinism rules and the reconnect lifecycle.
+
+## Determinism
+
+- Fixed 30 Hz step (`SIM_DT`), explicit seeded RNG (`src/game/rng.ts`), no `Math.random` in simulation or content.
+- Commands are queued for a specific tick and applied in order.
+- The unit suite runs two independent matches with the same seed and orders and asserts byte-identical snapshots.
+- `npm run test:architecture` enforces the layering: simulation cannot import Three.js, the DOM, WebSockets or Node built-ins; the server cannot import the browser layer.
+
+Two known limits: floating-point math is deterministic on a given engine/browser build (not guaranteed across all JS engines), and the AI-vs-AI mirror can stall in long defensive games. The vertical slice mitigates the latter with jittered attack waves and building-only elimination.
+
+## Repository layout
+
+```
+index.html                Vite entry + inline favicon
+src/main.ts               boot
+src/app/                  App shell, screens, styles
+src/game/                 simulation, commands, AI, fog, snapshots
+src/content/              units and buildings data tables
+src/battle/               renderer, HUD, input, controller
+src/battle/render3d/      Three.js models, terrain, scene
+src/audio/                procedural WebAudio
+src/multiplayer/          protocol, browser client
+server/                   HTTP + WebSocket server, rooms, static files
+scripts/                  simulate, smoke test, dev orchestration, architecture check
+tests/unit/               vitest suites
+```
+
+## Credits
+
+Designed as a mechanics study of **Rusted Warfare** (Corroding Games). Code, art and audio in this repository are original and procedurally generated. Built with TypeScript, Vite, Three.js and `ws`.

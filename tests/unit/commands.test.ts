@@ -1,0 +1,230 @@
+import { describe, expect, it } from "vitest";
+import { applyCommand, validateCommand } from "../../src/game/commands";
+import { createMatch, stepMatch } from "../../src/game/match";
+import { buildingDefinition } from "../../src/content/buildings";
+import { unitDefinition } from "../../src/content/units";
+import { SIM_HZ } from "../../src/game/constants";
+import { TERRAIN_POOL, type BuildingState, type MatchState, type UnitState } from "../../src/game/types";
+
+function match(): ReturnType<typeof createMatch> {
+  return createMatch({
+    seed: 2468,
+    mapId: "dust-basin",
+    players: [{ name: "Vanguard" }, { name: "Compact" }],
+    startingCredits: 5000
+  });
+}
+
+function unitsOf(state: MatchState, ownerId: number, kind: UnitState["kind"]): UnitState[] {
+  return state.entities.filter(
+    (entity): entity is UnitState => entity.category === "unit" && entity.ownerId === ownerId && entity.kind === kind
+  );
+}
+
+function commandCenterOf(state: MatchState, ownerId: number): BuildingState {
+  const center = state.entities.find(
+    (entity): entity is BuildingState =>
+      entity.category === "building" && entity.ownerId === ownerId && entity.kind === "command-center"
+  );
+  if (!center) throw new Error("missing command center");
+  return center;
+}
+
+/** Finds a 2x2 anchor made entirely of resource-pool tiles. */
+function poolAnchor(state: MatchState): { tileX: number; tileY: number } {
+  const { map } = state;
+  for (let tileY = 1; tileY < map.height - 2; tileY += 1) {
+    for (let tileX = 1; tileX < map.width - 2; tileX += 1) {
+      let allPool = true;
+      for (let dy = 0; dy < 2 && allPool; dy += 1) {
+        for (let dx = 0; dx < 2; dx += 1) {
+          if (map.terrain[(tileY + dy) * map.width + (tileX + dx)] !== TERRAIN_POOL) {
+            allPool = false;
+            break;
+          }
+        }
+      }
+      if (allPool) return { tileX, tileY };
+    }
+  }
+  throw new Error("map has no 2x2 resource pool");
+}
+
+describe("player orders", () => {
+  it("refuses to command another player's units", () => {
+    const game = match();
+    const enemyScout = unitsOf(game.state, 1, "scout")[0];
+    expect(enemyScout).toBeDefined();
+    const error = validateCommand(game.state, {
+      playerId: 0,
+      type: "move",
+      unitIds: [enemyScout.id],
+      x: 800,
+      y: 800
+    });
+    expect(error).toMatch(/do not own/i);
+  });
+
+  it("moves a selected builder toward the ordered point", () => {
+    const game = match();
+    const builder = unitsOf(game.state, 0, "builder")[0];
+    const before = Math.hypot(builder.x - 900, builder.y - 900);
+
+    const result = applyCommand(game.state, {
+      playerId: 0,
+      type: "move",
+      unitIds: [builder.id],
+      x: 900,
+      y: 900
+    });
+    expect(result.ok).toBe(true);
+
+    for (let tick = 0; tick < SIM_HZ * 6; tick += 1) stepMatch(game);
+    const after = Math.hypot(builder.x - 900, builder.y - 900);
+    expect(after).toBeLessThan(before);
+  });
+
+  it("queues production and charges the unit cost", () => {
+    const game = match();
+    const center = commandCenterOf(game.state, 0);
+    const player = game.state.players[0];
+    const cost = unitDefinition("builder").cost;
+    const before = player.credits;
+
+    const result = applyCommand(game.state, { playerId: 0, type: "produce", buildingId: center.id, unitKind: "builder" });
+    expect(result.ok).toBe(true);
+    expect(center.queue).toHaveLength(1);
+    expect(player.credits).toBe(before - cost);
+  });
+
+  it("rejects units that a structure cannot produce", () => {
+    const game = match();
+    const center = commandCenterOf(game.state, 0);
+    const result = applyCommand(game.state, { playerId: 0, type: "produce", buildingId: center.id, unitKind: "heavy-tank" });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toMatch(/cannot build/i);
+  });
+
+  it("cancels a queued unit and refunds it", () => {
+    const game = match();
+    const center = commandCenterOf(game.state, 0);
+    const player = game.state.players[0];
+    const before = player.credits;
+    applyCommand(game.state, { playerId: 0, type: "produce", buildingId: center.id, unitKind: "scout" });
+
+    const result = applyCommand(game.state, { playerId: 0, type: "cancel-production", buildingId: center.id, index: 0 });
+    expect(result.ok).toBe(true);
+    expect(center.queue).toHaveLength(0);
+    expect(player.credits).toBe(before);
+  });
+});
+
+describe("construction rules", () => {
+  it("builds an extractor on a resource pool and upgrades it a tier", () => {
+    const game = match();
+    const builder = unitsOf(game.state, 0, "builder")[0];
+    const anchor = poolAnchor(game.state);
+    const player = game.state.players[0];
+    const before = player.credits;
+
+    const result = applyCommand(game.state, {
+      playerId: 0,
+      type: "build",
+      builderIds: [builder.id],
+      buildingKind: "extractor",
+      tileX: anchor.tileX,
+      tileY: anchor.tileY
+    });
+    expect(result.ok).toBe(true);
+    expect(player.credits).toBe(before - buildingDefinition("extractor").cost);
+
+    const extractor = game.state.entities.find(
+      (entity): entity is BuildingState => entity.category === "building" && entity.kind === "extractor"
+    );
+    expect(extractor).toBeDefined();
+    expect(extractor!.built).toBe(false);
+    expect(extractor!.level).toBe(1);
+
+    // Complete the structure without waiting for the builder to walk there.
+    extractor!.built = true;
+    extractor!.buildProgress = 1;
+    extractor!.level = 1;
+    extractor!.hp = extractor!.maxHp;
+
+    const incomeBefore = player.income;
+    const upgrade = applyCommand(game.state, { playerId: 0, type: "upgrade", buildingId: extractor!.id });
+    expect(upgrade.ok).toBe(true);
+    expect(extractor!.upgrade).not.toBeNull();
+
+    for (let tick = 0; tick < SIM_HZ * 26; tick += 1) stepMatch(game);
+    expect(extractor!.level).toBe(2);
+    expect(player.income).toBeGreaterThan(incomeBefore);
+  });
+
+  it("refuses extractors off a resource pool", () => {
+    const game = match();
+    const builder = unitsOf(game.state, 0, "builder")[0];
+    const result = applyCommand(game.state, {
+      playerId: 0,
+      type: "build",
+      builderIds: [builder.id],
+      buildingKind: "extractor",
+      tileX: 4,
+      tileY: 4
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toMatch(/resource pool/i);
+  });
+
+  it("refuses structures on a resource pool and on occupied ground", () => {
+    const game = match();
+    const builder = unitsOf(game.state, 0, "builder")[0];
+    const anchor = poolAnchor(game.state);
+
+    const onPool = applyCommand(game.state, {
+      playerId: 0,
+      type: "build",
+      builderIds: [builder.id],
+      buildingKind: "fabricator",
+      tileX: anchor.tileX,
+      tileY: anchor.tileY
+    });
+    expect(onPool.ok).toBe(false);
+
+    const center = commandCenterOf(game.state, 0);
+    const centerTile = {
+      tileX: Math.floor(center.x / game.state.map.tileSize) - Math.floor(center.footprint.w / 2),
+      tileY: Math.floor(center.y / game.state.map.tileSize) - Math.floor(center.footprint.h / 2)
+    };
+    const overlapping = applyCommand(game.state, {
+      playerId: 0,
+      type: "build",
+      builderIds: [builder.id],
+      buildingKind: "fabricator",
+      tileX: centerTile.tileX,
+      tileY: centerTile.tileY
+    });
+    expect(overlapping.ok).toBe(false);
+    if (!overlapping.ok) expect(overlapping.error).toMatch(/overlaps/i);
+  });
+
+  it("rejects production from a structure that is still being built", () => {
+    const game = match();
+    const builder = unitsOf(game.state, 0, "builder")[0];
+    const anchor = poolAnchor(game.state);
+    const build = applyCommand(game.state, {
+      playerId: 0,
+      type: "build",
+      builderIds: [builder.id],
+      buildingKind: "extractor",
+      tileX: anchor.tileX,
+      tileY: anchor.tileY
+    });
+    expect(build.ok).toBe(true);
+    const extractor = game.state.entities.find(
+      (entity): entity is BuildingState => entity.category === "building" && entity.kind === "extractor"
+    )!;
+    const result = applyCommand(game.state, { playerId: 0, type: "produce", buildingId: extractor.id, unitKind: "builder" });
+    expect(result.ok).toBe(false);
+  });
+});
