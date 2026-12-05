@@ -4,12 +4,20 @@ A Rusted Warfare–inspired real-time strategy **vertical slice**: one determini
 
 Build extractors on amber pools, raise factories, mass tanks and artillery, and break the enemy's last structure. Play a skirmish against one of three AI temperaments, or fight a human over the network with matchmaking, private rooms and reconnect.
 
+## Play it
+
+**Windows:** double-click `play.cmd`. It checks your Node version, installs dependencies on the first run, starts the client and match server together, and opens the browser when Vite is ready.
+
+**VS Code:** open this folder and press `F5`. The default launch configuration runs both processes and opens the game. Additional launch entries start only the match server or only the Vite client.
+
+**Terminal:**
+
 ```bash
 npm install
-npm run dev:all     # client on :5173, match server on :8787
+npm run play                # client on :5173, match server on :8787, open browser
 ```
 
-Open <http://localhost:5173>. Or run the two processes separately with `npm run dev` and `npm run server`.
+Open <http://localhost:5173>. Or run the two processes separately with `npm run dev` and `npm run server`. Node.js **20.19 or newer** is required.
 
 ---
 
@@ -64,6 +72,7 @@ The browser never simulates an online match. It sends commands and renders snaps
 npm run dev            # Vite client (0.0.0.0:5173)
 npm run server         # authoritative server with watch (0.0.0.0:8787)
 npm run dev:all        # both, prefixed logs, one shutdown
+npm run play           # both, then open the browser
 
 npm run build          # typecheck + production bundle in dist/
 npm start              # production server: serves dist/ and /ws
