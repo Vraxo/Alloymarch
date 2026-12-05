@@ -5,7 +5,7 @@ import type { Effect, SimEvent } from "../game/types";
  * synthesised, which keeps the slice self-contained and fast to load.
  */
 
-type SoundName = "cannon" | "laser" | "explosion" | "blast" | "ui" | "chime" | "alarm" | "build" | "ready";
+type SoundName = "cannon" | "laser" | "explosion" | "blast" | "ui" | "chime" | "alarm" | "ready";
 
 const MIN_INTERVAL: Record<SoundName, number> = {
   cannon: 55,
@@ -15,7 +15,6 @@ const MIN_INTERVAL: Record<SoundName, number> = {
   ui: 40,
   chime: 400,
   alarm: 1400,
-  build: 260,
   ready: 120
 };
 
@@ -196,9 +195,6 @@ export class GameAudio {
       case "alarm":
         this.tone("square", 320, 240, 0.18, 0.08, panner);
         break;
-      case "build":
-        this.tone("triangle", 240, 300, 0.12, 0.1, panner);
-        break;
       case "ready":
         this.tone("square", 440, 660, 0.09, 0.08, panner);
         break;
@@ -241,9 +237,6 @@ export class GameAudio {
           break;
         case "explosion":
           this.play(effect.radius > 80 ? "blast" : "explosion", pan);
-          break;
-        case "build":
-          this.play("build", pan);
           break;
         default:
           break;

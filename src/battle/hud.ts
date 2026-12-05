@@ -14,6 +14,7 @@ import type { BattleScene } from "./render3d/battleScene";
 import { renderableEntities, type MatchView } from "./viewState";
 import { clear, el, formatNumber } from "../app/dom";
 import { formatClock } from "../game/util";
+import { iconMarkup, type IconKey } from "./icons";
 
 /**
  * Battlefield HUD.
@@ -42,33 +43,6 @@ interface AlertEntry {
   tone: "info" | "warn" | "good";
   at: number;
 }
-
-const BUILDING_CODES: Record<BuildingKind, string> = {
-  "command-center": "CC",
-  extractor: "EX",
-  fabricator: "FB",
-  "land-factory": "LF",
-  "air-factory": "AF",
-  turret: "TR",
-  "aa-turret": "AA",
-  "repair-bay": "RB",
-  "laser-defense": "LD"
-};
-
-const UNIT_CODES: Record<UnitKind, string> = {
-  builder: "BD",
-  scout: "SC",
-  tank: "TK",
-  "hover-tank": "HV",
-  artillery: "AR",
-  "heavy-tank": "HT",
-  "laser-tank": "LZ",
-  "missile-vehicle": "MV",
-  "combat-engineer": "EN",
-  gunship: "GS",
-  bomber: "BM",
-  interceptor: "IN"
-};
 
 export class BattleHud {
   private readonly host: HTMLElement;
@@ -436,7 +410,7 @@ export class BattleHud {
         node.dataset.action = "build";
         node.dataset.kind = kind;
         node.append(
-          el("span", "cmd-icon", BUILDING_CODES[kind]),
+          commandIcon(kind, "building"),
           el("span", "cmd-name", def.name),
           el("span", "cmd-cost", `$${formatNumber(def.cost)}`)
         );
@@ -451,7 +425,10 @@ export class BattleHud {
         this.commandGrid.appendChild(node);
       }
       const discipline = el("div", "cmd-row");
-      discipline.append(this.commandButton("Hold", "HOLD", () => this.callbacks.onHold()), this.commandButton("Stop", "STOP", () => this.callbacks.onStop()));
+      discipline.append(
+        this.commandButton("Hold position", "hold", () => this.callbacks.onHold()),
+        this.commandButton("Stop", "stop", () => this.callbacks.onStop())
+      );
       this.commandGrid.appendChild(discipline);
       this.commandFooter.textContent = "Shift-click to place several structures. Right-click your own construction site to assist.";
       return;
@@ -466,7 +443,7 @@ export class BattleHud {
         const node = el("button", `cmd-btn${affordable ? "" : " disabled"}`);
         node.type = "button";
         node.append(
-          el("span", "cmd-icon", UNIT_CODES[kind]),
+          commandIcon(kind, "unit"),
           el("span", "cmd-name", def.name),
           el("span", "cmd-cost", `$${formatNumber(def.cost)}`)
         );
@@ -495,10 +472,7 @@ export class BattleHud {
           entry.dataset.action = "cancel";
           entry.dataset.building = String(factory.id);
           entry.dataset.index = String(index);
-          entry.append(
-            el("span", "queue-code", UNIT_CODES[item.kind]),
-            el("span", "queue-bar")
-          );
+          entry.append(commandIcon(item.kind, "unit", "queue-icon"), el("span", "queue-bar"));
           const bar = entry.querySelector(".queue-bar") as HTMLElement;
           bar.style.setProperty("--progress", `${Math.round(fraction * 100)}%`);
           entry.addEventListener("click", () => this.callbacks.onCancelProduction(factory.id, index));
@@ -514,7 +488,7 @@ export class BattleHud {
         const upgradeButton = el("button", `cmd-btn wide${affordable ? "" : " disabled"}`);
         upgradeButton.type = "button";
         upgradeButton.append(
-          el("span", "cmd-icon", "UP"),
+          commandIcon("upgrade", "action"),
           el("span", "cmd-name", `Upgrade to Tier ${factory.level + 1}`),
           el("span", "cmd-cost", `$${formatNumber(currentLevel.upgradeCost)} · ${currentLevel.upgradeTime}s`)
         );
@@ -538,21 +512,25 @@ export class BattleHud {
 
     const row = el("div", "cmd-row");
     row.append(
-      this.commandButton("Stop", "STOP", () => this.callbacks.onStop()),
-      this.commandButton("Hold", "HOLD", () => this.callbacks.onHold())
+      this.commandButton("Stop", "stop", () => this.callbacks.onStop()),
+      this.commandButton("Hold position", "hold", () => this.callbacks.onHold())
     );
     this.commandGrid.appendChild(row);
-    const hint = el("div", "placement-copy", "A + click for attack-move · Right-click to move or attack · Ctrl+1-9 to group");
+    const hint = el(
+      "div",
+      "placement-copy",
+      "Click the ground to move · Right-click for attack, assist or rally · A + click for attack-move · Ctrl/Alt+1-9 for groups"
+    );
     this.commandGrid.appendChild(hint);
     if (selected.length === 0) {
       this.commandFooter.textContent = "Select units or a structure.";
     }
   }
 
-  private commandButton(label: string, code: string, handler: () => void): HTMLElement {
+  private commandButton(label: string, icon: IconKey, handler: () => void): HTMLElement {
     const node = el("button", "cmd-btn short");
     node.type = "button";
-    node.append(el("span", "cmd-icon", code), el("span", "cmd-name", label));
+    node.append(commandIcon(icon, "action"), el("span", "cmd-name", label));
     node.addEventListener("click", handler);
     return node;
   }
@@ -845,4 +823,10 @@ function displayName(kind: string): string {
   if (kind in UNIT_DEFINITIONS) return UNIT_DEFINITIONS[kind as UnitKind].name;
   if (kind in BUILDING_DEFINITIONS) return BUILDING_DEFINITIONS[kind as BuildingKind].name;
   return kind;
+}
+
+function commandIcon(key: IconKey, category: "unit" | "building" | "action", extraClass = ""): HTMLElement {
+  const span = el("span", `cmd-icon cmd-icon-${category}${extraClass ? ` ${extraClass}` : ""}`);
+  span.innerHTML = iconMarkup(key);
+  return span;
 }

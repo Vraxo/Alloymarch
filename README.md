@@ -18,12 +18,12 @@ Open <http://localhost:5173>. Or run the two processes separately with `npm run 
 | Area | Implemented |
 | --- | --- |
 | Economy | Continuous credits, Command Center base income, pool-bound Extractors with three tiers, anywhere-buildable Fabricators, production refunds |
-| Construction | Builders and Combat Engineers, multi-engineer construction, assist-build, repair, partial refunds on cancel |
+| Construction | Builders and Combat Engineers, multi-engineer construction with projected build beams and translucent work-in-progress structures, assist-build, repair, partial refunds on cancel |
 | Production | Land and Air factories with tier upgrades and 6-slot queues; rally points; 12 unit types |
 | Combat | Armour classes (light/heavy/building/air), damage types, projectiles, splash, artillery that must stop, anti-air that cannot hit ground, laser interception |
 | Defence | Turrets, AA batteries, Repair Bay aura, Laser Defence that shoots down shells and missiles |
 | Vision | Radius fog of war; server snapshots are filtered per team so the wire cannot leak hidden units or enemy credits |
-| Command | Box select, context orders, attack-move, control groups, formation moves, building placement, minimap, edge scroll |
+| Command | Box select, left-click move, context orders, attack-move, control groups, formation moves, building placement, minimap, edge scroll, icon command card |
 | AI | Three difficulty profiles that use the same commands and the same validation as a human; probes early, expands, upgrades, and escalates into combined-arms waves |
 | Multiplayer | Server-authoritative 30 Hz matches, 15 Hz snapshots, quick match, six-character private rooms, practice-vs-AI on the server, 75-second reconnect window, surrender and results |
 | Presentation | Three.js low-poly battlefield, DOM command card, 2D HUD overlay, procedural WebAudio effects — no external art or audio assets |
@@ -34,8 +34,8 @@ The slice is deliberately 1v1. Naval, mech, experimental and superweapon product
 
 | Input | Action |
 | --- | --- |
-| Left click / drag | Select a unit or box-select |
-| Right click | Move, attack, assist construction, repair, or set a factory rally |
+| Left click / drag | Select a unit or box-select; click open ground to move the selection |
+| Right click | Attack, assist construction, repair, or set a factory rally |
 | Double right click / `A` + click | Attack-move |
 | `S` / `H` | Stop / hold position |
 | `Ctrl` + `1`–`9` | Assign control group |

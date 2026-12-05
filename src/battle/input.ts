@@ -1,4 +1,4 @@
-import type { BuildingKind, Command, EntityState, Vec2 } from "../game/types";
+import type { BuildingKind, Command, EntityState, UnitState, Vec2 } from "../game/types";
 import { unitDefinition } from "../content/units";
 import { validatePlacement } from "../game/placement";
 import type { BattleScene } from "./render3d/battleScene";
@@ -241,10 +241,55 @@ export class BattleInput {
     if (id !== null) {
       if (additive && next.has(id)) next.delete(id);
       else next.add(id);
-    } else if (!additive) {
+      this.applySelection(next);
+      return;
+    }
+
+    // Left-clicking the ground with a selection is a move order, matching the
+    // classic RTS "select, then click where you want them" flow.
+    if (!additive) {
+      const units = this.selectedUnits();
+      if (units.length > 0) {
+        const world = this.options.scene.screenToWorld(event.clientX, event.clientY);
+        if (world) {
+          const candidates = this.viewEntities();
+          const targetId = this.options.scene.pickEntity(event.clientX, event.clientY, candidates);
+          const target = targetId !== null ? candidates.find((entity) => entity.id === targetId) : undefined;
+          if (target && target.team !== view.viewerTeam) {
+            const combat = units.filter((unit) => Boolean(unitDefinition(unit.kind).weapon));
+            if (combat.length > 0) {
+              this.options.issue({
+                playerId: view.viewerPlayerId,
+                type: "attack",
+                unitIds: combat.map((unit) => unit.id),
+                targetId: target.id
+              });
+              return;
+            }
+          }
+          this.options.issue({
+            playerId: view.viewerPlayerId,
+            type: "move",
+            unitIds: units.map((unit) => unit.id),
+            x: world.x,
+            y: world.y
+          });
+          return;
+        }
+      }
       next.clear();
     }
     this.applySelection(next);
+  }
+
+  private selectedUnits(): UnitState[] {
+    const view = this.options.getView();
+    return [...this.options.getSelection()]
+      .map((id) => view.entities.get(id))
+      .filter(
+        (entity): entity is UnitState =>
+          Boolean(entity) && entity!.team === view.viewerTeam && entity!.category === "unit"
+      );
   }
 
   private boxSelect(x0: number, y0: number, x1: number, y1: number, additive: boolean): void {

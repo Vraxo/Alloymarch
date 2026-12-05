@@ -1,7 +1,7 @@
 import { buildingDefinition, buildingLevel } from "../content/buildings";
 import { unitDefinition } from "../content/units";
 import { MAX_ENTITIES_PER_PLAYER } from "./constants";
-import { acquireTarget, addEffect, tryFireAtTarget, weaponFor } from "./combat";
+import { acquireTarget, tryFireAtTarget, weaponFor } from "./combat";
 import type { SimContext } from "./context";
 import { findSpawnPoint, isAirUnit, requestPath } from "./movement";
 import { footprintCenter } from "./map";
@@ -171,7 +171,6 @@ function updateConstruction(ctx: SimContext, building: BuildingState, dt: number
   if (rate <= 0) return;
   building.buildProgress = Math.min(1, building.buildProgress + (dt * rate) / Math.max(0.5, def.buildTime));
   building.hp = Math.min(building.maxHp, building.maxHp * (0.12 + 0.88 * building.buildProgress));
-  if (ctx.state.tick % 6 === 0) addEffect(ctx, "build", building.x, building.y, building.radius, building.team);
 
   if (building.buildProgress >= 1) {
     building.built = true;
