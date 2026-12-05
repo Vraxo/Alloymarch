@@ -905,7 +905,10 @@ export class BattleScene {
         continue;
       }
       ring.visible = true;
-      ring.position.set(entity.x, 2, entity.y);
+      // Air units get their ring at flight height so selecting one reads on the
+      // aircraft itself rather than on the ground far below it.
+      const air = entity.category === "unit" && unitDefinition(entity.kind).domain === "air";
+      ring.position.set(entity.x, air ? AIR_VISUAL_HEIGHT - 8 : 2, entity.y);
       ring.rotation.z = this.elapsed * 0.6;
       const material = ring.material as THREE.MeshBasicMaterial;
       material.opacity = 0.55 + Math.sin(this.elapsed * 4) * 0.2;

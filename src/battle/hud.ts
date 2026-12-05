@@ -591,7 +591,7 @@ export class BattleHud {
       const screen = this.scene.worldToScreen(
         entity.x,
         entity.y,
-        air ? AIR_VISUAL_HEIGHT : entity.category === "building" ? 80 : 34
+        air ? AIR_VISUAL_HEIGHT + 30 : entity.category === "building" ? 80 : 34
       );
       const barWidth = entity.category === "building" ? 56 : 34;
       const ratio = Math.max(0, Math.min(1, entity.hp / entity.maxHp));
