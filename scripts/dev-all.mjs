@@ -9,6 +9,7 @@ import { spawn } from "node:child_process";
 
 const isWindows = process.platform === "win32";
 const npm = isWindows ? "npm.cmd" : "npm";
+const openBrowser = process.argv.includes("--open");
 
 const processes = [];
 let shuttingDown = false;
@@ -55,5 +56,5 @@ process.on("SIGTERM", () => shutdown(0));
 console.log("\x1b[36m[dev-all]\x1b[0m client → http://localhost:5173");
 console.log("\x1b[36m[dev-all]\x1b[0m server → http://localhost:8787 (ws://localhost:8787/ws)");
 
-start("client", "\x1b[36m", npm, ["run", "dev"]);
+start("client", "\x1b[36m", npm, ["run", "dev", ...(openBrowser ? ["--", "--open"] : [])]);
 start("server", "\x1b[35m", npm, ["run", "server"]);

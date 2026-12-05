@@ -12,6 +12,7 @@
     "dev": "vite --host 0.0.0.0",
     "server": "tsx watch server/index.ts",
     "dev:all": "node scripts/dev-all.mjs",
+    "play": "node scripts/dev-all.mjs --open",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
     "build": "npm run typecheck && vite build",
     "start": "NODE_ENV=production tsx server/index.ts",

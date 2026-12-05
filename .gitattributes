@@ -1,2 +1,6 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Windows launchers must stay CRLF so double-clicking them works reliably.
+*.cmd text eol=crlf
+*.bat text eol=crlf
