@@ -3,7 +3,8 @@ import type { BotDifficulty } from "../game/types";
 import { BattleController, type BattleConfig, type LocalBattleConfig } from "../battle/battleController";
 import { OnlineClient, type ConnectionState } from "../multiplayer/onlineClient";
 import type { MatchStartInfo } from "../multiplayer/protocol";
-import { button, clear, el } from "./dom";
+import { clear, el } from "./dom";
+import { uiIcon, type UiIconKey } from "./uiIcons";
 
 /**
  * Application shell: title screen, skirmish setup, multiplayer lobby, field
@@ -97,10 +98,11 @@ export class App {
     );
 
     const actions = el("div", "home-actions");
-    const skirmish = button("primary-button large", "SKIRMISH", () => this.showSkirmish());
-    const multiplayer = button("secondary-button large", "MULTIPLAYER", () => this.showLobby());
-    const manual = button("ghost-button large", "FIELD MANUAL", () => this.showManual());
-    actions.append(skirmish, multiplayer, manual);
+    actions.append(
+      actionCard("primary-button", "skirmish", "SKIRMISH", "Deploy against a bot commander", () => this.showSkirmish()),
+      actionCard("secondary-button", "multiplayer", "MULTIPLAYER", "Queue for an authoritative 1v1", () => this.showLobby()),
+      actionCard("ghost-button", "manual", "FIELD MANUAL", "Doctrine, controls and economy", () => this.showManual())
+    );
     hero.appendChild(actions);
 
     const footer = el("div", "home-footer-line");
@@ -116,30 +118,34 @@ export class App {
     hero.appendChild(footer);
 
     const dossier = el("aside", "home-dossier");
-    dossier.append(el("div", "dossier-tag", "FIELD DOSSIER"));
+    dossier.append(iconLabel("dossier-tag with-icon", "flag", "FIELD DOSSIER"));
     dossier.append(el("h2", "dossier-title", "THE WAR MACHINE"));
-    const items: [string, string][] = [
-      ["ECONOMY", "Command Center income, extractors on resource pools, fabricators anywhere."],
-      ["ARMY", "Tanks, artillery, hover armour, gunships, bombers and interceptors."],
-      ["DEFENCE", "Turrets, missile batteries, repair bays and laser interception."],
-      ["COMMAND", "Box-select, attack-move, control groups, engineers that build and repair."],
-      ["OPPONENTS", "Three AI temperaments or an authoritative 1v1 match over the network."]
+    const items: [UiIconKey, string, string][] = [
+      ["coin", "ECONOMY", "Command Center income, extractors on resource pools, fabricators anywhere."],
+      ["tank", "ARMY", "Tanks, artillery, hover armour, gunships, bombers and interceptors."],
+      ["shield", "DEFENCE", "Turrets, missile batteries, repair bays and laser interception."],
+      ["flag", "COMMAND", "Box-select, attack-move, control groups, engineers that build and repair."],
+      ["chip", "OPPONENTS", "Three AI temperaments or an authoritative 1v1 match over the network."]
     ];
     const list = el("ul", "dossier-list");
-    for (const [label, copy] of items) {
+    for (const [icon, label, copy] of items) {
       const item = el("li");
-      item.append(el("span", "dossier-label", label), el("span", "dossier-copy", copy));
+      const body = el("div", "dossier-body");
+      body.append(el("span", "dossier-label", label), el("span", "dossier-copy", copy));
+      item.append(uiIcon(icon, "dossier-icon"), body);
       list.appendChild(item);
     }
     dossier.appendChild(list);
 
     const settings = el("div", "home-settings");
-    settings.append(el("div", "dossier-tag", "SETTINGS"));
-    settings.appendChild(this.toggleRow("Audio", window.localStorage.getItem("alloymarch.muted") !== "1", (value) => {
-      window.localStorage.setItem("alloymarch.muted", value ? "0" : "1");
-    }));
+    settings.append(iconLabel("dossier-tag with-icon", "gear", "SETTINGS"));
     settings.appendChild(
-      this.toggleRow("Edge scroll", window.localStorage.getItem("alloymarch.edgeScroll") !== "off", (value) => {
+      this.toggleRow("audio", "Audio", window.localStorage.getItem("alloymarch.muted") !== "1", (value) => {
+        window.localStorage.setItem("alloymarch.muted", value ? "0" : "1");
+      })
+    );
+    settings.appendChild(
+      this.toggleRow("edge-scroll", "Edge scroll", window.localStorage.getItem("alloymarch.edgeScroll") !== "off", (value) => {
         window.localStorage.setItem("alloymarch.edgeScroll", value ? "on" : "off");
       })
     );
@@ -158,9 +164,9 @@ export class App {
     void this.refreshServerStatus(status);
   }
 
-  private toggleRow(label: string, initial: boolean, onChange: (value: boolean) => void): HTMLElement {
+  private toggleRow(icon: UiIconKey, label: string, initial: boolean, onChange: (value: boolean) => void): HTMLElement {
     const row = el("div", "toggle-row");
-    row.append(el("span", "toggle-label", label));
+    row.append(iconLabel("toggle-label with-icon", icon, label));
     const toggle = el("button", `toggle${initial ? " on" : ""}`);
     toggle.type = "button";
     toggle.setAttribute("aria-pressed", String(initial));
@@ -201,10 +207,10 @@ export class App {
 
     const layout = el("div", "setup-layout");
     const form = el("section", "panel setup-panel");
-    form.append(el("div", "panel-tag", "DEPLOYMENT ORDER"));
+    form.append(iconLabel("panel-tag with-icon", "map", "DEPLOYMENT ORDER"));
 
     const nameField = el("label", "field");
-    nameField.append(el("span", "field-label", "CALLSIGN"));
+    nameField.append(iconLabel("field-label with-icon", "users", "CALLSIGN"));
     const nameInput = el("input", "text-input");
     nameInput.type = "text";
     nameInput.maxLength = 18;
@@ -215,13 +221,17 @@ export class App {
     nameField.appendChild(nameInput);
     form.appendChild(nameField);
 
-    form.append(el("div", "field-label", "BATTLEFIELD"));
+    form.append(iconLabel("field-label with-icon", "map", "BATTLEFIELD"));
     const mapRow = el("div", "map-row");
     for (const preset of MAP_PRESETS) {
       const card = el("button", "map-card");
       card.type = "button";
       card.dataset.map = preset.id;
-      card.innerHTML = `<span class="map-art map-art-${preset.id}"></span><span class="map-name">${preset.name}</span><span class="map-copy">${preset.description}</span>`;
+      const art = el("span", `map-art map-art-${preset.id}`);
+      art.append(uiIcon("map", "map-glyph"));
+      const title = el("span", "card-title-row");
+      title.append(el("span", "map-name", preset.name), uiIcon("check", "card-check"));
+      card.append(art, title, el("span", "map-copy", preset.description));
       if (preset.id === state.mapId) card.classList.add("selected");
       card.addEventListener("click", () => {
         state.mapId = preset.id;
@@ -232,12 +242,18 @@ export class App {
     }
     form.appendChild(mapRow);
 
-    form.append(el("div", "field-label", "OPPOSING COMMANDER"));
+    form.append(iconLabel("field-label with-icon", "chip", "OPPOSING COMMANDER"));
     const difficultyRow = el("div", "difficulty-row");
-    for (const difficulty of DIFFICULTIES) {
+    for (const [index, difficulty] of DIFFICULTIES.entries()) {
       const card = el("button", "difficulty-card");
       card.type = "button";
-      card.innerHTML = `<span class="difficulty-name">${difficulty.name}</span><span class="difficulty-copy">${difficulty.blurb}</span>`;
+      const title = el("span", "difficulty-head");
+      title.append(
+        uiIcon(`rank-${index + 1}` as UiIconKey, "rank-icon"),
+        el("span", "difficulty-name", difficulty.name),
+        uiIcon("check", "card-check")
+      );
+      card.append(title, el("span", "difficulty-copy", difficulty.blurb));
       if (difficulty.id === state.difficulty) card.classList.add("selected");
       card.addEventListener("click", () => {
         state.difficulty = difficulty.id;
@@ -250,7 +266,7 @@ export class App {
 
     const bottomRow = el("div", "setup-bottom");
     const creditField = el("label", "field compact");
-    creditField.append(el("span", "field-label", "STARTING CREDITS"));
+    creditField.append(iconLabel("field-label with-icon", "coin", "STARTING CREDITS"));
     const creditSelect = el("select", "text-input");
     for (const value of [2500, 3500, 5000]) {
       const option = el("option", "", `$${value.toLocaleString("en-US")}`);
@@ -264,7 +280,7 @@ export class App {
     creditField.appendChild(creditSelect);
 
     const seedField = el("label", "field compact");
-    seedField.append(el("span", "field-label", "SEED (OPTIONAL)"));
+    seedField.append(iconLabel("field-label with-icon", "seed", "SEED (OPTIONAL)"));
     const seedInput = el("input", "text-input");
     seedInput.type = "number";
     seedInput.placeholder = "random";
@@ -273,7 +289,7 @@ export class App {
     bottomRow.append(creditField, seedField);
     form.appendChild(bottomRow);
 
-    const deploy = button("primary-button wide deploy", "DEPLOY FORCES", () => {
+    const deploy = iconButton("primary-button wide deploy", "skirmish", "DEPLOY FORCES", () => {
       this.callsign = (state.callsign || "Commander").slice(0, 18);
       window.localStorage.setItem(PLAYER_KEY, this.callsign);
       const seed = seedInput.value.trim() === "" ? randomSeed() : Number(seedInput.value) >>> 0;
@@ -295,7 +311,7 @@ export class App {
 
     const briefing = el("aside", "panel briefing-panel");
     briefing.append(
-      el("div", "panel-tag", "BRIEFING"),
+      iconLabel("panel-tag with-icon", "flag", "BRIEFING"),
       el("h2", "briefing-title", "BREAK THE COMPACT"),
       el("p", "briefing-copy", "Destroy every enemy structure to claim the basin. Builders are unarmed: escort them while they raise extractors and factories."),
       el("div", "briefing-divider")
@@ -327,10 +343,10 @@ export class App {
 
     const layout = el("div", "lobby-layout");
     const panel = el("section", "panel lobby-panel");
-    panel.append(el("div", "panel-tag", "MATCHMAKING TERMINAL"), el("h2", "lobby-title", "FIND A WAR"));
+    panel.append(iconLabel("panel-tag with-icon", "radar", "MATCHMAKING TERMINAL"), el("h2", "lobby-title", "FIND A WAR"));
 
     const nameField = el("label", "field");
-    nameField.append(el("span", "field-label", "CALLSIGN"));
+    nameField.append(iconLabel("field-label with-icon", "users", "CALLSIGN"));
     const nameInput = el("input", "text-input");
     nameInput.type = "text";
     nameInput.maxLength = 18;
@@ -343,13 +359,15 @@ export class App {
     panel.appendChild(nameField);
 
     const status = el("div", "lobby-status");
+    const statusBody = el("div", "lobby-status-body");
     const statusTitle = el("div", "lobby-status-title", "STANDBY");
     const statusCopy = el("div", "lobby-status-copy", "Connect to a match server to fight a human commander.");
-    status.append(statusTitle, statusCopy);
+    statusBody.append(statusTitle, statusCopy);
+    status.append(uiIcon("radar", "status-icon"), statusBody);
     panel.appendChild(status);
 
     const quick = el("div", "lobby-actions");
-    const findButton = button("primary-button", "QUICK MATCH", async () => {
+    const findButton = iconButton("primary-button", "radar", "QUICK MATCH", async () => {
       const client = await this.ensureOnline(nameInput.value);
       if (!client) return;
       client.findMatch();
@@ -358,7 +376,7 @@ export class App {
       findButton.disabled = true;
       cancelButton.disabled = false;
     });
-    const cancelButton = button("ghost-button", "CANCEL", () => {
+    const cancelButton = iconButton("ghost-button", "close", "CANCEL", () => {
       this.online?.cancelQueue();
       statusTitle.textContent = "STANDBY";
       statusCopy.textContent = "Queue cancelled.";
@@ -381,7 +399,7 @@ export class App {
       practiceSelect.appendChild(option);
     }
     practiceSelect.value = "normal";
-    const practiceButton = button("secondary-button", "PRACTICE VS AI", async () => {
+    const practiceButton = iconButton("secondary-button", "bot", "PRACTICE VS AI", async () => {
       const client = await this.ensureOnline(nameInput.value);
       if (!client) return;
       client.findMatch({ practice: true, difficulty: practiceSelect.value as BotDifficulty });
@@ -392,7 +410,7 @@ export class App {
     panel.appendChild(practiceRow);
 
     const roomRow = el("div", "room-row");
-    const createButton = button("ghost-button", "CREATE PRIVATE ROOM", async () => {
+    const createButton = iconButton("ghost-button", "key", "CREATE PRIVATE ROOM", async () => {
       const client = await this.ensureOnline(nameInput.value);
       if (!client) return;
       client.createRoom();
@@ -410,7 +428,7 @@ export class App {
     codeInput.addEventListener("input", () => {
       codeInput.value = codeInput.value.toUpperCase().replace(/[^A-Z0-9]/g, "");
     });
-    const joinButton = button("secondary-button", "JOIN", async () => {
+    const joinButton = iconButton("secondary-button", "join", "JOIN", async () => {
       if (codeInput.value.length !== 6) {
         statusCopy.textContent = "Invite codes are six characters.";
         return;
@@ -427,11 +445,11 @@ export class App {
     layout.appendChild(panel);
 
     const side = el("aside", "panel lobby-side");
-    side.append(el("div", "panel-tag", "NETWORK"));
+    side.append(iconLabel("panel-tag with-icon", "signal", "NETWORK"));
     const connection = el("div", "connection-card");
     const connectionDot = el("span", "connection-dot");
     const connectionText = el("span", "connection-text", "NOT CONNECTED");
-    connection.append(connectionDot, connectionText);
+    connection.append(uiIcon("signal", "connection-icon"), connectionDot, connectionText);
     side.appendChild(connection);
 
     const pingLine = el("div", "network-line", "PING —");
@@ -441,7 +459,7 @@ export class App {
       el("div", "briefing-divider"),
       el("p", "briefing-note", "All matches run on the server at a fixed 30 Hz. Orders are validated server-side, snapshots arrive at 15 Hz, and a dropped commander can reclaim their seat for 75 seconds.")
     );
-    const leaveRoom = button("ghost-button wide", "LEAVE ROOM", () => {
+    const leaveRoom = iconButton("ghost-button wide", "leave", "LEAVE ROOM", () => {
       this.online?.leaveRoom();
       statusTitle.textContent = "STANDBY";
       statusCopy.textContent = "You left the room.";
@@ -623,33 +641,40 @@ export class App {
     screen.appendChild(this.pageHeader("FIELD MANUAL", "Doctrine and controls", () => this.showHome()));
     const layout = el("div", "manual-layout");
 
-    const sections: { title: string; body: string; list?: string[] }[] = [
+    const sections: { title: string; icon: UiIconKey; body: string; list?: string[] }[] = [
       {
         title: "OBJECTIVE",
+        icon: "flag",
         body: "Destroy every enemy structure. Losing all of your own structures eliminates you from the match, even if vehicles survive."
       },
       {
         title: "ECONOMY",
+        icon: "coin",
         body: "Credits arrive continuously. The Command Center generates a base income; Extractors must sit on amber resource pools and can be upgraded twice; Fabricators can be built anywhere for a small trickle."
       },
       {
         title: "CONSTRUCTION",
-        body: "Select engineers (Builders or Combat Engineers), choose a structure from the command card, then place it. Multiple engineers speed construction. Right-click an unfinished site to assist; left-click a queued unit to refund it."
+        icon: "wrench",
+        body: "Select engineers (Builders or Combat Engineers), choose a structure from the command card, then place it. Multiple engineers speed construction, and Repair Bays project beams that heal nearby units and structures while accelerating unfinished sites. Right-click an unfinished site to assist; left-click a queued unit to refund it."
       },
       {
         title: "COMBAT",
+        icon: "crosshair",
         body: "Weapons trade differently against light, heavy, building and air armour. Artillery out-ranges defences but must stop to reload. Anti-air cannot hit ground. Laser tanks ignore interception; laser defence shoots down shells and missiles."
       },
       {
         title: "AIR",
+        icon: "plane",
         body: "Aircraft ignore terrain. Gunships strafe ground, interceptors hunt aircraft, bombers flatten structures. Flak and missile batteries are the answer to all three."
       },
       {
         title: "FOG OF WAR",
+        icon: "eye",
         body: "Vision comes from your units and structures. Enemy units vanish into the fog; enemy structures are remembered from the last time you scouted them."
       },
       {
         title: "ONLINE PLAY",
+        icon: "multiplayer",
         body: "Quick match pairs you with another player. Private rooms share a six-character invite code. The server validates every order, broadcasts fog-filtered snapshots and holds your seat for 75 seconds after a disconnect."
       }
     ];
@@ -657,13 +682,13 @@ export class App {
     const grid = el("div", "manual-grid");
     for (const section of sections) {
       const card = el("section", "panel manual-card");
-      card.append(el("div", "panel-tag", section.title), el("p", "manual-copy", section.body));
+      card.append(iconLabel("panel-tag with-icon", section.icon, section.title), el("p", "manual-copy", section.body));
       grid.appendChild(card);
     }
     layout.appendChild(grid);
 
     const controls = el("section", "panel controls-panel");
-    controls.append(el("div", "panel-tag", "CONTROLS"));
+    controls.append(iconLabel("panel-tag with-icon", "crosshair", "CONTROLS"));
     const rows: [string, string][] = [
       ["Left click / drag", "Select · click ground to move · drag to box-select"],
       ["Right click", "Attack · assist construction · repair · set rally"],
@@ -691,8 +716,10 @@ export class App {
 
   private pageHeader(title: string, subtitle: string, onBack: () => void): HTMLElement {
     const header = el("header", "page-header");
-    const back = el("button", "back-button", "← COMMAND");
+    const back = el("button", "back-button has-icon", "");
     back.type = "button";
+    back.setAttribute("aria-label", "Back to command");
+    back.append(uiIcon("back", "btn-icon"), el("span", "btn-label", "COMMAND"));
     back.addEventListener("click", onBack);
     const text = el("div", "page-title-block");
     text.append(el("h1", "page-title", title), el("div", "page-subtitle", subtitle));
@@ -709,6 +736,36 @@ export class App {
   get screenElement(): HTMLElement | null {
     return this.screen;
   }
+}
+
+function actionCard(
+  variant: string,
+  icon: UiIconKey,
+  title: string,
+  copy: string,
+  onClick: () => void
+): HTMLButtonElement {
+  const card = el("button", `${variant} action-card`);
+  card.type = "button";
+  const text = el("span", "action-text");
+  text.append(el("strong", "action-title", title), el("span", "action-copy", copy));
+  card.append(uiIcon(icon, "action-icon"), text);
+  card.addEventListener("click", onClick);
+  return card;
+}
+
+function iconButton(className: string, icon: UiIconKey, label: string, onClick: () => void): HTMLButtonElement {
+  const node = el("button", `${className} has-icon`);
+  node.type = "button";
+  node.append(uiIcon(icon, "btn-icon"), el("span", "btn-label", label));
+  node.addEventListener("click", onClick);
+  return node;
+}
+
+function iconLabel(className: string, icon: UiIconKey, text: string): HTMLSpanElement {
+  const node = el("span", `${className} has-icon`);
+  node.append(uiIcon(icon, "label-icon"), el("span", "label-text", text));
+  return node;
 }
 
 function labelForConnection(state: ConnectionState): string {

@@ -103,7 +103,13 @@ export interface BuildingLevel {
   /** Intercepts enemy projectiles inside this radius. */
   interceptRadius?: number;
   /** Repairs allied units and buildings inside this radius. */
-  repairAura?: { radius: number; rate: number };
+  repairAura?: {
+    radius: number;
+    /** Hit points restored per second. */
+    rate: number;
+    /** Construction progress per second, as a fraction of build time. */
+    buildRate?: number;
+  };
 }
 
 export interface BuildingDefinition {

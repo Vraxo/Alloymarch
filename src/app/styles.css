@@ -52,6 +52,53 @@ button {
   color: inherit;
 }
 
+button:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 2px;
+}
+
+.ui-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+}
+
+.ui-icon svg,
+.action-icon svg,
+.dossier-icon svg,
+.label-icon svg,
+.btn-icon svg,
+.status-icon svg,
+.connection-icon svg,
+.rank-icon svg,
+.card-check svg,
+.map-glyph svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.has-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.btn-icon {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 15px;
+}
+
+.label-icon {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+  opacity: 0.9;
+}
+
 .hidden {
   display: none !important;
 }
@@ -311,10 +358,65 @@ button {
 }
 
 .home-actions {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
+  max-width: 780px;
   margin: 34px 0 24px;
+}
+
+.action-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 82px;
+  padding: 15px 16px;
+  text-align: left;
+  white-space: normal;
+}
+
+.action-icon {
+  width: 40px;
+  height: 40px;
+  flex: 0 0 40px;
+  padding: 7px;
+  border: 1px solid currentColor;
+  background: rgba(0, 0, 0, 0.12);
+  opacity: 0.92;
+}
+
+.action-text {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.action-title {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+}
+
+.action-copy {
+  font-family: var(--font-body);
+  font-weight: 400;
+  font-size: 10.5px;
+  line-height: 1.35;
+  letter-spacing: 0.01em;
+  text-transform: none;
+  opacity: 0.7;
+}
+
+.secondary-button.action-card .action-icon,
+.ghost-button.action-card .action-icon {
+  color: var(--accent-bright);
+  border-color: rgba(240, 138, 72, 0.4);
+}
+
+.secondary-button.action-card .action-title,
+.ghost-button.action-card .action-title {
+  color: var(--text);
 }
 
 .home-footer-line {
@@ -345,6 +447,7 @@ button {
 
 .dossier-tag,
 .panel-tag {
+  width: fit-content;
   font-family: var(--font-mono);
   font-size: 9.5px;
   letter-spacing: 0.32em;
@@ -369,9 +472,23 @@ button {
 
 .dossier-list li {
   display: grid;
-  gap: 4px;
+  grid-template-columns: 22px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
   border-left: 2px solid rgba(216, 98, 42, 0.55);
   padding-left: 12px;
+}
+
+.dossier-icon {
+  width: 21px;
+  height: 21px;
+  margin-top: 1px;
+  color: var(--accent-bright);
+}
+
+.dossier-body {
+  display: grid;
+  gap: 4px;
 }
 
 .dossier-label {
@@ -405,6 +522,11 @@ button {
   font-size: 10px;
   letter-spacing: 0.18em;
   color: var(--muted);
+}
+
+.toggle-label .label-icon {
+  color: var(--accent-bright);
+  opacity: 0.8;
 }
 
 .toggle {
@@ -514,6 +636,17 @@ button {
   text-transform: uppercase;
 }
 
+.panel-tag.has-icon,
+.field-label.has-icon {
+  display: inline-flex;
+  width: fit-content;
+}
+
+.field-label .label-icon,
+.panel-tag .label-icon {
+  color: var(--accent-bright);
+}
+
 .page-build {
   margin-left: auto;
   font-family: var(--font-mono);
@@ -607,6 +740,7 @@ select.text-input {
 }
 
 .map-art {
+  position: relative;
   display: block;
   height: 74px;
   background:
@@ -624,8 +758,41 @@ select.text-input {
     linear-gradient(150deg, #5c4a36, #332d26 60%, #1c1a16);
 }
 
-.map-name {
+.map-glyph {
+  position: absolute;
+  right: 10px;
+  bottom: 8px;
+  width: 28px;
+  height: 28px;
+  color: #f2ddba;
+  opacity: 0.5;
+}
+
+.card-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   padding: 0 14px;
+}
+
+.card-check {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  color: var(--accent-bright);
+  opacity: 0;
+  transform: translateY(1px);
+  transition: opacity 0.12s ease;
+}
+
+.map-card.selected .card-check,
+.difficulty-card.selected .card-check {
+  opacity: 1;
+}
+
+.map-name {
+  padding: 0;
   font-family: var(--font-mono);
   font-size: 12px;
   letter-spacing: 0.18em;
@@ -662,7 +829,21 @@ select.text-input {
   background: linear-gradient(180deg, rgba(216, 98, 42, 0.16), rgba(216, 98, 42, 0.02));
 }
 
+.difficulty-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rank-icon {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  color: var(--amber);
+}
+
 .difficulty-name {
+  flex: 1;
   font-family: var(--font-mono);
   font-size: 11px;
   letter-spacing: 0.2em;
@@ -756,6 +937,20 @@ select.text-input {
   background: #0c0e10;
   padding: 14px 16px;
   display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  align-items: center;
+  gap: 13px;
+}
+
+.status-icon {
+  width: 32px;
+  height: 32px;
+  color: var(--amber);
+  opacity: 0.78;
+}
+
+.lobby-status-body {
+  display: grid;
   gap: 5px;
 }
 
@@ -845,6 +1040,12 @@ select.text-input {
   border: 1px solid var(--line);
   padding: 12px 14px;
   background: #0c0e10;
+}
+
+.connection-icon {
+  width: 20px;
+  height: 20px;
+  color: var(--muted-2);
 }
 
 .connection-dot {
@@ -1663,6 +1864,17 @@ select.text-input {
   .minimap-wrap {
     width: 186px;
     bottom: 208px;
+  }
+}
+
+@media (max-width: 980px) {
+  .home-actions {
+    grid-template-columns: 1fr;
+    max-width: 460px;
+  }
+
+  .action-card {
+    min-height: 68px;
   }
 }
 
