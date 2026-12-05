@@ -23,8 +23,8 @@ describe("application shell", () => {
     const labels = [...root.querySelectorAll(".home-actions .action-title")].map((node) => node.textContent);
     expect(labels).toEqual(["SKIRMISH", "MULTIPLAYER", "FIELD MANUAL"]);
     expect(root.querySelectorAll(".home-actions .action-icon svg")).toHaveLength(3);
-    expect(root.querySelectorAll(".dossier-list li")).toHaveLength(5);
-    expect(root.querySelectorAll(".dossier-list .dossier-icon svg")).toHaveLength(5);
+    expect(root.querySelector(".home-dossier")).toBeNull();
+    expect(root.querySelectorAll(".home-preferences .toggle")).toHaveLength(2);
   });
 
   it("opens skirmish setup with every map and difficulty", () => {

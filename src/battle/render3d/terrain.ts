@@ -55,8 +55,13 @@ export function createTerrain(map: MatchMap): TerrainView {
   }
   geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
 
+  const groundDetail = createGroundDetail(map.theme === "ashen");
+  if (groundDetail) {
+    groundDetail.repeat.set(width / (map.tileSize * 4), height / (map.tileSize * 4));
+  }
   const groundMaterial = new THREE.MeshStandardMaterial({
     vertexColors: true,
+    map: groundDetail,
     roughness: 1,
     metalness: 0.05,
     flatShading: false
@@ -226,11 +231,72 @@ export function createTerrain(map: MatchMap): TerrainView {
         const mesh = object as THREE.Mesh;
         if (mesh.geometry) mesh.geometry.dispose();
         const material = mesh.material as THREE.Material | THREE.Material[] | undefined;
-        if (Array.isArray(material)) material.forEach((entry) => entry.dispose());
-        else material?.dispose();
+        const disposeMaterial = (entry: THREE.Material): void => {
+          const map = (entry as THREE.MeshStandardMaterial).map;
+          if (map) map.dispose();
+          entry.dispose();
+        };
+        if (Array.isArray(material)) material.forEach(disposeMaterial);
+        else if (material) disposeMaterial(material);
       });
     }
   };
+}
+
+/**
+ * Small repeating detail map: grass blades, grit and stones. It multiplies the
+ * terrain vertex colours, replacing the soft vertex-gradient look with a crisp
+ * surface at the battle camera's zoom.
+ */
+function createGroundDetail(ashen: boolean): THREE.Texture | null {
+  if (typeof document === "undefined") return null;
+  const size = 256;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const context = canvas.getContext("2d");
+  if (!context) return null;
+  context.fillStyle = "#ffffff";
+  context.fillRect(0, 0, size, size);
+
+  for (let index = 0; index < 2400; index += 1) {
+    const x = hash2(index, 11) * size;
+    const y = hash2(index, 29) * size;
+    const value = hash2(index, 47);
+    if (ashen) {
+      context.fillStyle = value > 0.6 ? "rgba(230, 220, 198, 0.24)" : "rgba(15, 24, 12, 0.2)";
+      context.fillRect(x, y, 1.5, 1.5);
+    } else {
+      context.fillStyle = value > 0.55 ? "rgba(163, 196, 112, 0.26)" : "rgba(10, 28, 12, 0.24)";
+      context.fillRect(x, y, 1.2, 1.2);
+    }
+  }
+
+  context.lineWidth = 0.9;
+  for (let index = 0; index < 900; index += 1) {
+    const x = hash2(index, 71) * size;
+    const y = hash2(index, 97) * size;
+    context.strokeStyle = ashen ? "rgba(235, 226, 200, 0.2)" : "rgba(132, 171, 88, 0.28)";
+    context.beginPath();
+    context.moveTo(x, y);
+    context.lineTo(x + (hash2(index, 131) - 0.5) * 3, y - 2 - hash2(index, 151) * 3);
+    context.stroke();
+  }
+
+  for (let index = 0; index < 70; index += 1) {
+    const x = hash2(index, 211) * size;
+    const y = hash2(index, 233) * size;
+    context.fillStyle = ashen ? "rgba(235, 226, 208, 0.32)" : "rgba(95, 103, 82, 0.3)";
+    context.fillRect(x, y, 1.8, 1.4);
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  return texture;
 }
 
 function hash2(x: number, y: number): number {
