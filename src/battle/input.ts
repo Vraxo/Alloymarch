@@ -1,7 +1,8 @@
-import type { BuildingKind, Command, EntityState, UnitState, Vec2 } from "../game/types";
+import type { BuildingKind, BuildingState, Command, EntityState, UnitState, Vec2 } from "../game/types";
+import { buildingLevel } from "../content/buildings";
 import { unitDefinition } from "../content/units";
 import { validatePlacement } from "../game/placement";
-import type { BattleScene } from "./render3d/battleScene";
+import { AIR_VISUAL_HEIGHT, type BattleScene } from "./render3d/battleScene";
 import type { BattleHud } from "./hud";
 import { renderableEntities, type MatchView } from "./viewState";
 
@@ -38,6 +39,7 @@ export class BattleInput {
   private pointer = { x: 0, y: 0 };
   private attackMoveArmed = false;
   private lastRightClick = { time: 0, x: 0, y: 0 };
+  private lastUnitClick = { kind: "", time: 0 };
   private controlGroups = new Map<number, number[]>();
   private lastGroupTap = { group: -1, time: 0 };
   private disposed = false;
@@ -237,10 +239,44 @@ export class BattleInput {
     const view = this.options.getView();
     const own = this.viewEntities().filter((entity) => entity.team === view.viewerTeam);
     const id = this.options.scene.pickEntity(event.clientX, event.clientY, own);
+    const picked = id !== null ? own.find((entity) => entity.id === id) : undefined;
     const next = new Set(additive ? this.options.getSelection() : []);
-    if (id !== null) {
-      if (additive && next.has(id)) next.delete(id);
-      else next.add(id);
+
+    // An engineer clicking a friendly structure turns the click into a job:
+    // assist an unfinished site, or repair a damaged completed one.
+    if (!additive && picked?.category === "building") {
+      const builders = this.selectedUnits().filter((unit) => unitDefinition(unit.kind).builder);
+      if (builders.length > 0) {
+        const builderIds = builders.map((builder) => builder.id);
+        if (!picked.built) {
+          this.options.issue({ playerId: view.viewerPlayerId, type: "assist-build", builderIds, buildingId: picked.id });
+          return;
+        }
+        if (picked.hp < picked.maxHp) {
+          this.options.issue({ playerId: view.viewerPlayerId, type: "repair", builderIds, targetId: picked.id });
+          return;
+        }
+      }
+    }
+
+    // Double-clicking one of your units selects every on-screen unit of the
+    // same kind.
+    if (!additive && picked?.category === "unit") {
+      const now = performance.now();
+      const doubleClick =
+        this.lastUnitClick.kind === picked.kind && now - this.lastUnitClick.time < 360;
+      this.lastUnitClick = { kind: picked.kind, time: doubleClick ? 0 : now };
+      if (doubleClick) {
+        this.selectSameKind(picked);
+        return;
+      }
+    } else {
+      this.lastUnitClick = { kind: "", time: 0 };
+    }
+
+    if (picked) {
+      if (additive && next.has(picked.id)) next.delete(picked.id);
+      else next.add(picked.id);
       this.applySelection(next);
       return;
     }
@@ -248,9 +284,9 @@ export class BattleInput {
     // Left-clicking the ground with a selection is a move order, matching the
     // classic RTS "select, then click where you want them" flow.
     if (!additive) {
+      const world = this.options.scene.screenToWorld(event.clientX, event.clientY);
       const units = this.selectedUnits();
       if (units.length > 0) {
-        const world = this.options.scene.screenToWorld(event.clientX, event.clientY);
         if (world) {
           const candidates = this.viewEntities();
           const targetId = this.options.scene.pickEntity(event.clientX, event.clientY, candidates);
@@ -277,7 +313,36 @@ export class BattleInput {
           return;
         }
       }
+      // Production structures accept a destination the same way units do.
+      const factories = this.selectedProductionBuildings();
+      if (factories.length > 0 && world) {
+        for (const factory of factories) {
+          this.options.issue({
+            playerId: view.viewerPlayerId,
+            type: "set-rally",
+            buildingId: factory.id,
+            x: world.x,
+            y: world.y
+          });
+        }
+        return;
+      }
       next.clear();
+    }
+    this.applySelection(next);
+  }
+
+  private selectSameKind(unit: UnitState): void {
+    const view = this.options.getView();
+    const rect = this.hostRect();
+    const next = new Set<number>();
+    for (const entity of this.viewEntities()) {
+      if (entity.team !== view.viewerTeam || entity.category !== "unit" || entity.kind !== unit.kind) continue;
+      const air = unitDefinition(entity.kind).domain === "air";
+      const screen = this.options.scene.worldToScreen(entity.x, entity.y, air ? AIR_VISUAL_HEIGHT : 10);
+      if (screen.x < rect.left - 4 || screen.x > rect.right + 4) continue;
+      if (screen.y < rect.top - 4 || screen.y > rect.bottom + 4) continue;
+      next.add(entity.id);
     }
     this.applySelection(next);
   }
@@ -292,6 +357,19 @@ export class BattleInput {
       );
   }
 
+  private selectedProductionBuildings(): BuildingState[] {
+    const view = this.options.getView();
+    return [...this.options.getSelection()]
+      .map((id) => view.entities.get(id))
+      .filter(
+        (entity): entity is BuildingState =>
+          Boolean(entity) &&
+          entity!.team === view.viewerTeam &&
+          entity!.category === "building" &&
+          Boolean(buildingLevel(entity!.kind, entity!.level).produces?.length)
+      );
+  }
+
   private boxSelect(x0: number, y0: number, x1: number, y1: number, additive: boolean): void {
     const view = this.options.getView();
     const rect = this.hostRect();
@@ -302,7 +380,8 @@ export class BattleInput {
     const next = new Set(additive ? this.options.getSelection() : []);
     for (const entity of this.viewEntities()) {
       if (entity.team !== view.viewerTeam) continue;
-      const screen = this.options.scene.worldToScreen(entity.x, entity.y, 10);
+      const air = entity.category === "unit" && unitDefinition(entity.kind).domain === "air";
+      const screen = this.options.scene.worldToScreen(entity.x, entity.y, air ? AIR_VISUAL_HEIGHT : 10);
       const x = screen.x - rect.left;
       const y = screen.y - rect.top;
       if (x >= minX && x <= maxX && y >= minY && y <= maxY) next.add(entity.id);
@@ -323,7 +402,21 @@ export class BattleInput {
       .filter((entity): entity is EntityState => Boolean(entity) && entity!.team === view.viewerTeam);
     const units = selected.filter((entity) => entity.category === "unit");
     const builders = units.filter((unit) => unit.category === "unit" && unitDefinition(unit.kind).builder);
-    if (units.length === 0) return;
+    if (units.length === 0) {
+      const factories = this.selectedProductionBuildings();
+      if (factories.length > 0 && world) {
+        for (const factory of factories) {
+          this.options.issue({
+            playerId: view.viewerPlayerId,
+            type: "set-rally",
+            buildingId: factory.id,
+            x: world.x,
+            y: world.y
+          });
+        }
+      }
+      return;
+    }
 
     const candidates = this.viewEntities();
     const targetId = this.options.scene.pickEntity(event.clientX, event.clientY, candidates);

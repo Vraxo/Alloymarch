@@ -9,12 +9,14 @@ import type {
   UnitKind,
   UnitState
 } from "../game/types";
+import { TERRAIN_LAVA, TERRAIN_POOL, TERRAIN_ROCK, TERRAIN_WATER } from "../game/types";
 import { TEAM_PALETTES } from "./render3d/models";
-import type { BattleScene } from "./render3d/battleScene";
+import { AIR_VISUAL_HEIGHT, type BattleScene } from "./render3d/battleScene";
 import { renderableEntities, type MatchView } from "./viewState";
 import { clear, el, formatNumber } from "../app/dom";
 import { formatClock } from "../game/util";
 import { iconMarkup, type IconKey } from "./icons";
+import { buildingPreviewMarkup } from "./render3d/buildingPreview";
 
 /**
  * Battlefield HUD.
@@ -61,6 +63,7 @@ export class BattleHud {
   private readonly opponentMeta: HTMLElement;
   private readonly alertList: HTMLElement;
   private readonly minimap: HTMLCanvasElement;
+  private readonly minimapLabel: HTMLElement;
   private readonly minimapContext: CanvasRenderingContext2D;
   private readonly minimapTerrain: HTMLCanvasElement;
   private readonly selectionTitle: HTMLElement;
@@ -76,6 +79,7 @@ export class BattleHud {
   private alertId = 1;
   private lastSignature = "";
   private lastDomUpdate = 0;
+  private queueBars: { element: HTMLElement; buildingId: number; index: number }[] = [];
   private placementKind: BuildingKind | null = null;
   private view: MatchView | null = null;
   private selection: Set<number> = new Set();
@@ -141,12 +145,13 @@ export class BattleHud {
     if (!minimapContext) throw new Error("2D canvas unavailable");
     this.minimapContext = minimapContext;
     this.minimapTerrain = document.createElement("canvas");
-    minimapWrap.append(this.minimap, el("div", "minimap-label", "DUST BASIN"));
+    this.minimapLabel = el("div", "minimap-label", "BATTLEFIELD");
+    minimapWrap.append(this.minimap, this.minimapLabel);
 
     const commandPanel = el("div", "command-panel");
     const selectionPanel = el("div", "selection-panel");
     this.selectionTitle = el("div", "selection-title", "NO SELECTION");
-    this.selectionBody = el("div", "selection-body", "Drag to select units. Right-click to issue orders.");
+    this.selectionBody = el("div", "selection-body", "Drag to select. Click ground to move units or set a factory destination.");
     selectionPanel.append(el("div", "panel-tag", "BATTALION"), this.selectionTitle, this.selectionBody);
 
     const commandCard = el("div", "command-card");
@@ -196,6 +201,7 @@ export class BattleHud {
     this.view = view;
     this.selection = selection;
     this.placementKind = options.placementKind;
+    this.updateQueueBars(view);
     const now = performance.now();
     if (now - this.lastDomUpdate < 100) {
       this.drawOverlay();
@@ -381,6 +387,7 @@ export class BattleHud {
     this.lastSignature = signature;
 
     clear(this.commandGrid);
+    this.queueBars = [];
     this.commandHead.textContent = this.placementKind
       ? "PLACEMENT"
       : builders.length > 0
@@ -410,7 +417,7 @@ export class BattleHud {
         node.dataset.action = "build";
         node.dataset.kind = kind;
         node.append(
-          commandIcon(kind, "building"),
+          buildingCommandIcon(kind, view.viewerTeam),
           el("span", "cmd-name", def.name),
           el("span", "cmd-cost", `$${formatNumber(def.cost)}`)
         );
@@ -474,7 +481,9 @@ export class BattleHud {
           entry.dataset.index = String(index);
           entry.append(commandIcon(item.kind, "unit", "queue-icon"), el("span", "queue-bar"));
           const bar = entry.querySelector(".queue-bar") as HTMLElement;
-          bar.style.setProperty("--progress", `${Math.round(fraction * 100)}%`);
+          bar.style.setProperty("--progress", `${(fraction * 100).toFixed(2)}%`);
+          if (index === 0) entry.classList.add("active");
+          this.queueBars.push({ element: bar, buildingId: factory.id, index });
           entry.addEventListener("click", () => this.callbacks.onCancelProduction(factory.id, index));
           queue.appendChild(entry);
         });
@@ -505,7 +514,7 @@ export class BattleHud {
         const progress = 1 - factory.upgrade.remaining / factory.upgrade.total;
         this.commandFooter.textContent = `Upgrading to tier ${factory.upgrade.targetLevel} — ${Math.round(progress * 100)}%`;
       } else {
-        this.commandFooter.textContent = "Right-click the battlefield to set a rally point. Click a queued unit to refund it.";
+        this.commandFooter.textContent = "Left- or right-click the battlefield to set the destination for new units. Click a queued unit to refund it.";
       }
       return;
     }
@@ -519,11 +528,23 @@ export class BattleHud {
     const hint = el(
       "div",
       "placement-copy",
-      "Click the ground to move · Right-click for attack, assist or rally · A + click for attack-move · Ctrl/Alt+1-9 for groups"
+      "Click ground to move · Double-click to select all of a type · Right-click for attack, assist or rally · A + click for attack-move"
     );
     this.commandGrid.appendChild(hint);
     if (selected.length === 0) {
       this.commandFooter.textContent = "Select units or a structure.";
+    }
+  }
+
+  private updateQueueBars(view: MatchView): void {
+    if (this.queueBars.length === 0) return;
+    for (const entry of this.queueBars) {
+      const building = view.entities.get(entry.buildingId);
+      if (!building || building.category !== "building") continue;
+      const item = building.queue[entry.index];
+      if (!item) continue;
+      const fraction = Math.max(0, Math.min(1, 1 - item.remaining / Math.max(0.001, item.total)));
+      entry.element.style.setProperty("--progress", `${(fraction * 100).toFixed(2)}%`);
     }
   }
 
@@ -566,7 +587,12 @@ export class BattleHud {
       }
       const selected = this.selection.has(entity.id);
       if (!selected && entity.hp >= entity.maxHp) continue;
-      const screen = this.scene.worldToScreen(entity.x, entity.y, entity.category === "building" ? 80 : 34);
+      const air = entity.category === "unit" && unitDefinition(entity.kind).domain === "air";
+      const screen = this.scene.worldToScreen(
+        entity.x,
+        entity.y,
+        air ? AIR_VISUAL_HEIGHT + 30 : entity.category === "building" ? 80 : 34
+      );
       const barWidth = entity.category === "building" ? 56 : 34;
       const ratio = Math.max(0, Math.min(1, entity.hp / entity.maxHp));
       const x = screen.x - barWidth / 2;
@@ -626,12 +652,22 @@ export class BattleHud {
     if (!context) return;
     const cellW = terrain.width / map.width;
     const cellH = terrain.height / map.height;
-    context.fillStyle = "#17140f";
+    this.minimapLabel.textContent = map.name.toUpperCase();
+    context.fillStyle = "#131a10";
     context.fillRect(0, 0, terrain.width, terrain.height);
     for (let y = 0; y < map.height; y += 1) {
       for (let x = 0; x < map.width; x += 1) {
         const tile = map.terrain[y * map.width + x];
-        context.fillStyle = tile === 1 ? "#4c463d" : tile === 2 ? "#c99a3d" : "#7d6a51";
+        context.fillStyle =
+          tile === TERRAIN_ROCK
+            ? "#3b4039"
+            : tile === TERRAIN_POOL
+              ? "#c99a3d"
+              : tile === TERRAIN_WATER
+                ? "#2b5f70"
+                : tile === TERRAIN_LAVA
+                  ? "#c9481f"
+                  : "#4a6a35";
         context.fillRect(x * cellW, y * cellH, Math.ceil(cellW), Math.ceil(cellH));
       }
     }
@@ -828,5 +864,15 @@ function displayName(kind: string): string {
 function commandIcon(key: IconKey, category: "unit" | "building" | "action", extraClass = ""): HTMLElement {
   const span = el("span", `cmd-icon cmd-icon-${category}${extraClass ? ` ${extraClass}` : ""}`);
   span.innerHTML = iconMarkup(key);
+  return span;
+}
+
+/** Build buttons show the real structure model, falling back to icons in tests. */
+function buildingCommandIcon(kind: BuildingKind, team: TeamId): HTMLElement {
+  const snapshot = buildingPreviewMarkup(kind, team);
+  if (!snapshot) return commandIcon(kind, "building");
+  const span = el("span", "cmd-icon cmd-icon-building cmd-icon-snapshot");
+  span.innerHTML = snapshot;
+  span.setAttribute("aria-hidden", "true");
   return span;
 }

@@ -1,5 +1,15 @@
 import { nextRandom, type RngState } from "./rng";
-import { TERRAIN_GROUND, TERRAIN_POOL, TERRAIN_ROCK, TERRAIN_WATER, type MatchMap, type Terrain, type Vec2 } from "./types";
+import {
+  TERRAIN_GROUND,
+  TERRAIN_LAVA,
+  TERRAIN_POOL,
+  TERRAIN_ROCK,
+  TERRAIN_WATER,
+  type MapTheme,
+  type MatchMap,
+  type Terrain,
+  type Vec2
+} from "./types";
 
 /**
  * Symmetric skirmish maps generated from a seed.
@@ -19,22 +29,56 @@ export interface MapPreset {
   description: string;
   rockBlobs: number;
   ridge: boolean;
+  theme: MapTheme;
+  water: boolean;
+  lava: boolean;
 }
 
+/**
+ * Rusted Warfare-style green theatres. The ids of the original two maps are
+ * kept so saved deployments continue to resolve, but their terrain now follows
+ * the grass-and-rock language of the rest of the set.
+ */
 export const MAP_PRESETS: MapPreset[] = [
   {
     id: "dust-basin",
-    name: "Dust Basin",
-    description: "Open central basin, wide flanks and ten resource pools. Fast, aggressive games.",
-    rockBlobs: 12,
-    ridge: false
+    name: "Verdant Basin",
+    description: "Open grass basin, wide flanks and twelve resource pools. Fast, aggressive games.",
+    rockBlobs: 10,
+    ridge: false,
+    theme: "verdant",
+    water: false,
+    lava: false
   },
   {
     id: "rusted-pass",
-    name: "Rusted Pass",
-    description: "A broken ridge splits the basin into three approaches. Chokepoints reward turrets.",
-    rockBlobs: 20,
-    ridge: true
+    name: "Tidal Pass",
+    description: "A river cuts the map in three, with fords and chokepoints that reward turrets.",
+    rockBlobs: 14,
+    ridge: false,
+    theme: "verdant",
+    water: true,
+    lava: false
+  },
+  {
+    id: "ember-hollow",
+    name: "Ember Hollow",
+    description: "Grassland broken by two glowing calderas, each ringed by a wall of volcanic rock.",
+    rockBlobs: 16,
+    ridge: false,
+    theme: "ashen",
+    water: false,
+    lava: true
+  },
+  {
+    id: "ashwater-delta",
+    name: "Ashwater Delta",
+    description: "A fordable river, ash-stained grass and lava fields that force long flanking routes.",
+    rockBlobs: 18,
+    ridge: false,
+    theme: "ashen",
+    water: true,
+    lava: true
   }
 ];
 
@@ -127,6 +171,62 @@ export function createMap(seed: number, presetId = "dust-basin"): MatchMap {
     }
   }
 
+  /* ---------------- water ---------------- */
+
+  if (preset.water) {
+    // A meandering east-west river divides the map. Fords are cut afterwards so
+    // every sector stays connected and land armies always have a crossing.
+    for (let x = 3; x < MAP_WIDTH - 3; x += 1) {
+      const centre = 19 + Math.sin((x + 4) * 0.24) * 1.35;
+      for (let y = Math.floor(centre - 1); y <= Math.ceil(centre + 1); y += 1) {
+        if (isProtected(x, y)) continue;
+        set(x, y, TERRAIN_WATER);
+      }
+    }
+    for (const fordX of [8, 27, 46]) {
+      for (let x = fordX; x <= fordX + 1; x += 1) {
+        for (let y = 15; y <= 23; y += 1) {
+          set(x, y, TERRAIN_GROUND);
+        }
+      }
+    }
+  }
+
+  /* ---------------- lava ---------------- */
+
+  if (preset.lava) {
+    const paintCaldera = (cx: number, cy: number, rx: number, ry: number): void => {
+      const cells: Vec2[] = [];
+      for (let y = Math.floor(cy - ry); y <= Math.ceil(cy + ry); y += 1) {
+        for (let x = Math.floor(cx - rx); x <= Math.ceil(cx + rx); x += 1) {
+          if (x < 1 || y < 1 || x >= MAP_WIDTH - 1 || y >= MAP_HEIGHT - 1) continue;
+          const dx = (x - cx) / rx;
+          const dy = (y - cy) / ry;
+          if (dx * dx + dy * dy > 1) continue;
+          if (isProtected(x, y)) continue;
+          set(x, y, TERRAIN_LAVA);
+          cells.push({ x, y });
+        }
+      }
+      // Volcanic rock always borders the lava; grass never touches it directly.
+      for (const cell of cells) {
+        for (let dy = -2; dy <= 2; dy += 1) {
+          for (let dx = -2; dx <= 2; dx += 1) {
+            if (Math.max(Math.abs(dx), Math.abs(dy)) > 2) continue;
+            const x = cell.x + dx;
+            const y = cell.y + dy;
+            if (x < 1 || y < 1 || x >= MAP_WIDTH - 1 || y >= MAP_HEIGHT - 1) continue;
+            if (isProtected(x, y)) continue;
+            if (terrain[y * MAP_WIDTH + x] === TERRAIN_LAVA || terrain[y * MAP_WIDTH + x] === TERRAIN_POOL) continue;
+            set(x, y, TERRAIN_ROCK);
+          }
+        }
+      }
+    };
+    paintCaldera(28, 36, 4.6, 3.4);
+    paintCaldera(27, 7, 4.6, 3.4);
+  }
+
   // Resource pools are exactly the extractor footprint (2x2) and always flat.
   for (const pool of allPools) {
     for (let y = 0; y < 2; y += 1) {
@@ -141,7 +241,7 @@ export function createMap(seed: number, presetId = "dust-basin"): MatchMap {
   const passable = (x: number, y: number): boolean => {
     if (x < 0 || y < 0 || x >= MAP_WIDTH || y >= MAP_HEIGHT) return false;
     const tile = terrain[y * MAP_WIDTH + x];
-    return tile !== TERRAIN_ROCK && tile !== TERRAIN_WATER;
+    return tile !== TERRAIN_ROCK && tile !== TERRAIN_WATER && tile !== TERRAIN_LAVA;
   };
 
   const reachableFrom = (start: Vec2): Uint8Array => {
@@ -180,7 +280,7 @@ export function createMap(seed: number, presetId = "dust-basin"): MatchMap {
         for (let x = Math.floor(cx - radius); x <= Math.ceil(cx + radius); x += 1) {
           if (Math.hypot(x - cx, y - cy) > radius) continue;
           const tile = terrain[y * MAP_WIDTH + x];
-          if (tile === TERRAIN_ROCK) set(x, y, TERRAIN_GROUND);
+          if (tile === TERRAIN_ROCK || tile === TERRAIN_WATER || tile === TERRAIN_LAVA) set(x, y, TERRAIN_GROUND);
         }
       }
     }
@@ -232,6 +332,7 @@ export function createMap(seed: number, presetId = "dust-basin"): MatchMap {
   return {
     id: preset.id,
     name: preset.name,
+    theme: preset.theme,
     width: MAP_WIDTH,
     height: MAP_HEIGHT,
     tileSize: TILE_SIZE,
@@ -261,7 +362,7 @@ export function terrainAt(map: MatchMap, tx: number, ty: number): Terrain {
 
 export function isPassableTile(map: MatchMap, tx: number, ty: number): boolean {
   const terrain = terrainAt(map, tx, ty);
-  return terrain !== TERRAIN_ROCK && terrain !== TERRAIN_WATER;
+  return terrain !== TERRAIN_ROCK && terrain !== TERRAIN_WATER && terrain !== TERRAIN_LAVA;
 }
 
 export function isPoolTile(map: MatchMap, tx: number, ty: number): boolean {

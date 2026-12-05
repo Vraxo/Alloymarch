@@ -225,8 +225,10 @@ function updateProduction(ctx: SimContext, building: BuildingState, dt: number):
   building.queue.shift();
   const unit = spawnUnit(ctx, building.ownerId, item.kind, spawn.x, spawn.y);
 
+  // The factory destination is snapshotted onto every unit as it leaves the
+  // production line, exactly like a move order issued at that instant.
   if (building.rally) {
-    unit.order.mode = "attack-move";
+    unit.order.mode = "move";
     unit.order.goal = { ...building.rally };
     unit.path = [];
     unit.order.nextRepathAt = ctx.state.time;

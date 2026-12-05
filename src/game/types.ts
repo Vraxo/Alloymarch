@@ -295,16 +295,19 @@ export interface PlayerState {
 
 export type BotDifficulty = "easy" | "normal" | "hard";
 
-export type Terrain = 0 | 1 | 2 | 3;
+export type Terrain = 0 | 1 | 2 | 3 | 4;
+export type MapTheme = "verdant" | "ashen";
 
 export const TERRAIN_GROUND = 0;
 export const TERRAIN_ROCK = 1;
 export const TERRAIN_POOL = 2;
 export const TERRAIN_WATER = 3;
+export const TERRAIN_LAVA = 4;
 
 export interface MatchMap {
   id: string;
   name: string;
+  theme: MapTheme;
   width: number;
   height: number;
   tileSize: number;

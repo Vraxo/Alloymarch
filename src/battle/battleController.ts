@@ -102,7 +102,7 @@ export class BattleController {
       setPlacement: (kind) => this.setPlacement(kind),
       issue: (command) => this.issue(command),
       isOnline: config.mode === "online",
-      edgeScroll: window.localStorage.getItem("alloymarch.edgeScroll") !== "off",
+      edgeScroll: window.localStorage.getItem("alloymarch.edgeScroll") === "on",
       onTogglePause: () => this.togglePause(),
       onMute: () => this.toggleMute(),
       onFocusAlert: () => this.focusAlert(),

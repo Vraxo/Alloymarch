@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { TERRAIN_POOL, TERRAIN_ROCK, type MatchMap } from "../../game/types";
+import { TERRAIN_LAVA, TERRAIN_POOL, TERRAIN_ROCK, TERRAIN_WATER, type MatchMap } from "../../game/types";
 
 /**
  * Terrain is one vertex-coloured mesh plus instanced rocks and glowing resource
@@ -24,11 +24,14 @@ export function createTerrain(map: MatchMap): TerrainView {
 
   const colors: number[] = [];
   const position = geometry.getAttribute("position");
-  const sand = new THREE.Color(0x8f7a5c);
-  const sandLight = new THREE.Color(0xa68d69);
-  const sandDark = new THREE.Color(0x76644c);
+  const verdant = map.theme === "verdant";
+  const sand = new THREE.Color(verdant ? 0x4c7036 : 0x435a30);
+  const sandLight = new THREE.Color(verdant ? 0x5d8442 : 0x536b3a);
+  const sandDark = new THREE.Color(verdant ? 0x3a552b : 0x344626);
   const rock = new THREE.Color(0x6a635a);
   const pool = new THREE.Color(0x8a6a33);
+  const water = new THREE.Color(0x2a5a68);
+  const lava = new THREE.Color(0x8f2a12);
 
   for (let index = 0; index < position.count; index += 1) {
     const x = position.getX(index);
@@ -40,6 +43,8 @@ export function createTerrain(map: MatchMap): TerrainView {
     const color = new THREE.Color();
     if (terrain === TERRAIN_ROCK) color.copy(rock).offsetHSL(0, 0, (noise - 0.5) * 0.08);
     else if (terrain === TERRAIN_POOL) color.copy(pool);
+    else if (terrain === TERRAIN_WATER) color.copy(water).offsetHSL(0, 0, (noise - 0.5) * 0.04);
+    else if (terrain === TERRAIN_LAVA) color.copy(lava).offsetHSL(0, 0, (noise - 0.5) * 0.06);
     else {
       color.copy(sand).lerp(noise > 0.5 ? sandLight : sandDark, Math.abs(noise - 0.5) * 1.4);
     }
@@ -57,17 +62,69 @@ export function createTerrain(map: MatchMap): TerrainView {
     flatShading: false
   });
   const ground = new THREE.Mesh(geometry, groundMaterial);
+  // Geometry is centred on the origin while map/rock/pool coordinates are
+  // zero-based, so shift it onto the actual map footprint.
+  ground.position.set(width / 2, 0, height / 2);
   ground.receiveShadow = true;
   group.add(ground);
 
   // Outer apron so the map does not end in a void.
   const apron = new THREE.Mesh(
     new THREE.PlaneGeometry(width * 2.4, height * 2.4),
-    new THREE.MeshStandardMaterial({ color: 0x3f3a31, roughness: 1 })
+    new THREE.MeshStandardMaterial({ color: verdant ? 0x2b3b22 : 0x293522, roughness: 1 })
   );
   apron.rotation.x = -Math.PI / 2;
-  apron.position.y = -2.5;
+  apron.position.set(width / 2, -2.5, height / 2);
   group.add(apron);
+
+  /* ---------------- water and lava surfaces ---------------- */
+
+  const waterTiles: { x: number; y: number }[] = [];
+  const lavaTiles: { x: number; y: number }[] = [];
+  for (let ty = 0; ty < map.height; ty += 1) {
+    for (let tx = 0; tx < map.width; tx += 1) {
+      const tile = map.terrain[ty * map.width + tx];
+      if (tile === TERRAIN_WATER) waterTiles.push({ x: tx, y: ty });
+      else if (tile === TERRAIN_LAVA) lavaTiles.push({ x: tx, y: ty });
+    }
+  }
+
+  const surfaceGeometry = new THREE.PlaneGeometry(map.tileSize * 1.005, map.tileSize * 1.005);
+  surfaceGeometry.rotateX(-Math.PI / 2);
+  const surfaceMatrix = new THREE.Matrix4();
+  if (waterTiles.length > 0) {
+    const waterMesh = new THREE.InstancedMesh(
+      surfaceGeometry,
+      new THREE.MeshStandardMaterial({ color: 0x2f6b7a, roughness: 0.22, metalness: 0.24 }),
+      waterTiles.length
+    );
+    waterTiles.forEach((tile, index) => {
+      surfaceMatrix.makeTranslation((tile.x + 0.5) * map.tileSize, 1.35, (tile.y + 0.5) * map.tileSize);
+      waterMesh.setMatrixAt(index, surfaceMatrix);
+    });
+    waterMesh.instanceMatrix.needsUpdate = true;
+    waterMesh.receiveShadow = true;
+    group.add(waterMesh);
+  }
+  if (lavaTiles.length > 0) {
+    const lavaMesh = new THREE.InstancedMesh(
+      surfaceGeometry,
+      new THREE.MeshStandardMaterial({
+        color: 0xd5531e,
+        emissive: 0x9a2600,
+        emissiveIntensity: 1.35,
+        roughness: 0.74
+      }),
+      lavaTiles.length
+    );
+    lavaTiles.forEach((tile, index) => {
+      surfaceMatrix.makeTranslation((tile.x + 0.5) * map.tileSize, 1.45, (tile.y + 0.5) * map.tileSize);
+      lavaMesh.setMatrixAt(index, surfaceMatrix);
+    });
+    lavaMesh.instanceMatrix.needsUpdate = true;
+    lavaMesh.receiveShadow = true;
+    group.add(lavaMesh);
+  }
 
   /* ---------------- rocks ---------------- */
 

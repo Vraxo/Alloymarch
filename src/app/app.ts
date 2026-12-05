@@ -146,7 +146,7 @@ export class App {
       })
     );
     settings.appendChild(
-      this.toggleRow("edge-scroll", "Edge scroll", window.localStorage.getItem("alloymarch.edgeScroll") !== "off", (value) => {
+      this.toggleRow("edge-scroll", "Edge scroll", window.localStorage.getItem("alloymarch.edgeScroll") === "on", (value) => {
         window.localStorage.setItem("alloymarch.edgeScroll", value ? "on" : "off");
       })
     );
@@ -330,7 +330,7 @@ export class App {
     briefing.appendChild(steps);
     briefing.append(
       el("div", "briefing-divider"),
-      el("p", "briefing-note", "Tip: right-click an unfinished structure with an engineer selected to help construct it. Double right-click issues an attack-move.")
+      el("p", "briefing-note", "Tip: with an engineer selected, click an unfinished structure to help construct it or a damaged one to repair it. Double-click a unit to select all of its kind. Double right-click issues an attack-move.")
     );
     layout.appendChild(briefing);
     screen.appendChild(layout);
@@ -692,12 +692,16 @@ export class App {
     controls.append(iconLabel("panel-tag with-icon", "crosshair", "CONTROLS"));
     const rows: [string, string][] = [
       ["Left click / drag", "Select · click ground to move · drag to box-select"],
+      ["Double left click", "Select every on-screen unit of that kind"],
+      ["Left click (engineer)", "Assist construction · repair a friendly structure"],
+      ["Left click (factory)", "Set the destination for newly produced units"],
       ["Right click", "Attack · assist construction · repair · set rally"],
       ["Double right click / A", "Attack-move"],
       ["S / H", "Stop / hold position"],
       ["Ctrl/Alt + 1-9", "Assign control group"],
       ["1-9", "Recall group (double-tap to centre)"],
       ["Arrow keys / middle drag", "Pan camera"],
+      ["Screen-edge scroll", "Optional: enable under Settings on the home screen"],
       ["Mouse wheel", "Zoom"],
       ["F / Space", "Focus Command Center / last alert"],
       ["P / M / Esc", "Pause menu / mute / cancel"]

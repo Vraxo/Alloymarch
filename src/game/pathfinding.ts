@@ -1,5 +1,5 @@
 import { isPassableTile, worldToTile, tileCenter } from "./map";
-import { TERRAIN_ROCK, TERRAIN_WATER, type EntityState, type MatchMap, type Vec2 } from "./types";
+import { TERRAIN_LAVA, TERRAIN_ROCK, TERRAIN_WATER, type EntityState, type MatchMap, type Vec2 } from "./types";
 
 /**
  * Grid A* for ground units, with straight-line smoothing.
@@ -22,7 +22,7 @@ export function createNavGrid(map: MatchMap): NavGrid {
   for (let y = 0; y < map.height; y += 1) {
     for (let x = 0; x < map.width; x += 1) {
       const terrain = map.terrain[y * map.width + x];
-      blocked[y * map.width + x] = terrain === TERRAIN_ROCK || terrain === TERRAIN_WATER ? 1 : 0;
+      blocked[y * map.width + x] = terrain === TERRAIN_ROCK || terrain === TERRAIN_WATER || terrain === TERRAIN_LAVA ? 1 : 0;
     }
   }
   return { map, blocked, version: 1, cache: new Map(), lastSignature: 0 };
@@ -47,7 +47,7 @@ export function rebuildNavGrid(nav: NavGrid, entities: EntityState[]): void {
   for (let y = 0; y < map.height; y += 1) {
     for (let x = 0; x < map.width; x += 1) {
       const terrain = map.terrain[y * map.width + x];
-      nav.blocked[y * map.width + x] = terrain === TERRAIN_ROCK || terrain === TERRAIN_WATER ? 1 : 0;
+      nav.blocked[y * map.width + x] = terrain === TERRAIN_ROCK || terrain === TERRAIN_WATER || terrain === TERRAIN_LAVA ? 1 : 0;
     }
   }
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createMatch, stepMatch } from "../../src/game/match";
+import { applyCommand } from "../../src/game/commands";
 import { createBuildingEntity, createUnitEntity } from "../../src/game/structures";
 import { createSnapshot } from "../../src/game/snapshot";
 import { SIM_HZ } from "../../src/game/constants";
@@ -22,6 +23,29 @@ function run(match: ReturnType<typeof createMatch>, ticks: number, onTick?: (tic
 }
 
 describe("deterministic simulation", () => {
+  it("assigns a factory destination to every unit it produces", () => {
+    const match = twoPlayers(5150);
+    const center = match.state.entities.find(
+      (entity) => entity.category === "building" && entity.ownerId === 0 && entity.kind === "command-center"
+    );
+    expect(center).toBeDefined();
+    if (!center || center.category !== "building") throw new Error("missing command center");
+    const destination = { x: match.state.map.spawns[1].x, y: match.state.map.spawns[1].y };
+    center.rally = { ...destination };
+    const before = new Set(match.state.entities.map((entity) => entity.id));
+    const queued = applyCommand(match.state, { playerId: 0, type: "produce", buildingId: center.id, unitKind: "builder" });
+    expect(queued.ok).toBe(true);
+
+    run(match, SIM_HZ * 8);
+    const produced = match.state.entities.find(
+      (entity): entity is UnitState =>
+        entity.category === "unit" && entity.ownerId === 0 && entity.kind === "builder" && !before.has(entity.id)
+    );
+    expect(produced).toBeDefined();
+    expect(produced!.order.mode).toBe("move");
+    expect(produced!.order.goal).toEqual(destination);
+  });
+
   it("produces identical worlds from the same seed", () => {
     const a = twoPlayers(4242);
     const b = twoPlayers(4242);

@@ -30,6 +30,7 @@ interface EntityVisual {
   group: THREE.Group;
   turret: THREE.Object3D | null;
   rotor: THREE.Object3D | null;
+  shadow: THREE.Object3D | null;
   category: "unit" | "building";
   team: TeamId;
   kind: string;
@@ -42,6 +43,8 @@ interface EntityVisual {
   ghost: boolean;
   scaffold: THREE.Object3D | null;
   height: number;
+  /** Eases idle turret scanning out while the weapon is firing. */
+  scanBlend: number;
   /** Solid materials, faded while the structure is under construction. */
   buildMaterials: THREE.MeshStandardMaterial[];
   buildAlpha: number;
@@ -61,6 +64,7 @@ interface EffectVisual {
   fade: THREE.Material[];
 }
 
+export const AIR_VISUAL_HEIGHT = 250;
 const FOG_UNSEEN_ALPHA = 0.8;
 const FOG_EXPLORED_ALPHA = 0.36;
 const FOG_RESOLUTION = 6;
@@ -84,6 +88,9 @@ export class BattleScene {
   private readonly projectiles = new Map<number, ProjectileVisual>();
   private readonly effectVisuals = new Map<number, EffectVisual>();
   private readonly selectionRings = new Map<number, THREE.Mesh>();
+  private readonly destinationPositions = new Float32Array(512 * 6);
+  private readonly destinationGeometry = new THREE.BufferGeometry();
+  private readonly destinationLines: THREE.LineSegments;
   private readonly buildBeamCapacity = 96;
   private readonly buildBeams: THREE.InstancedMesh;
   private readonly repairBeamCapacity = 144;
@@ -99,6 +106,7 @@ export class BattleScene {
   private readonly fogCanvas: HTMLCanvasElement;
   private readonly fogTexture: THREE.CanvasTexture;
   private readonly fogMesh: THREE.Mesh;
+  private readonly placementGrid: THREE.Group;
   private readonly ghostGroup: THREE.Group;
   private readonly ghostMaterial: THREE.MeshBasicMaterial;
   private readonly ghostEdgeMaterial: THREE.LineBasicMaterial;
@@ -150,10 +158,27 @@ export class BattleScene {
 
     this.terrain = createTerrain(map);
     this.scene.add(this.terrain.group);
+    this.placementGrid = createPlacementGrid(map);
+    this.placementGrid.visible = false;
+    this.scene.add(this.placementGrid);
     this.scene.add(this.entityLayer);
     this.scene.add(this.projectileLayer);
     this.scene.add(this.effectLayer);
     this.scene.add(this.selectionLayer);
+
+    this.destinationGeometry.setAttribute("position", new THREE.BufferAttribute(this.destinationPositions, 3));
+    this.destinationGeometry.setDrawRange(0, 0);
+    this.destinationLines = new THREE.LineSegments(
+      this.destinationGeometry,
+      new THREE.LineBasicMaterial({
+        color: this.palette.glow,
+        transparent: true,
+        opacity: 0.4,
+        depthWrite: false
+      })
+    );
+    this.destinationLines.frustumCulled = false;
+    this.selectionLayer.add(this.destinationLines);
 
     this.buildBeams = createBeamMesh(0xffc47a, this.buildBeamCapacity);
     this.scene.add(this.buildBeams);
@@ -286,9 +311,18 @@ export class BattleScene {
     let bestId: number | null = null;
     let bestScore = Infinity;
     for (const entity of entities) {
-      const screen = this.worldToScreen(entity.x, entity.y, entity.category === "building" ? 20 : 12);
+      const air = entity.category === "unit" && unitDefinition(entity.kind).domain === "air";
+      const screen = this.worldToScreen(
+        entity.x,
+        entity.y,
+        air ? AIR_VISUAL_HEIGHT : entity.category === "building" ? 20 : 12
+      );
       const distance = Math.hypot(screen.x - clientX, screen.y - clientY);
-      const threshold = entity.category === "building" ? Math.max(26, this.entityScreenRadius(entity) * 1.1) : Math.max(16, this.entityScreenRadius(entity));
+      const threshold = air
+        ? Math.max(30, this.entityScreenRadius(entity) * 2.2)
+        : entity.category === "building"
+          ? Math.max(26, this.entityScreenRadius(entity) * 1.1)
+          : Math.max(16, this.entityScreenRadius(entity));
       if (distance > threshold) continue;
       const score = distance - (entity.category === "building" ? 10 : 0);
       if (score < bestScore) {
@@ -309,6 +343,7 @@ export class BattleScene {
 
   setPlacement(kind: BuildingKind | null): void {
     this.ghostKind = kind;
+    this.placementGrid.visible = kind !== null;
     this.ghostGroup.clear();
     if (!kind) {
       this.ghostGroup.visible = false;
@@ -403,6 +438,7 @@ export class BattleScene {
     this.syncProjectiles(view);
     this.syncEffects(view, dt);
     this.syncSelection(view);
+    this.updateDestinationLines(view);
     this.syncFog(view);
     this.ghostGroup.visible = this.ghostKind !== null && this.pointerWorld !== null;
     this.ghostMaterial.opacity = 0.22 + Math.sin(this.elapsed * 4) * 0.05;
@@ -420,6 +456,7 @@ export class BattleScene {
     if (entity.category === "building") cloneModelMaterials(group);
     const turret = (group.getObjectByName("turret") ?? null) as THREE.Object3D | null;
     const rotor = (group.getObjectByName("rotor") ?? null) as THREE.Object3D | null;
+    const shadow = group.getObjectByName("shadow") ?? null;
     const buildMaterials = new Set<THREE.MeshStandardMaterial>();
     group.traverse((child) => {
       if (!(child instanceof THREE.Mesh)) return;
@@ -444,11 +481,13 @@ export class BattleScene {
 
     if (ghost) tintGhost(group, true);
 
-    const height = entity.category === "unit" && unitDefinition(entity.kind).domain === "air" ? 28 : 0;
+    const height =
+      entity.category === "unit" && unitDefinition(entity.kind).domain === "air" ? AIR_VISUAL_HEIGHT : 0;
     return {
       group,
       turret,
       rotor,
+      shadow,
       category: entity.category,
       team: entity.team,
       kind: entity.kind,
@@ -461,6 +500,7 @@ export class BattleScene {
       ghost,
       scaffold,
       height,
+      scanBlend: 0,
       buildMaterials: [...buildMaterials],
       buildAlpha: 0
     };
@@ -487,19 +527,32 @@ export class BattleScene {
     visual.facing = lerpAngle(visual.facing, visual.targetFacing, 1 - Math.exp(-dt * 12));
 
     const building: BuildingState | null = entity.category === "building" ? entity : null;
+    const air = entity.category === "unit" && unitDefinition(entity.kind).domain === "air";
     let yOffset = visual.height;
-    if (entity.category === "unit" && unitDefinition(entity.kind).domain === "air") {
-      yOffset += 26 + Math.sin(this.elapsed * 3 + entity.id) * 4;
-    }
+    if (air) yOffset += Math.sin(this.elapsed * 3 + entity.id) * 3;
 
     visual.group.position.set(visual.x, yOffset, visual.y);
+    // Aircraft keep their shadow on the ground while the hull flies above the
+    // tallest structure.
+    if (air && visual.shadow) visual.shadow.position.y = 0.9 - yOffset;
 
     // Units turn their hull; structures keep a fixed base and rotate the turret.
     if (entity.category === "unit") {
-      visual.group.rotation.y = -visual.facing;
+      // Aircraft models are built nose-forward along +Z, ground hulls along +X.
+      visual.group.rotation.y = air ? Math.PI / 2 - visual.facing : -visual.facing;
       if (visual.turret) visual.turret.rotation.y = 0;
     } else if (visual.turret) {
-      visual.turret.rotation.y = -visual.facing;
+      // Defence turrets sweep their heads when idle so the base feels alive.
+      const scans =
+        entity.kind === "turret" || entity.kind === "aa-turret" || entity.kind === "laser-defense";
+      const idle = scans && entity.cooldown <= 0.05;
+      visual.scanBlend = Math.max(0, Math.min(1, visual.scanBlend + (idle ? dt * 0.5 : -dt * 5)));
+      const scan = scans
+        ? (Math.sin(this.elapsed * 0.42 + entity.id * 1.7) * 0.38 +
+            Math.sin(this.elapsed * 0.17 + entity.id * 0.9) * 0.16) *
+          visual.scanBlend
+        : 0;
+      visual.turret.rotation.y = -visual.facing + scan;
     }
 
     if (visual.rotor) visual.rotor.rotation.y += dt * 26;
@@ -852,11 +905,45 @@ export class BattleScene {
         continue;
       }
       ring.visible = true;
-      ring.position.set(entity.x, 2, entity.y);
+      // Air units get their ring at flight height so selecting one reads on the
+      // aircraft itself rather than on the ground far below it.
+      const air = entity.category === "unit" && unitDefinition(entity.kind).domain === "air";
+      ring.position.set(entity.x, air ? AIR_VISUAL_HEIGHT - 8 : 2, entity.y);
       ring.rotation.z = this.elapsed * 0.6;
       const material = ring.material as THREE.MeshBasicMaterial;
       material.opacity = 0.55 + Math.sin(this.elapsed * 4) * 0.2;
     }
+  }
+
+  private updateDestinationLines(view: MatchView): void {
+    const positions = this.destinationPositions;
+    let cursor = 0;
+    for (const id of this.selectionRings.keys()) {
+      const entity = view.entities.get(id);
+      if (!entity || entity.category !== "unit") continue;
+      let destination: Vec2 | null = null;
+      if (entity.order.targetId !== null) {
+        const target = view.entities.get(entity.order.targetId);
+        if (target) destination = { x: target.x, y: target.y };
+      }
+      if (!destination && entity.order.goal) destination = entity.order.goal;
+      if (!destination) continue;
+      const visual = this.entities.get(id);
+      const startX = visual?.x ?? entity.x;
+      const startY = visual?.y ?? entity.y;
+      if (Math.hypot(destination.x - startX, destination.y - startY) < 18) continue;
+      if (cursor + 6 > positions.length) break;
+      positions[cursor] = startX;
+      positions[cursor + 1] = 7;
+      positions[cursor + 2] = startY;
+      positions[cursor + 3] = destination.x;
+      positions[cursor + 4] = 7;
+      positions[cursor + 5] = destination.y;
+      cursor += 6;
+    }
+    this.destinationGeometry.setDrawRange(0, cursor / 3);
+    (this.destinationGeometry.getAttribute("position") as THREE.BufferAttribute).needsUpdate = true;
+    (this.destinationLines.material as THREE.LineBasicMaterial).opacity = 0.34 + Math.sin(this.elapsed * 5) * 0.08;
   }
 
   private syncFog(view: MatchView): void {
@@ -939,6 +1026,14 @@ export class BattleScene {
     this.projectiles.clear();
     for (const visual of this.effectVisuals.values()) disposeGroup(visual.object, true);
     this.effectVisuals.clear();
+    for (const ring of this.selectionRings.values()) {
+      ring.geometry.dispose();
+      (ring.material as THREE.Material).dispose();
+    }
+    this.selectionRings.clear();
+    this.destinationGeometry.dispose();
+    (this.destinationLines.material as THREE.Material).dispose();
+    disposeGroup(this.placementGrid, true);
     this.terrain.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
@@ -948,6 +1043,32 @@ export class BattleScene {
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
 /* ------------------------------------------------------------------ */
+
+function createPlacementGrid(map: MatchMap): THREE.Group {
+  const group = new THREE.Group();
+  const width = map.width * map.tileSize;
+  const height = map.height * map.tileSize;
+  const y = 2.4;
+  const points: number[] = [];
+  for (let x = 0; x <= map.width; x += 1) {
+    const worldX = x * map.tileSize;
+    points.push(worldX, y, 0, worldX, y, height);
+  }
+  for (let z = 0; z <= map.height; z += 1) {
+    const worldZ = z * map.tileSize;
+    points.push(0, y, worldZ, width, y, worldZ);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.Float32BufferAttribute(points, 3));
+  const lines = new THREE.LineSegments(
+    geometry,
+    new THREE.LineBasicMaterial({ color: 0xffd7a0, transparent: true, opacity: 0.18, depthWrite: false })
+  );
+  lines.renderOrder = 2;
+  lines.frustumCulled = false;
+  group.add(lines);
+  return group;
+}
 
 function lerpAngle(from: number, to: number, t: number): number {
   let difference = ((to - from + Math.PI * 3) % (Math.PI * 2)) - Math.PI;

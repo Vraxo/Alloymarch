@@ -80,6 +80,10 @@ describe("application shell", () => {
     expect(window.localStorage.getItem("alloymarch.muted")).toBe("1");
     (toggles[0] as HTMLButtonElement).click();
     expect(window.localStorage.getItem("alloymarch.muted")).toBe("0");
+    // Edge scrolling is opt-in: the camera must never pan on its own by default.
+    expect((toggles[1] as HTMLButtonElement).classList.contains("on")).toBe(false);
+    (toggles[1] as HTMLButtonElement).click();
+    expect(window.localStorage.getItem("alloymarch.edgeScroll")).toBe("on");
     (toggles[1] as HTMLButtonElement).click();
     expect(window.localStorage.getItem("alloymarch.edgeScroll")).toBe("off");
   });

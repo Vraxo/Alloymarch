@@ -1,5 +1,5 @@
 import { createMap } from "../game/map";
-import { TERRAIN_POOL, TERRAIN_ROCK, TERRAIN_WATER } from "../game/types";
+import { TERRAIN_LAVA, TERRAIN_POOL, TERRAIN_ROCK, TERRAIN_WATER } from "../game/types";
 
 /**
  * Small deterministic terrain thumbnails for the deployment screen.
@@ -10,23 +10,28 @@ import { TERRAIN_POOL, TERRAIN_ROCK, TERRAIN_WATER } from "../game/types";
 
 const SHOWCASE_SEEDS: Record<string, number> = {
   "dust-basin": 20261205,
-  "rusted-pass": 1313
+  "rusted-pass": 1313,
+  "ember-hollow": 727272,
+  "ashwater-delta": 424242
 };
 
-const GROUND_TONES = ["#484135", "#4c4438", "#443d32", "#50473a"];
-const ROCK_TONES = ["#24262a", "#282a2e", "#202226"];
+const VERDANT_TONES = ["#3f5c2e", "#456431", "#395428", "#4a6a36"];
+const ASHEN_TONES = ["#40502f", "#465736", "#39482b", "#4c5e3b"];
+const ROCK_TONES = ["#2b2f2a", "#33372f", "#252924"];
 
 export function mapPreviewMarkup(presetId: string): string {
   const map = createMap(SHOWCASE_SEEDS[presetId] ?? 1, presetId);
   const cells: string[] = [];
+  const groundTones = map.theme === "ashen" ? ASHEN_TONES : VERDANT_TONES;
   for (let y = 0; y < map.height; y += 1) {
     for (let x = 0; x < map.width; x += 1) {
       const tile = map.terrain[y * map.width + x];
       let fill: string;
       if (tile === TERRAIN_ROCK) fill = ROCK_TONES[(x * 7 + y * 11) % ROCK_TONES.length];
-      else if (tile === TERRAIN_WATER) fill = "#2c4652";
+      else if (tile === TERRAIN_WATER) fill = "#2f6d80";
+      else if (tile === TERRAIN_LAVA) fill = "#c9481f";
       else if (tile === TERRAIN_POOL) fill = "#d4873f";
-      else fill = GROUND_TONES[(x * 5 + y * 13) % GROUND_TONES.length];
+      else fill = groundTones[(x * 5 + y * 13) % groundTones.length];
       cells.push(`<rect x="${x}" y="${y}" width="1" height="1" fill="${fill}"/>`);
     }
   }
@@ -56,7 +61,7 @@ export function mapPreviewMarkup(presetId: string): string {
     .join("");
 
   return `<svg viewBox="0 0 ${map.width} ${map.height}" preserveAspectRatio="xMidYMid meet" aria-hidden="true" focusable="false">
-    <rect width="${map.width}" height="${map.height}" fill="#3d372d"/>
+    <rect width="${map.width}" height="${map.height}" fill="#354426"/>
     <g shape-rendering="crispEdges">${cells.join("")}</g>
     <g stroke="#f4e5cb" stroke-width=".18" opacity=".12">${grid.join("")}</g>
     ${pools}
