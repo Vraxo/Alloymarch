@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createMatch, stepMatch } from "../../src/game/match";
+import { createBuildingEntity, createUnitEntity } from "../../src/game/structures";
 import { createSnapshot } from "../../src/game/snapshot";
 import { SIM_HZ } from "../../src/game/constants";
 import type { Command, UnitState } from "../../src/game/types";
@@ -96,5 +97,27 @@ describe("deterministic simulation", () => {
     expect(match.state.phase).toBe("finished");
     expect(match.state.winnerTeam).toBe(0);
     expect(match.state.players[1].alive).toBe(false);
+  });
+});
+
+describe("repair bay aura", () => {
+  it("heals nearby troops and accelerates unfinished structures", () => {
+    const match = twoPlayers(31);
+    const state = match.state;
+    const bay = createBuildingEntity(state, 0, "repair-bay", 18, 18);
+    bay.built = true;
+    bay.level = 1;
+    state.entities.push(bay);
+
+    const site = createBuildingEntity(state, 0, "land-factory", 18, 22);
+    state.entities.push(site);
+
+    const wounded = createUnitEntity(state, 0, "builder", bay.x + 40, bay.y);
+    wounded.hp = 50;
+    state.entities.push(wounded);
+
+    run(match, SIM_HZ * 2);
+    expect(site.buildProgress).toBeGreaterThan(0.05);
+    expect(wounded.hp).toBeGreaterThan(50);
   });
 });

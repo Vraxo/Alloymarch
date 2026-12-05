@@ -199,14 +199,14 @@ export const BUILDING_DEFINITIONS: Record<BuildingKind, BuildingDefinition> = {
   "repair-bay": {
     kind: "repair-bay",
     name: "Repair Bay",
-    description: "Automatically repairs friendly units and buildings in range.",
+    description: "Repairs friendly units and structures, and accelerates nearby construction.",
     cost: 1000,
     buildTime: 13,
     footprint: { w: 3, h: 3 },
     armor: "building",
     radius: 92,
     buildable: true,
-    levels: [{ hp: 1200, vision: 380, repairAura: { radius: 320, rate: 24 } }]
+    levels: [{ hp: 1200, vision: 380, repairAura: { radius: 320, rate: 24, buildRate: 1.1 } }]
   },
   "laser-defense": {
     kind: "laser-defense",

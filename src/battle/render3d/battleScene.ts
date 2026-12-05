@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { buildingDefinition } from "../../content/buildings";
+import { buildingDefinition, buildingLevel } from "../../content/buildings";
 import { unitDefinition } from "../../content/units";
 import type {
   BuildingKind,
@@ -61,8 +61,9 @@ interface EffectVisual {
   fade: THREE.Material[];
 }
 
-const FOG_UNSEEN_ALPHA = 0.88;
-const FOG_EXPLORED_ALPHA = 0.44;
+const FOG_UNSEEN_ALPHA = 0.8;
+const FOG_EXPLORED_ALPHA = 0.36;
+const FOG_RESOLUTION = 6;
 
 export class BattleScene {
   readonly scene = new THREE.Scene();
@@ -85,6 +86,8 @@ export class BattleScene {
   private readonly selectionRings = new Map<number, THREE.Mesh>();
   private readonly buildBeamCapacity = 96;
   private readonly buildBeams: THREE.InstancedMesh;
+  private readonly repairBeamCapacity = 144;
+  private readonly repairBeams: THREE.InstancedMesh;
   private readonly beamMatrix = new THREE.Matrix4();
   private readonly beamQuaternion = new THREE.Quaternion();
   private readonly beamStart = new THREE.Vector3();
@@ -152,25 +155,14 @@ export class BattleScene {
     this.scene.add(this.effectLayer);
     this.scene.add(this.selectionLayer);
 
-    this.buildBeams = new THREE.InstancedMesh(
-      new THREE.CylinderGeometry(1, 1, 1, 6, 1, true),
-      new THREE.MeshBasicMaterial({
-        color: 0xffc47a,
-        transparent: true,
-        opacity: 0.8,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false
-      }),
-      this.buildBeamCapacity
-    );
-    this.buildBeams.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.buildBeams.frustumCulled = false;
-    this.buildBeams.count = 0;
+    this.buildBeams = createBeamMesh(0xffc47a, this.buildBeamCapacity);
     this.scene.add(this.buildBeams);
+    this.repairBeams = createBeamMesh(0x7dffb0, this.repairBeamCapacity);
+    this.scene.add(this.repairBeams);
 
     this.fogCanvas = document.createElement("canvas");
-    this.fogCanvas.width = map.width * 2;
-    this.fogCanvas.height = map.height * 2;
+    this.fogCanvas.width = map.width * FOG_RESOLUTION;
+    this.fogCanvas.height = map.height * FOG_RESOLUTION;
     this.fogTexture = new THREE.CanvasTexture(this.fogCanvas);
     this.fogTexture.minFilter = THREE.LinearFilter;
     this.fogTexture.magFilter = THREE.LinearFilter;
@@ -407,6 +399,7 @@ export class BattleScene {
     }
 
     this.updateConstructionBeams(view);
+    this.updateRepairBeams(view);
     this.syncProjectiles(view);
     this.syncEffects(view, dt);
     this.syncSelection(view);
@@ -532,6 +525,29 @@ export class BattleScene {
     }
   }
 
+  private setBeam(
+    mesh: THREE.InstancedMesh,
+    index: number,
+    startX: number,
+    startY: number,
+    startZ: number,
+    endX: number,
+    endY: number,
+    endZ: number
+  ): boolean {
+    this.beamStart.set(startX, startY, startZ);
+    this.beamEnd.set(endX, endY, endZ);
+    this.beamDirection.subVectors(this.beamEnd, this.beamStart);
+    const length = this.beamDirection.length();
+    if (length < 0.001) return false;
+    this.beamQuaternion.setFromUnitVectors(this.beamUp, this.beamDirection.normalize());
+    this.beamMid.addVectors(this.beamStart, this.beamEnd).multiplyScalar(0.5);
+    this.beamScale.set(1.15, length, 1.15);
+    this.beamMatrix.compose(this.beamMid, this.beamQuaternion, this.beamScale);
+    mesh.setMatrixAt(index, this.beamMatrix);
+    return true;
+  }
+
   private updateConstructionBeams(view: MatchView): void {
     const buildersByTarget = new Map<number, UnitState[]>();
     const renderables = renderableEntities(view);
@@ -559,21 +575,17 @@ export class BattleScene {
           if (count >= this.buildBeamCapacity) break search;
           const phase = this.elapsed * 2.8 + builder.id * 1.37 + beam * 2.094;
           const spread = building.radius * (0.34 + beam * 0.17);
-          this.beamStart.set(sx, 30, sz);
-          this.beamEnd.set(
+          const added = this.setBeam(
+            this.buildBeams,
+            count,
+            sx,
+            30,
+            sz,
             building.x + Math.sin(phase) * spread,
             14 + progress * Math.min(118, building.radius * 0.95) + beam * 4,
             building.y + Math.cos(phase * 1.17) * spread
           );
-          this.beamDirection.subVectors(this.beamEnd, this.beamStart);
-          const length = this.beamDirection.length();
-          if (length < 0.001) continue;
-          this.beamQuaternion.setFromUnitVectors(this.beamUp, this.beamDirection.normalize());
-          this.beamMid.addVectors(this.beamStart, this.beamEnd).multiplyScalar(0.5);
-          this.beamScale.set(1.15, length, 1.15);
-          this.beamMatrix.compose(this.beamMid, this.beamQuaternion, this.beamScale);
-          this.buildBeams.setMatrixAt(count, this.beamMatrix);
-          count += 1;
+          if (added) count += 1;
         }
       }
     }
@@ -583,6 +595,54 @@ export class BattleScene {
     (this.buildBeams.material as THREE.MeshBasicMaterial).opacity = 0.62 + Math.sin(this.elapsed * 9) * 0.16;
   }
 
+  private updateRepairBeams(view: MatchView): void {
+    const current = [...view.entities.values()];
+    const targets = current.filter((entity) => entity.hp < entity.maxHp || (entity.category === "building" && !entity.built));
+    if (targets.length === 0) {
+      this.repairBeams.count = 0;
+      return;
+    }
+
+    let count = 0;
+    search: for (const bay of current) {
+      if (bay.category !== "building" || !bay.built) continue;
+      const aura = buildingLevel(bay.kind, bay.level).repairAura;
+      if (!aura) continue;
+      for (const target of targets) {
+        if (target.team !== bay.team || target.id === bay.id) continue;
+        if ((target.x - bay.x) ** 2 + (target.y - bay.y) ** 2 > aura.radius ** 2) continue;
+        const unfinished = target.category === "building" && !target.built;
+        const beams = unfinished ? 3 : 2;
+        const targetY =
+          target.category === "unit"
+            ? unitDefinition(target.kind).domain === "air"
+              ? 46
+              : 20
+            : 18 + (unfinished ? Math.max(0.12, target.buildProgress) * 90 : 32);
+        for (let beam = 0; beam < beams; beam += 1) {
+          if (count >= this.repairBeamCapacity) break search;
+          const phase = this.elapsed * 3.4 + target.id * 1.31 + beam * 2.094;
+          const spread = target.radius * (unfinished ? 0.55 : 0.65);
+          const added = this.setBeam(
+            this.repairBeams,
+            count,
+            bay.x + Math.sin(phase * 0.7) * 10,
+            72,
+            bay.y + Math.cos(phase * 0.9) * 10,
+            target.x + Math.sin(phase) * spread,
+            targetY + Math.cos(phase * 1.3) * 4,
+            target.y + Math.cos(phase * 1.11) * spread
+          );
+          if (added) count += 1;
+        }
+      }
+    }
+
+    this.repairBeams.count = count;
+    this.repairBeams.instanceMatrix.needsUpdate = true;
+    (this.repairBeams.material as THREE.MeshBasicMaterial).opacity = 0.52 + Math.sin(this.elapsed * 7) * 0.16;
+  }
+
   private syncProjectiles(view: MatchView): void {
     const alive = new Set<number>();
     for (const projectile of view.projectiles) {
@@ -590,6 +650,7 @@ export class BattleScene {
       let visual = this.projectiles.get(projectile.id);
       if (!visual) {
         const mesh = createProjectileMesh(projectile, this.palette, projectile.team);
+        mesh.rotation.y = Math.atan2(-(projectile.targetY - projectile.y), projectile.targetX - projectile.x);
         this.projectileLayer.add(mesh);
         visual = { mesh, lastX: projectile.x, lastY: projectile.y };
         this.projectiles.set(projectile.id, visual);
@@ -804,26 +865,56 @@ export class BattleScene {
     this.fogDirty = false;
     const context = this.fogCanvas.getContext("2d");
     if (!context) return;
-    const scale = 2;
-    context.clearRect(0, 0, this.fogCanvas.width, this.fogCanvas.height);
-    const image = context.createImageData(this.fogCanvas.width, this.fogCanvas.height);
-    for (let y = 0; y < this.map.height; y += 1) {
-      for (let x = 0; x < this.map.width; x += 1) {
-        const index = y * this.map.width + x;
-        const visible = view.visible[index] === 2;
-        const explored = view.explored[index] === 1;
-        const alpha = visible ? 0 : explored ? FOG_EXPLORED_ALPHA : FOG_UNSEEN_ALPHA;
-        for (let sy = 0; sy < scale; sy += 1) {
-          for (let sx = 0; sx < scale; sx += 1) {
-            const px = x * scale + sx;
-            const py = y * scale + sy;
-            const offset = (py * this.fogCanvas.width + px) * 4;
-            image.data[offset] = 6;
-            image.data[offset + 1] = 8;
-            image.data[offset + 2] = 10;
-            image.data[offset + 3] = Math.round(alpha * 255);
+    const width = this.map.width;
+    const height = this.map.height;
+    const raw = new Float32Array(width * height);
+    for (let index = 0; index < raw.length; index += 1) {
+      raw[index] = view.visible[index] === 2 ? 0 : view.explored[index] === 1 ? FOG_EXPLORED_ALPHA : FOG_UNSEEN_ALPHA;
+    }
+
+    // Soften the tile grid so vision borders read as a gradient rather than a
+    // hard staircase. A 3x3 gaussian is enough because the texture is then
+    // bilinearly sampled at six pixels per tile.
+    const smooth = new Float32Array(width * height);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        let total = 0;
+        let weight = 0;
+        for (let oy = -1; oy <= 1; oy += 1) {
+          const sy = Math.min(height - 1, Math.max(0, y + oy));
+          for (let ox = -1; ox <= 1; ox += 1) {
+            const sx = Math.min(width - 1, Math.max(0, x + ox));
+            const w = (ox === 0 ? 2 : 1) * (oy === 0 ? 2 : 1);
+            total += raw[sy * width + sx] * w;
+            weight += w;
           }
         }
+        smooth[y * width + x] = total / weight;
+      }
+    }
+
+    const sample = (px: number, py: number): number => {
+      const fx = Math.min(width - 1, Math.max(0, (px + 0.5) / FOG_RESOLUTION - 0.5));
+      const fy = Math.min(height - 1, Math.max(0, (py + 0.5) / FOG_RESOLUTION - 0.5));
+      const x0 = Math.floor(fx);
+      const y0 = Math.floor(fy);
+      const x1 = Math.min(width - 1, x0 + 1);
+      const y1 = Math.min(height - 1, y0 + 1);
+      const tx = fx - x0;
+      const ty = fy - y0;
+      const a = smooth[y0 * width + x0] * (1 - tx) + smooth[y0 * width + x1] * tx;
+      const b = smooth[y1 * width + x0] * (1 - tx) + smooth[y1 * width + x1] * tx;
+      return a * (1 - ty) + b * ty;
+    };
+
+    const image = context.createImageData(this.fogCanvas.width, this.fogCanvas.height);
+    for (let py = 0; py < this.fogCanvas.height; py += 1) {
+      for (let px = 0; px < this.fogCanvas.width; px += 1) {
+        const offset = (py * this.fogCanvas.width + px) * 4;
+        image.data[offset] = 9;
+        image.data[offset + 1] = 13;
+        image.data[offset + 2] = 20;
+        image.data[offset + 3] = Math.round(sample(px, py) * 255);
       }
     }
     context.putImageData(image, 0, 0);
@@ -886,16 +977,36 @@ function tintGhost(group: THREE.Group, ghost: boolean): void {
   });
 }
 
+function createBeamMesh(color: number, capacity: number): THREE.InstancedMesh {
+  const mesh = new THREE.InstancedMesh(
+    new THREE.CylinderGeometry(1, 1, 1, 6, 1, true),
+    new THREE.MeshBasicMaterial({
+      color,
+      transparent: true,
+      opacity: 0.8,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    }),
+    capacity
+  );
+  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  mesh.frustumCulled = false;
+  mesh.count = 0;
+  return mesh;
+}
+
 function createProjectileMesh(projectile: Projectile, ownPalette: TeamPalette, team: TeamId): THREE.Mesh {
   const palette = team === 0 ? TEAM_PALETTES[0] : TEAM_PALETTES[1];
   const color = team === 0 || team === 1 ? palette.glow : ownPalette.glow;
   const material = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false });
   switch (projectile.kind) {
     case "bullet": {
-      return new THREE.Mesh(new THREE.BoxGeometry(2, 2, 16), material);
+      return new THREE.Mesh(new THREE.BoxGeometry(16, 2, 2), material);
     }
     case "shell": {
-      return new THREE.Mesh(new THREE.CapsuleGeometry(1.6, 8, 2, 5), material);
+      const mesh = new THREE.Mesh(new THREE.CapsuleGeometry(1.6, 8, 2, 5), material);
+      mesh.rotation.z = Math.PI / 2;
+      return mesh;
     }
     case "missile": {
       const mesh = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 1.4, 14, 5), material);

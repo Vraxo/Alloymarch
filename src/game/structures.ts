@@ -169,31 +169,35 @@ function updateConstruction(ctx: SimContext, building: BuildingState, dt: number
   }
 
   if (rate <= 0) return;
-  building.buildProgress = Math.min(1, building.buildProgress + (dt * rate) / Math.max(0.5, def.buildTime));
-  building.hp = Math.min(building.maxHp, building.maxHp * (0.12 + 0.88 * building.buildProgress));
+  advanceConstruction(ctx, building, (dt * rate) / Math.max(0.5, def.buildTime));
+}
 
-  if (building.buildProgress >= 1) {
-    building.built = true;
-    building.hp = building.maxHp;
-    building.cooldown = 0.3;
-    ctx.state.events.push({
-      type: "building-ready",
-      ownerId: building.ownerId,
-      team: building.team,
-      kind: building.kind,
-      x: building.x,
-      y: building.y
-    });
-    const owner = ctx.state.players.find((player) => player.id === building.ownerId);
-    if (owner) owner.stats.buildingsBuilt += 1;
-    for (const entity of ctx.state.entities) {
-      if (entity.category !== "unit") continue;
-      if (entity.order.mode === "build" && entity.order.targetId === building.id) {
-        entity.order.mode = "idle";
-        entity.order.targetId = null;
-        entity.order.goal = null;
-        entity.path = [];
-      }
+function advanceConstruction(ctx: SimContext, building: BuildingState, amount: number): void {
+  if (amount <= 0 || building.built) return;
+  building.buildProgress = Math.min(1, building.buildProgress + amount);
+  building.hp = Math.min(building.maxHp, building.maxHp * (0.12 + 0.88 * building.buildProgress));
+  if (building.buildProgress < 1) return;
+
+  building.built = true;
+  building.hp = building.maxHp;
+  building.cooldown = 0.3;
+  ctx.state.events.push({
+    type: "building-ready",
+    ownerId: building.ownerId,
+    team: building.team,
+    kind: building.kind,
+    x: building.x,
+    y: building.y
+  });
+  const owner = ctx.state.players.find((player) => player.id === building.ownerId);
+  if (owner) owner.stats.buildingsBuilt += 1;
+  for (const entity of ctx.state.entities) {
+    if (entity.category !== "unit") continue;
+    if (entity.order.mode === "build" && entity.order.targetId === building.id) {
+      entity.order.mode = "idle";
+      entity.order.targetId = null;
+      entity.order.goal = null;
+      entity.path = [];
     }
   }
 }
@@ -262,8 +266,14 @@ function updateRepairAura(ctx: SimContext, building: BuildingState, dt: number):
   for (const entity of ctx.state.entities) {
     if (entity.team !== building.team) continue;
     if (!ctx.byId.has(entity.id)) continue;
-    if (entity.hp >= entity.maxHp) continue;
     if ((entity.x - building.x) ** 2 + (entity.y - building.y) ** 2 > radiusSquared) continue;
+    if (entity.category === "building" && !entity.built) {
+      if (aura.buildRate) {
+        advanceConstruction(ctx, entity, (dt * aura.buildRate) / Math.max(0.5, buildingDefinition(entity.kind).buildTime));
+      }
+      continue;
+    }
+    if (entity.hp >= entity.maxHp) continue;
     entity.hp = Math.min(entity.maxHp, entity.hp + aura.rate * dt);
   }
 }

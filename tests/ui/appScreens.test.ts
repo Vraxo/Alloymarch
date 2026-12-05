@@ -20,9 +20,11 @@ describe("application shell", () => {
     const { app, root } = mount();
     expect(app.currentScreen).toBe("home");
     expect(root.querySelector(".hero-title")?.textContent).toBe("ALLOYMARCH");
-    const labels = [...root.querySelectorAll(".home-actions button")].map((node) => node.textContent);
+    const labels = [...root.querySelectorAll(".home-actions .action-title")].map((node) => node.textContent);
     expect(labels).toEqual(["SKIRMISH", "MULTIPLAYER", "FIELD MANUAL"]);
+    expect(root.querySelectorAll(".home-actions .action-icon svg")).toHaveLength(3);
     expect(root.querySelectorAll(".dossier-list li")).toHaveLength(5);
+    expect(root.querySelectorAll(".dossier-list .dossier-icon svg")).toHaveLength(5);
   });
 
   it("opens skirmish setup with every map and difficulty", () => {
@@ -31,6 +33,8 @@ describe("application shell", () => {
     expect(app.currentScreen).toBe("skirmish");
     expect(root.querySelectorAll(".map-card")).toHaveLength(MAP_PRESETS.length);
     expect(root.querySelectorAll(".difficulty-card")).toHaveLength(3);
+    expect(root.querySelectorAll(".map-card .map-glyph svg")).toHaveLength(MAP_PRESETS.length);
+    expect(root.querySelectorAll(".difficulty-card .rank-icon svg")).toHaveLength(3);
     expect(root.querySelector(".setup-panel")?.textContent).toContain("DEPLOY FORCES");
   });
 
@@ -55,6 +59,8 @@ describe("application shell", () => {
     expect(app.currentScreen).toBe("lobby");
     expect(root.querySelector(".lobby-title")?.textContent).toBe("FIND A WAR");
     expect(root.querySelectorAll(".lobby-actions button")).toHaveLength(2);
+    expect(root.querySelectorAll(".lobby-actions .btn-icon svg")).toHaveLength(2);
+    expect(root.querySelector(".status-icon svg")).toBeTruthy();
     expect(root.querySelector(".code-input")).toBeTruthy();
 
     app.showManual();

@@ -18,7 +18,7 @@ Open <http://localhost:5173>. Or run the two processes separately with `npm run 
 | Area | Implemented |
 | --- | --- |
 | Economy | Continuous credits, Command Center base income, pool-bound Extractors with three tiers, anywhere-buildable Fabricators, production refunds |
-| Construction | Builders and Combat Engineers, multi-engineer construction with projected build beams and translucent work-in-progress structures, assist-build, repair, partial refunds on cancel |
+| Construction | Builders and Combat Engineers, multi-engineer construction with projected build beams and translucent work-in-progress structures, Repair Bays that heal and accelerate nearby construction, assist-build, repair, partial refunds on cancel |
 | Production | Land and Air factories with tier upgrades and 6-slot queues; rally points; 12 unit types |
 | Combat | Armour classes (light/heavy/building/air), damage types, projectiles, splash, artillery that must stop, anti-air that cannot hit ground, laser interception |
 | Defence | Turrets, AA batteries, Repair Bay aura, Laser Defence that shoots down shells and missiles |
