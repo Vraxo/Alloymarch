@@ -100,7 +100,11 @@ export class App {
 
   private mountScreen(name: ScreenName): HTMLElement {
     this.teardownAttract();
-    this.menuMusic.stop();
+    // The menu score belongs to the whole out-of-battle shell, not just the
+    // title screen. Keep it playing while the commander visits setup, the
+    // lobby, settings or the manual; only an actual match stops it.
+    if (name === "battle") this.menuMusic.stop();
+    else this.menuMusic.start();
     this.manualDemo?.destroy();
     this.manualDemo = null;
     this.syncAudioSettings();
@@ -143,7 +147,6 @@ export class App {
     this.attract = new AttractMode(attractHost, (name) => {
       feedText.textContent = `LIVE SIMULATION · ${name.toUpperCase()}`;
     });
-    this.menuMusic.start();
 
     const main = el("main", "home-main");
     const hero = el("section", "home-hero");

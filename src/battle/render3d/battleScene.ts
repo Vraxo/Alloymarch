@@ -24,6 +24,7 @@ import {
 } from "./models";
 import type { MatchView } from "../viewState";
 import { renderableEntities } from "../viewState";
+import { clampSpectatorFocus } from "../../app/spectatorCamera";
 
 /**
  * Three.js battlefield.
@@ -46,6 +47,8 @@ interface EntityVisual {
   x: number;
   y: number;
   facing: number;
+  /** Visual hull heading, driven by actual travel; aim stays on `facing`. */
+  hullFacing: number;
   targetX: number;
   targetY: number;
   targetFacing: number;
@@ -77,6 +80,10 @@ export const AIR_VISUAL_HEIGHT = 250;
 const FOG_UNSEEN_ALPHA = 0.8;
 const FOG_EXPLORED_ALPHA = 0.36;
 const FOG_RESOLUTION = 6;
+/** Extra fog beyond the playfield so its rectangle is never visible. */
+const FOG_SKIRT_TILES = 3;
+/** Repaint the animated wisps at a low, deliberate cadence. */
+const FOG_ANIMATION_INTERVAL = 0.11;
 // Above ground structures and terrain props but below the flight ceiling. A
 // raised sheet stops rocks and rooftops from poking through fog; visible tiles
 // have zero fog alpha, so it never tints anything the player can actually see.
@@ -133,6 +140,7 @@ export class BattleScene {
   private readonly fogCanvas: HTMLCanvasElement;
   private readonly fogTexture: THREE.CanvasTexture;
   private readonly fogMesh: THREE.Mesh;
+  private fogPaintedAt = -1;
   private readonly placementGrid: THREE.Group;
   private readonly ghostGroup: THREE.Group;
   private readonly ghostMaterial: THREE.MeshBasicMaterial;
@@ -170,7 +178,8 @@ export class BattleScene {
 
     const aspect = Math.max(0.2, container.clientWidth / Math.max(1, container.clientHeight));
     this.camera = createBattleCamera(this.viewHeight, aspect);
-    this.target = new THREE.Vector3(map.spawns[team].x, 0, map.spawns[team].y);
+    const initialTarget = this.clampCameraTarget({ x: map.spawns[team].x, y: map.spawns[team].y });
+    this.target = new THREE.Vector3(initialTarget.x, 0, initialTarget.y);
     this.updateCameraTransform();
 
     const ambient = new THREE.AmbientLight(0xb8b2a4, 0.55);
@@ -218,13 +227,16 @@ export class BattleScene {
     this.scene.add(this.builderRepairBeams);
 
     this.fogCanvas = document.createElement("canvas");
-    this.fogCanvas.width = map.width * FOG_RESOLUTION;
-    this.fogCanvas.height = map.height * FOG_RESOLUTION;
+    this.fogCanvas.width = (map.width + FOG_SKIRT_TILES * 2) * FOG_RESOLUTION;
+    this.fogCanvas.height = (map.height + FOG_SKIRT_TILES * 2) * FOG_RESOLUTION;
     this.fogTexture = new THREE.CanvasTexture(this.fogCanvas);
     this.fogTexture.minFilter = THREE.LinearFilter;
     this.fogTexture.magFilter = THREE.LinearFilter;
     this.fogMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(map.width * map.tileSize, map.height * map.tileSize),
+      new THREE.PlaneGeometry(
+        (map.width + FOG_SKIRT_TILES * 2) * map.tileSize,
+        (map.height + FOG_SKIRT_TILES * 2) * map.tileSize
+      ),
       new THREE.MeshBasicMaterial({
         map: this.fogTexture,
         transparent: true,
@@ -264,7 +276,29 @@ export class BattleScene {
     const aspect = width / height;
     resizeBattleCamera(this.camera, this.viewHeight, aspect);
     this.renderer.setSize(width, height, false);
+    const target = this.clampCameraTarget(this.targetPoint);
+    this.target.x = target.x;
+    this.target.z = target.y;
+    this.updateCameraTransform();
     this.alignFogToGround();
+  }
+
+  /**
+   * Keep the visible ground rectangle inside the playfield. At extreme
+   * zoom-out the viewport is wider than the map, so the camera centres rather
+   * than exposing empty out-of-bounds ground on one side.
+   */
+  private clampCameraTarget(point: Vec2): Vec2 {
+    if (!this.container) return point;
+    return clampSpectatorFocus(point, {
+      worldWidth: this.map.width * this.map.tileSize,
+      worldHeight: this.map.height * this.map.tileSize,
+      viewportWidth: Math.max(1, this.container.clientWidth),
+      viewportHeight: Math.max(1, this.container.clientHeight),
+      viewHeight: this.viewHeight,
+      zoom: this.cameraZoom,
+      margin: 0
+    });
   }
 
   /**
@@ -305,17 +339,16 @@ export class BattleScene {
   }
 
   panByWorld(dx: number, dy: number): void {
-    const margin = 260;
-    const maxX = this.map.width * this.map.tileSize - margin;
-    const maxY = this.map.height * this.map.tileSize - margin;
-    this.target.x = Math.min(maxX, Math.max(margin, this.target.x + dx));
-    this.target.z = Math.min(maxY, Math.max(margin, this.target.z + dy));
+    const target = this.clampCameraTarget({ x: this.target.x + dx, y: this.target.z + dy });
+    this.target.x = target.x;
+    this.target.z = target.y;
     this.updateCameraTransform();
   }
 
   focus(point: Vec2): void {
-    this.target.x = point.x;
-    this.target.z = point.y;
+    const target = this.clampCameraTarget(point);
+    this.target.x = target.x;
+    this.target.z = target.y;
     this.updateCameraTransform();
   }
 
@@ -327,6 +360,9 @@ export class BattleScene {
 
   zoomBy(factor: number): void {
     this.cameraZoom = Math.min(2.2, Math.max(0.42, this.cameraZoom * factor));
+    const target = this.clampCameraTarget(this.targetPoint);
+    this.target.x = target.x;
+    this.target.z = target.y;
     this.updateCameraTransform();
   }
 
@@ -594,6 +630,7 @@ export class BattleScene {
       x: entity.x,
       y: entity.y,
       facing: entity.facing,
+      hullFacing: entity.facing,
       targetX: entity.x,
       targetY: entity.y,
       targetFacing: entity.facing,
@@ -621,10 +658,21 @@ export class BattleScene {
     visual.targetX = entity.x;
     visual.targetY = entity.y;
     visual.targetFacing = entity.facing;
+    const previousX = visual.x;
+    const previousY = visual.y;
     const smoothing = 1 - Math.exp(-dt * (this.team === entity.team ? 18 : 10));
     visual.x += (visual.targetX - visual.x) * smoothing;
     visual.y += (visual.targetY - visual.y) * smoothing;
     visual.facing = lerpAngle(visual.facing, visual.targetFacing, 1 - Math.exp(-dt * 12));
+    // A tank's hull follows the direction it actually travels, while its
+    // turret tracks the simulation's aim. Without this split, firing while
+    // driving made the whole hull swing toward the target and read as a
+    // sideways drift.
+    const travelX = visual.x - previousX;
+    const travelY = visual.y - previousY;
+    const travel = Math.hypot(travelX, travelY);
+    const desiredHull = travel > 0.04 ? Math.atan2(travelY, travelX) : entity.facing;
+    visual.hullFacing = lerpAngle(visual.hullFacing, desiredHull, 1 - Math.exp(-dt * 14));
 
     const building: BuildingState | null = entity.category === "building" ? entity : null;
     if (building && visual.level !== building.level) {
@@ -643,8 +691,13 @@ export class BattleScene {
     // Units turn their hull; structures keep a fixed base and rotate the turret.
     if (entity.category === "unit") {
       // Aircraft models are built nose-forward along +Z, ground hulls along +X.
-      visual.group.rotation.y = air ? Math.PI / 2 - visual.facing : -visual.facing;
-      if (visual.turret) visual.turret.rotation.y = 0;
+      if (air) {
+        visual.group.rotation.y = Math.PI / 2 - visual.facing;
+        if (visual.turret) visual.turret.rotation.y = 0;
+      } else {
+        visual.group.rotation.y = -visual.hullFacing;
+        if (visual.turret) visual.turret.rotation.y = visual.hullFacing - visual.facing;
+      }
     } else if (visual.turret) {
       // Defence turrets sweep their heads when idle so the base feels alive.
       const scans =
@@ -1216,7 +1269,7 @@ export class BattleScene {
       context.lineWidth = 3;
       context.stroke();
       context.fillStyle = "#ffe7c4";
-      context.font = "700 31px 'IBM Plex Sans Variable', sans-serif";
+      context.font = "700 31px 'Inter Variable', 'Segoe UI', sans-serif";
       context.textAlign = "center";
       context.textBaseline = "middle";
       context.fillText(String(index), 32, 34);
@@ -1235,9 +1288,11 @@ export class BattleScene {
       this.fogDirty = false;
       return;
     }
-    if (!view.fogDirty && !this.fogDirty) return;
+    const animate = this.elapsed - this.fogPaintedAt >= FOG_ANIMATION_INTERVAL;
+    if (!view.fogDirty && !this.fogDirty && !animate) return;
     view.fogDirty = false;
     this.fogDirty = false;
+    this.fogPaintedAt = this.elapsed;
     const context = this.fogCanvas.getContext("2d");
     if (!context) return;
     const width = this.map.width;
@@ -1247,19 +1302,21 @@ export class BattleScene {
       raw[index] = view.visible[index] === 2 ? 0 : view.explored[index] === 1 ? FOG_EXPLORED_ALPHA : FOG_UNSEEN_ALPHA;
     }
 
-    // Soften the tile grid so vision borders read as a gradient rather than a
-    // hard staircase. A 3x3 gaussian is enough because the texture is then
-    // bilinearly sampled at six pixels per tile.
+    // Soften the tile grid with a 5x5 gaussian so vision borders read as a
+    // rolling bank rather than a staircase. The canvas is sampled bilinearly
+    // at six pixels per tile, so this is enough at the battle camera's zoom.
     const smooth = new Float32Array(width * height);
+    const offsets = [-2, -1, 0, 1, 2];
+    const weights = [1, 4, 6, 4, 1];
     for (let y = 0; y < height; y += 1) {
       for (let x = 0; x < width; x += 1) {
         let total = 0;
         let weight = 0;
-        for (let oy = -1; oy <= 1; oy += 1) {
-          const sy = Math.min(height - 1, Math.max(0, y + oy));
-          for (let ox = -1; ox <= 1; ox += 1) {
-            const sx = Math.min(width - 1, Math.max(0, x + ox));
-            const w = (ox === 0 ? 2 : 1) * (oy === 0 ? 2 : 1);
+        for (let oy = 0; oy < offsets.length; oy += 1) {
+          const sy = Math.min(height - 1, Math.max(0, y + offsets[oy]));
+          for (let ox = 0; ox < offsets.length; ox += 1) {
+            const sx = Math.min(width - 1, Math.max(0, x + offsets[ox]));
+            const w = weights[ox] * weights[oy];
             total += raw[sy * width + sx] * w;
             weight += w;
           }
@@ -1268,6 +1325,8 @@ export class BattleScene {
       }
     }
 
+    const mapPixelWidth = width * FOG_RESOLUTION;
+    const mapPixelHeight = height * FOG_RESOLUTION;
     const sample = (px: number, py: number): number => {
       const fx = Math.min(width - 1, Math.max(0, (px + 0.5) / FOG_RESOLUTION - 0.5));
       const fy = Math.min(height - 1, Math.max(0, (py + 0.5) / FOG_RESOLUTION - 0.5));
@@ -1283,13 +1342,45 @@ export class BattleScene {
     };
 
     const image = context.createImageData(this.fogCanvas.width, this.fogCanvas.height);
+    const time = this.elapsed;
     for (let py = 0; py < this.fogCanvas.height; py += 1) {
       for (let px = 0; px < this.fogCanvas.width; px += 1) {
+        const mapX = px + 0.5 - FOG_SKIRT_TILES * FOG_RESOLUTION;
+        const mapY = py + 0.5 - FOG_SKIRT_TILES * FOG_RESOLUTION;
+        let alpha: number;
+        if (mapX >= 0 && mapY >= 0 && mapX < mapPixelWidth && mapY < mapPixelHeight) {
+          alpha = sample(mapX, mapY);
+        } else {
+          // Outside the playfield, fog rolls in from the last visible edge.
+          // It fades toward the same level as the nearest tile instead of
+          // starting with a hard rectangle.
+          const clampedX = Math.min(mapPixelWidth - 1, Math.max(0, mapX));
+          const clampedY = Math.min(mapPixelHeight - 1, Math.max(0, mapY));
+          const edgeAlpha = sample(clampedX, clampedY);
+          const outsideTiles =
+            Math.max(0, -mapX, mapX - mapPixelWidth, -mapY, mapY - mapPixelHeight) / FOG_RESOLUTION;
+          const feather = Math.min(1, outsideTiles / 2.2);
+          alpha = edgeAlpha + (FOG_UNSEEN_ALPHA - edgeAlpha) * feather;
+        }
+
+        // Two drifting octaves make the bank breathe without turning into a
+        // looping texture. It is multiplicative, so tiles the commander can
+        // actually see stay perfectly clear.
+        const nx = px * 0.052 + time * 0.11;
+        const ny = py * 0.058 - time * 0.075;
+        const wisp = 0.82 + fbm2(nx, ny) * 0.34;
+        alpha *= wisp;
+
+        const edgePixels = Math.min(px, py, this.fogCanvas.width - 1 - px, this.fogCanvas.height - 1 - py);
+        const edgeFade = Math.min(1, edgePixels / (FOG_RESOLUTION * 1.4));
+        alpha *= edgeFade * edgeFade;
+
         const offset = (py * this.fogCanvas.width + px) * 4;
-        image.data[offset] = 9;
-        image.data[offset + 1] = 13;
-        image.data[offset + 2] = 20;
-        image.data[offset + 3] = Math.round(sample(px, py) * 255);
+        const tint = fbm2(nx * 0.7 + 8, ny * 0.7 + 2);
+        image.data[offset] = 7 + Math.round(tint * 9);
+        image.data[offset + 1] = 10 + Math.round(tint * 11);
+        image.data[offset + 2] = 16 + Math.round(tint * 14);
+        image.data[offset + 3] = Math.round(Math.max(0, Math.min(0.94, alpha)) * 255);
       }
     }
     context.putImageData(image, 0, 0);
@@ -1395,6 +1486,30 @@ function tintGhost(group: THREE.Group, ghost: boolean): void {
       mesh.material = userData.originalMaterial;
     }
   });
+}
+
+/** Value noise with two octaves; used only for the animated fog bank. */
+function fbm2(x: number, y: number): number {
+  const octave = (value: number): number => {
+    const ix = Math.floor(value);
+    const iy = Math.floor(y);
+    const fx = value - ix;
+    const fy = y - iy;
+    const u = fx * fx * (3 - 2 * fx);
+    const v = fy * fy * (3 - 2 * fy);
+    const a = hash2(ix, iy);
+    const b = hash2(ix + 1, iy);
+    const c = hash2(ix, iy + 1);
+    const d = hash2(ix + 1, iy + 1);
+    return (a + (b - a) * u) * (1 - v) + (c + (d - c) * u) * v;
+  };
+  return octave(x) * 0.64 + octave(x * 2.17 + 13.1) * 0.36;
+}
+
+function hash2(x: number, y: number): number {
+  let value = Math.imul(x | 0, 374761393) ^ Math.imul(y | 0, 668265263);
+  value = Math.imul(value ^ (value >>> 13), 1274126177);
+  return ((value ^ (value >>> 16)) >>> 0) / 4294967296;
 }
 
 function createBeamMesh(color: number, capacity: number): THREE.InstancedMesh {

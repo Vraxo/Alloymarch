@@ -43,9 +43,9 @@ export const BUILDING_DEFINITIONS: Record<BuildingKind, BuildingDefinition> = {
     description: "Must be built on a resource pool. Strong income, three upgrade tiers.",
     cost: 700,
     buildTime: 12,
-    footprint: { w: 2, h: 2 },
+    footprint: { w: 1, h: 1 },
     armor: "building",
-    radius: 58,
+    radius: 46,
     buildable: true,
     requiresResourcePool: true,
     levels: [

@@ -64,7 +64,7 @@ export function mapPreviewMarkup(presetId: string): string {
   const pools = map.pools
     .map(
       (pool) =>
-        `<circle cx="${pool.x + 1}" cy="${pool.y + 1}" r="2.4" fill="none" stroke="#ffc07a" stroke-width=".45" opacity=".75"/>`
+        `<circle cx="${pool.x + 0.5}" cy="${pool.y + 0.5}" r="1.15" fill="none" stroke="#ffc07a" stroke-width=".45" opacity=".75"/>`
     )
     .join("");
 

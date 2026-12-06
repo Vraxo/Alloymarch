@@ -40,7 +40,7 @@ GitHub Actions**. After that, every push to `main` (or a manual run of the
 
 | Area | Implemented |
 | --- | --- |
-| Economy | Continuous credits, Command Center base income, pool-bound Extractors with three tiers, anywhere-buildable Fabricators, production refunds |
+| Economy | Continuous credits, Command Center base income, pool-bound one-cell Extractors with three tiers, anywhere-buildable Fabricators, production refunds |
 | Construction | Builders and Combat Engineers, multi-engineer construction with three projected build beams and translucent work-in-progress structures, green field-repair beams for damaged units and structures, Repair Bays that heal and accelerate nearby construction, assist-build, repair, partial refunds on cancel |
 | Production | Land and Air factories with tier upgrades and 6-slot queues; rally points; 12 unit types |
 | Combat | Armour classes (light/heavy/building/air), damage types, projectiles, splash, artillery that must stop, anti-air that cannot hit ground, laser interception |
@@ -49,8 +49,8 @@ GitHub Actions**. After that, every push to `main` (or a manual run of the
 | Command | Box select, right-click move, double-click select-all-of-type, context orders, attack-move, control groups, formation moves, placement grid, minimap, optional edge scroll, command card with 3D structure snapshots, fullscreen toggle |
 | AI | Three difficulty profiles that use the same commands and the same validation as a human; probes early, expands, upgrades, and escalates into combined-arms waves |
 | Multiplayer | Server-authoritative 30 Hz matches, 15 Hz snapshots, quick match, six-character private rooms, practice-vs-AI on the server, 75-second reconnect window, surrender and results |
-| Battlefields | Four green Rusted Warfare-style theatres: Verdant Basin, Tidal Pass (fordable river), Ember Hollow (lava calderas ringed by rock) and Ashwater Delta (river plus lava fields) |
-| Presentation | Three.js low-poly battlefield, a menu that runs a live AI-vs-AI skirmish through the real simulation and renderer, DOM command card with rendered structure snapshots, 2D HUD overlay, procedural WebAudio effects, sampled CC0 UI cues, IBM Plex Sans / Plex Mono display type — no external art assets |
+| Battlefields | Four green Rusted Warfare-style theatres: Verdant Basin, Tidal Pass (fordable river), Ember Hollow (lava calderas ringed by rock) and Ashwater Delta (river plus lava fields). The playfield edge is a clean out-of-bounds line rather than a literal rock wall. |
+| Presentation | Three.js low-poly battlefield, a menu that runs a live AI-vs-AI skirmish through the real simulation and renderer, DOM command card with rendered structure snapshots, 2D HUD overlay with readable world health bars, animated organic fog, procedural WebAudio effects, sampled CC0 UI cues, Inter UI type with IBM Plex display/mono accents — no external art assets |
 
 The slice is deliberately 1v1. Naval, mech, experimental and superweapon production are outside its scope; the data tables leave room for them.
 
@@ -70,7 +70,7 @@ The slice is deliberately 1v1. Naval, mech, experimental and superweapon product
 | `1`–`9` | Recall group (double-tap to centre) |
 | Arrow keys / middle-drag | Pan camera |
 | Screen-edge scroll | **Off by default**; enable it on the Settings page |
-| Mouse wheel | Zoom |
+| Mouse wheel | Zoom (panning is clamped so the camera never drags past the playfield) |
 | `F` / `Space` | Focus Command Center / last alert |
 | `Alt` + `Enter` | Toggle fullscreen |
 | `Esc` | Cancel placement or attack-move, otherwise clear the selection |
@@ -80,7 +80,7 @@ Buildings are placed from the command card: pick a structure, a tile grid appear
 
 ## Settings
 
-The home screen's **Settings** card opens a dedicated page rather than a popup. SFX and music have independent volume sliders and mute switches; muting a channel leaves its slider untouched, so restoring it returns to the same level. Edge scrolling and fullscreen live on the same page, and audio preferences also apply to battle SFX.
+The home screen's **Settings** card opens a dedicated page rather than a popup. SFX and music have independent volume sliders and mute switches; muting a channel leaves its slider untouched, so restoring it returns to the same level. Edge scrolling and fullscreen live on the same page, and audio preferences also apply to battle SFX. The menu score keeps playing across setup, the lobby, settings and the manual because those screens are not gameplay; it pauses only for a match.
 
 ## Field manual
 
