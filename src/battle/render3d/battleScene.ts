@@ -68,6 +68,10 @@ export const AIR_VISUAL_HEIGHT = 250;
 const FOG_UNSEEN_ALPHA = 0.8;
 const FOG_EXPLORED_ALPHA = 0.36;
 const FOG_RESOLUTION = 6;
+// Above ground structures and terrain props but below the flight ceiling. A
+// raised sheet stops rocks and rooftops from poking through fog; visible tiles
+// have zero fog alpha, so it never tints anything the player can actually see.
+const FOG_PLANE_HEIGHT = 240;
 
 export class BattleScene {
   readonly scene = new THREE.Scene();
@@ -110,6 +114,8 @@ export class BattleScene {
   private readonly ghostGroup: THREE.Group;
   private readonly ghostMaterial: THREE.MeshBasicMaterial;
   private readonly ghostEdgeMaterial: THREE.LineBasicMaterial;
+  private ghostModelMaterials: THREE.Material[] = [];
+  private ghostGeometries: THREE.BufferGeometry[] = [];
   private readonly raycaster = new THREE.Raycaster();
   private readonly groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
   private target: THREE.Vector3;
@@ -201,7 +207,11 @@ export class BattleScene {
       })
     );
     this.fogMesh.rotation.x = -Math.PI / 2;
-    this.fogMesh.position.set((map.width * map.tileSize) / 2, 3.4, (map.height * map.tileSize) / 2);
+    this.fogMesh.position.set(
+      (map.width * map.tileSize) / 2,
+      FOG_PLANE_HEIGHT,
+      (map.height * map.tileSize) / 2
+    );
     this.fogMesh.renderOrder = 5;
     this.scene.add(this.fogMesh);
 
@@ -344,7 +354,7 @@ export class BattleScene {
   setPlacement(kind: BuildingKind | null): void {
     this.ghostKind = kind;
     this.placementGrid.visible = kind !== null;
-    this.ghostGroup.clear();
+    this.clearGhostPreview();
     if (!kind) {
       this.ghostGroup.visible = false;
       return;
@@ -356,13 +366,44 @@ export class BattleScene {
     pad.rotation.x = -Math.PI / 2;
     pad.position.y = 1;
     this.ghostGroup.add(pad);
+    this.ghostGeometries.push(pad.geometry);
 
     const box = new THREE.BoxGeometry(width, 36, height);
     const edges = new THREE.LineSegments(new THREE.EdgesGeometry(box), this.ghostEdgeMaterial);
     edges.position.y = 18;
     this.ghostGroup.add(edges);
+    this.ghostGeometries.push(edges.geometry);
     box.dispose();
+
+    // Show the real structure as a translucent hologram. Its materials are
+    // cloned from the cached model so only the preview becomes transparent.
+    const model = createBuildingModel(kind, this.palette);
+    cloneModelMaterials(model);
+    const materials = new Set<THREE.Material>();
+    model.traverse((child) => {
+      if (!(child instanceof THREE.Mesh)) return;
+      child.castShadow = false;
+      child.receiveShadow = false;
+      if (child.name === "shadow") child.visible = false;
+      const list = Array.isArray(child.material) ? child.material : [child.material];
+      for (const material of list) {
+        material.transparent = true;
+        material.opacity = 0.42;
+        material.depthWrite = false;
+        materials.add(material);
+      }
+    });
+    this.ghostModelMaterials = [...materials];
+    this.ghostGroup.add(model);
     this.ghostGroup.visible = false;
+  }
+
+  private clearGhostPreview(): void {
+    for (const material of this.ghostModelMaterials) material.dispose();
+    this.ghostModelMaterials = [];
+    for (const geometry of this.ghostGeometries) geometry.dispose();
+    this.ghostGeometries = [];
+    this.ghostGroup.clear();
   }
 
   setGhostValidity(valid: boolean): void {
@@ -442,6 +483,8 @@ export class BattleScene {
     this.syncFog(view);
     this.ghostGroup.visible = this.ghostKind !== null && this.pointerWorld !== null;
     this.ghostMaterial.opacity = 0.22 + Math.sin(this.elapsed * 4) * 0.05;
+    const ghostOpacity = 0.38 + Math.sin(this.elapsed * 4) * 0.05;
+    for (const material of this.ghostModelMaterials) material.opacity = ghostOpacity;
     void this.ghostValid;
   }
 
@@ -1031,6 +1074,7 @@ export class BattleScene {
       (ring.material as THREE.Material).dispose();
     }
     this.selectionRings.clear();
+    this.clearGhostPreview();
     this.destinationGeometry.dispose();
     (this.destinationLines.material as THREE.Material).dispose();
     disposeGroup(this.placementGrid, true);

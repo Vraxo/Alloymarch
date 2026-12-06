@@ -15,6 +15,9 @@ describe("map previews", () => {
       expect(markup.includes("#3f5c2e") || markup.includes("#40502f")).toBe(true);
       if (preset.water) expect(markup).toContain("#2f6d80");
       if (preset.lava) expect(markup).toContain("#c9481f");
+      // Deployment must open quickly: five terrain paths, not thousands of rects.
+      expect((markup.match(/<path/g) ?? []).length).toBeLessThan(40);
+      expect(markup.length).toBeLessThan(15000);
       seen.add(markup);
     }
     expect(seen.size).toBe(MAP_PRESETS.length);

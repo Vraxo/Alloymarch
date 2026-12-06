@@ -305,19 +305,17 @@ select:focus-visible {
   position: relative;
   z-index: 2;
   flex: 1 1 auto;
-  display: grid;
-  grid-template-columns: minmax(0, 1.6fr) minmax(300px, 0.66fr);
+  display: flex;
   align-items: center;
-  gap: clamp(24px, 4vw, 70px);
+  justify-content: center;
   padding: 2vh 0;
   min-height: 0;
 }
 
 .home-hero {
-  max-width: 920px;
+  width: min(720px, 100%);
   min-width: 0;
-  padding-top: 10px;
-  container-type: inline-size;
+  text-align: center;
 }
 
 .eyebrow {
@@ -325,15 +323,12 @@ select:focus-visible {
   font-size: 11px;
   letter-spacing: 0.34em;
   color: var(--accent-bright);
-  margin-bottom: 18px;
+  margin-bottom: 16px;
 }
 
 .hero-title {
   margin: 0;
-  font-size: clamp(46px, 7.1vw, 116px);
-  /* Scale to the hero column itself so the final R can never spill under the
-     dossier at awkward viewport widths. */
-  font-size: clamp(30px, 12.6cqi, 116px);
+  font-size: clamp(46px, 11vw, 116px);
   line-height: 0.88;
   letter-spacing: -0.025em;
   white-space: nowrap;
@@ -347,8 +342,8 @@ select:focus-visible {
 }
 
 .hero-tagline {
-  margin: 26px 0 12px;
-  max-width: 600px;
+  margin: 22px auto 0;
+  max-width: 520px;
   font-size: clamp(15px, 1.35vw, 19px);
   line-height: 1.55;
   color: #d6cdbb;
@@ -363,20 +358,22 @@ select:focus-visible {
 }
 
 .home-actions {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-  max-width: 780px;
-  margin: 34px 0 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  width: min(360px, 100%);
+  margin: 30px auto 0;
 }
 
 .action-card {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 14px;
-  min-height: 82px;
-  padding: 15px 16px;
-  text-align: left;
+  min-height: 62px;
+  padding: 12px 18px;
+  text-align: center;
   white-space: normal;
 }
 
@@ -424,18 +421,21 @@ select:focus-visible {
   color: var(--text);
 }
 
-.home-footer-line {
+.home-preferences {
   display: flex;
   align-items: center;
-  gap: 12px;
-  font-family: var(--font-mono);
-  font-size: 9.5px;
-  letter-spacing: 0.22em;
-  color: var(--muted-2);
+  justify-content: center;
+  gap: 26px;
+  margin-top: 24px;
 }
 
-.home-footer-line .sep {
-  color: rgba(255, 255, 255, 0.16);
+.home-preferences .toggle-row {
+  gap: 10px;
+  padding: 2px 0;
+}
+
+.home-preferences .toggle-label {
+  font-size: 9px;
 }
 
 .home-dossier {
@@ -1875,11 +1875,6 @@ select.text-input {
    ========================================================================== */
 
 @media (max-width: 1100px) {
-  .home-main {
-    grid-template-columns: minmax(0, 1.2fr) minmax(280px, 0.8fr);
-    gap: 26px;
-  }
-
   .battle-topbar {
     gap: 12px;
     padding: 0 12px;
@@ -1902,7 +1897,7 @@ select.text-input {
 
 @media (max-width: 560px) {
   .hero-title {
-    font-size: clamp(32px, 11.5vw, 52px);
+    font-size: clamp(34px, 10.5vw, 64px);
     letter-spacing: -0.035em;
   }
 
@@ -1922,35 +1917,13 @@ select.text-input {
   }
 }
 
-@media (max-width: 980px) {
-  .home-actions {
-    grid-template-columns: 1fr;
-    max-width: 460px;
-  }
-
-  .action-card {
-    min-height: 68px;
-  }
-}
-
 @media (max-width: 860px) {
-  .home-main {
-    grid-template-columns: 1fr;
-    align-items: start;
-    overflow: auto;
-  }
-
-  .home-dossier {
-    width: 100%;
-  }
-
   .setup-layout,
   .lobby-layout {
     grid-template-columns: 1fr;
   }
 
-  .home-meta,
-  .home-bottom {
+  .home-meta {
     display: none;
   }
 

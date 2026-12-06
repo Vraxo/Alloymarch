@@ -88,79 +88,32 @@ export class App {
     const main = el("main", "home-main");
     const hero = el("section", "home-hero");
     hero.append(
-      el("div", "eyebrow", "REAL-TIME STRATEGY // VERTICAL SLICE"),
+      el("div", "eyebrow", "REAL-TIME STRATEGY"),
       el("h1", "hero-title", "ALLOYMARCH"),
-      el("p", "hero-tagline", "A rust-front RTS in the lineage of Rusted Warfare. Grow the economy, mass the armour, and break the enemy line before they break yours."),
-      el(
-        "p",
-        "hero-detail",
-        "Builders raise the base. Extractors feed the machine. Factories turn credits into steel. Every order is simulation truth: 30 Hz deterministic, 15 Hz server snapshots, fog of war on."
-      )
+      el("p", "hero-tagline", "Raise a base. Mass the armour. Break the enemy line.")
     );
 
     const actions = el("div", "home-actions");
     actions.append(
-      actionCard("primary-button", "skirmish", "SKIRMISH", "Deploy against a bot commander", () => this.showSkirmish()),
-      actionCard("secondary-button", "multiplayer", "MULTIPLAYER", "Queue for an authoritative 1v1", () => this.showLobby()),
-      actionCard("ghost-button", "manual", "FIELD MANUAL", "Doctrine, controls and economy", () => this.showManual())
+      actionCard("primary-button", "skirmish", "SKIRMISH", () => this.showSkirmish()),
+      actionCard("secondary-button", "multiplayer", "MULTIPLAYER", () => this.showLobby()),
+      actionCard("ghost-button", "manual", "FIELD MANUAL", () => this.showManual())
     );
     hero.appendChild(actions);
 
-    const footer = el("div", "home-footer-line");
-    footer.append(
-      el("span", "", "SIMULATION 30 HZ"),
-      el("span", "sep", "/"),
-      el("span", "", "SNAPSHOTS 15 HZ"),
-      el("span", "sep", "/"),
-      el("span", "", "SERVER AUTHORITATIVE"),
-      el("span", "sep", "/"),
-      el("span", "", "FOG OF WAR")
-    );
-    hero.appendChild(footer);
-
-    const dossier = el("aside", "home-dossier");
-    dossier.append(iconLabel("dossier-tag with-icon", "flag", "FIELD DOSSIER"));
-    dossier.append(el("h2", "dossier-title", "THE WAR MACHINE"));
-    const items: [UiIconKey, string, string][] = [
-      ["coin", "ECONOMY", "Command Center income, extractors on resource pools, fabricators anywhere."],
-      ["tank", "ARMY", "Tanks, artillery, hover armour, gunships, bombers and interceptors."],
-      ["shield", "DEFENCE", "Turrets, missile batteries, repair bays and laser interception."],
-      ["flag", "COMMAND", "Box-select, attack-move, control groups, engineers that build and repair."],
-      ["chip", "OPPONENTS", "Three AI temperaments or an authoritative 1v1 match over the network."]
-    ];
-    const list = el("ul", "dossier-list");
-    for (const [icon, label, copy] of items) {
-      const item = el("li");
-      const body = el("div", "dossier-body");
-      body.append(el("span", "dossier-label", label), el("span", "dossier-copy", copy));
-      item.append(uiIcon(icon, "dossier-icon"), body);
-      list.appendChild(item);
-    }
-    dossier.appendChild(list);
-
-    const settings = el("div", "home-settings");
-    settings.append(iconLabel("dossier-tag with-icon", "gear", "SETTINGS"));
-    settings.appendChild(
+    const preferences = el("div", "home-preferences");
+    preferences.append(
       this.toggleRow("audio", "Audio", window.localStorage.getItem("alloymarch.muted") !== "1", (value) => {
         window.localStorage.setItem("alloymarch.muted", value ? "0" : "1");
-      })
-    );
-    settings.appendChild(
+      }),
       this.toggleRow("edge-scroll", "Edge scroll", window.localStorage.getItem("alloymarch.edgeScroll") === "on", (value) => {
         window.localStorage.setItem("alloymarch.edgeScroll", value ? "on" : "off");
       })
     );
-    dossier.appendChild(settings);
+    hero.appendChild(preferences);
 
-    main.append(hero, dossier);
+    main.appendChild(hero);
     screen.appendChild(main);
-
-    const bottom = el("footer", "home-bottom");
-    bottom.append(
-      el("span", "", "ALLOYMARCH // BUILT FOR THE ARENA"),
-      el("span", "", "DETERMINISTIC SIM · SEEDED MAPS · NO ASSET PACKS")
-    );
-    screen.appendChild(bottom);
 
     void this.refreshServerStatus(status);
   }
@@ -743,17 +696,11 @@ export class App {
   }
 }
 
-function actionCard(
-  variant: string,
-  icon: UiIconKey,
-  title: string,
-  copy: string,
-  onClick: () => void
-): HTMLButtonElement {
+function actionCard(variant: string, icon: UiIconKey, title: string, onClick: () => void): HTMLButtonElement {
   const card = el("button", `${variant} action-card`);
   card.type = "button";
   const text = el("span", "action-text");
-  text.append(el("strong", "action-title", title), el("span", "action-copy", copy));
+  text.append(el("strong", "action-title", title));
   card.append(uiIcon(icon, "action-icon"), text);
   card.addEventListener("click", onClick);
   return card;
