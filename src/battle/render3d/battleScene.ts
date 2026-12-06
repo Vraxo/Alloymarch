@@ -12,6 +12,7 @@ import type {
   UnitState,
   Vec2
 } from "../../game/types";
+import { createBattleCamera, placeBattleCamera, resizeBattleCamera } from "./camera";
 import { createTerrain, type TerrainView } from "./terrain";
 import { createBuildingModel, createUnitModel, TEAM_PALETTES, type TeamPalette } from "./models";
 import type { MatchView } from "../viewState";
@@ -158,8 +159,7 @@ export class BattleScene {
     this.scene.fog = new THREE.Fog(0x0a0c0e, 2600, 5200);
 
     const aspect = Math.max(0.2, container.clientWidth / Math.max(1, container.clientHeight));
-    const halfHeight = this.viewHeight / 2;
-    this.camera = new THREE.OrthographicCamera(-halfHeight * aspect, halfHeight * aspect, halfHeight, -halfHeight, 1, 8000);
+    this.camera = createBattleCamera(this.viewHeight, aspect);
     this.target = new THREE.Vector3(map.spawns[team].x, 0, map.spawns[team].y);
     this.updateCameraTransform();
 
@@ -250,12 +250,7 @@ export class BattleScene {
     const height = this.container.clientHeight;
     if (width === 0 || height === 0) return;
     const aspect = width / height;
-    const halfHeight = this.viewHeight / 2;
-    this.camera.left = -halfHeight * aspect;
-    this.camera.right = halfHeight * aspect;
-    this.camera.top = halfHeight;
-    this.camera.bottom = -halfHeight;
-    this.camera.updateProjectionMatrix();
+    resizeBattleCamera(this.camera, this.viewHeight, aspect);
     this.renderer.setSize(width, height, false);
     this.alignFogToGround();
   }
@@ -290,12 +285,7 @@ export class BattleScene {
   /* ---------------- Camera ---------------- */
 
   private updateCameraTransform(): void {
-    const distance = 760;
-    const tilt = this.viewHeight * 0.62;
-    this.camera.position.set(this.target.x, distance, this.target.z + tilt);
-    this.camera.lookAt(this.target.x, 0, this.target.z);
-    this.camera.zoom = this.cameraZoom;
-    this.camera.updateProjectionMatrix();
+    placeBattleCamera(this.camera, { x: this.target.x, y: this.target.z }, this.viewHeight, this.cameraZoom);
   }
 
   get targetPoint(): Vec2 {
