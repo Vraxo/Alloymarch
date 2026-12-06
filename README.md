@@ -21,6 +21,19 @@ npm run play                # client on :5173, match server on :8787, open brows
 
 Open <http://localhost:5173>. Or run the two processes separately with `npm run dev` and `npm run server`. Node.js **20.19 or newer** is required.
 
+### GitHub Pages
+
+The static client is published to **<https://vraxo.github.io/Alloymarch/>** by
+`.github/workflows/pages.yml` whenever `main` is updated. The Pages build runs
+the real game and supports skirmish, the field manual, settings and the live 3D
+menu backdrop. Online multiplayer needs an authoritative Node server, which a
+static host cannot provide; the multiplayer card is hidden unless the repository
+variable `ALLOY_SERVER_URL` is set to a reachable match server at build time.
+
+Pages must be enabled once for the repository under **Settings → Pages → Source:
+GitHub Actions**. After that, every push to `main` (or a manual run of the
+**Deploy GitHub Pages** workflow) publishes the site.
+
 ---
 
 ## What is in the slice
@@ -77,6 +90,7 @@ The browser never simulates an online match. It sends commands and renders snaps
 - **Quick match** queues you for the next human commander.
 - **Practice vs AI** creates a server-side match against the same bot used in skirmish.
 - **Private room** returns a six-character code (`ABCDEFGHJKLMNPQRSTUVWXYZ23456789`, no ambiguous `I`/`O`/`0`/`1`). Sharing it starts the match when a second player joins.
+- **Static hosting** (GitHub Pages) hides multiplayer unless the build is given `VITE_SERVER_URL` through the `ALLOY_SERVER_URL` repository variable.
 - Every command is re-validated server-side; the server overwrites the claimed `playerId` with the sender's seat.
 - Matches pause while a disconnected player has up to **75 seconds** to return. The browser keeps a resume token in `localStorage` and retries with backoff.
 - `/api/health` reports uptime, connected clients and live rooms.
