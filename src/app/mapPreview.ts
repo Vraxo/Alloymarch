@@ -24,7 +24,7 @@ function tileFill(terrain: number, ground: string): string {
   if (terrain === TERRAIN_ROCK) return "#33372f";
   if (terrain === TERRAIN_WATER) return "#2f6d80";
   if (terrain === TERRAIN_LAVA) return "#c9481f";
-  if (terrain === TERRAIN_POOL) return "#d4873f";
+  if (terrain === TERRAIN_POOL) return "#1c1a14";
   return ground;
 }
 
@@ -64,7 +64,7 @@ export function mapPreviewMarkup(presetId: string): string {
   const pools = map.pools
     .map(
       (pool) =>
-        `<circle cx="${pool.x + 0.5}" cy="${pool.y + 0.5}" r="1.15" fill="none" stroke="#ffc07a" stroke-width=".45" opacity=".75"/>`
+        `<circle cx="${pool.x + 0.5}" cy="${pool.y + 0.5}" r="1.2" fill="none" stroke="#8d785c" stroke-width=".4" opacity=".55"/>`
     )
     .join("");
 

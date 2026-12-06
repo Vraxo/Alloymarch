@@ -31,4 +31,22 @@ describe("battlefield terrain", () => {
       terrain.dispose();
     }
   });
+
+  it("renders resource pools as dark, unlit ground dents", () => {
+    const map = createMap(20261205, "dust-basin");
+    const terrain = createTerrain(map);
+    try {
+      const dents = terrain.group.getObjectByName("resource-dents") as THREE.Group;
+      expect(dents).toBeTruthy();
+      expect(dents.children).toHaveLength(map.pools.length);
+      for (const child of dents.children) {
+        const material = (child as THREE.Mesh).material as THREE.MeshStandardMaterial;
+        expect(material.emissive.getHex()).toBe(0);
+        expect(material.transparent).toBe(false);
+        expect(material.color.getHex()).toBeLessThan(0x222222);
+      }
+    } finally {
+      terrain.dispose();
+    }
+  });
 });
