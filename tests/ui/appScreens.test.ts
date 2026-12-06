@@ -14,7 +14,7 @@ function mount(): { app: App; root: HTMLElement } {
 describe("application shell", () => {
   beforeEach(() => {
     window.localStorage.clear();
-    // jsdom has no 2D canvas; the attract diorama must degrade to a blank feed.
+    // jsdom has no WebGL; the live attract skirmish must degrade to a blank backdrop.
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
   });
 
@@ -31,7 +31,8 @@ describe("application shell", () => {
     expect(root.querySelectorAll(".home-actions .action-icon svg")).toHaveLength(3);
     expect(root.querySelectorAll(".home-actions .action-copy")).toHaveLength(3);
     expect(root.querySelector(".home-dossier")).toBeNull();
-    expect(root.querySelector(".home-feed")).toBeTruthy();
+    expect(root.querySelector(".home-attract")).toBeTruthy();
+    expect(root.querySelector(".home-feed")?.textContent).toContain("LIVE SIMULATION");
     expect(root.querySelector(".settings-button")).toBeTruthy();
   });
 
