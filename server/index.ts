@@ -42,7 +42,12 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
 
   const httpServer = createServer(async (request: IncomingMessage, response: ServerResponse) => {
     if (request.url?.startsWith("/api/health")) {
-      response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      response.writeHead(200, {
+        "Content-Type": "application/json",
+        "Cache-Control": "no-store",
+        // A statically hosted client may check a remote match server's health.
+        "Access-Control-Allow-Origin": "*"
+      });
       response.end(
         JSON.stringify({
           ok: true,

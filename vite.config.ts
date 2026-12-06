@@ -7,6 +7,8 @@ const gameServer = process.env.ALLOY_SERVER_URL ?? "http://127.0.0.1:8787";
 const gameServerWs = gameServer.replace(/^http/, "ws");
 
 export default defineConfig({
+  // Relative URLs keep the same bundle working at /Alloymarch/ on GitHub Pages
+  // as well as at the root of a local or production server.
   base: "./",
   server: {
     host: "0.0.0.0",

@@ -8,6 +8,7 @@ import { clear, el } from "./dom";
 import { uiIcon, type UiIconKey } from "./uiIcons";
 import { mapPreviewMarkup } from "./mapPreview";
 import { AttractMode } from "./attractMode";
+import { readRuntimeConfig } from "./runtimeConfig";
 import { MenuMusic, UiAudio, type UiSound } from "./uiAudio";
 
 /**
@@ -45,10 +46,12 @@ export class App {
   private lobbyUnsubscribe: (() => void) | null = null;
   private lastLocal: LocalBattleConfig | null = null;
   private callsign: string;
+  private readonly runtime = readRuntimeConfig();
   private serverStatus = "CHECKING…";
 
   constructor(root: HTMLElement) {
     this.root = root;
+    this.serverStatus = this.runtime.onlineEnabled ? "CHECKING…" : "STATIC BUILD · SKIRMISH ONLY";
     this.root.classList.add("app-root");
     this.callsign = window.localStorage.getItem(PLAYER_KEY) ?? "Commander";
     const muted = window.localStorage.getItem("alloymarch.muted") === "1";
@@ -146,9 +149,17 @@ export class App {
     );
 
     const actions = el("div", "home-actions");
-    actions.append(
-      actionCard("secondary-button", "menu-skirmish", "SKIRMISH", "Deploy against the AI", () => this.showSkirmish()),
-      actionCard("secondary-button", "menu-multiplayer", "MULTIPLAYER", "Fight a human commander", () => this.showLobby()),
+    actions.appendChild(
+      actionCard("secondary-button", "menu-skirmish", "SKIRMISH", "Deploy against the AI", () => this.showSkirmish())
+    );
+    if (this.runtime.onlineEnabled) {
+      actions.appendChild(
+        actionCard("secondary-button", "menu-multiplayer", "MULTIPLAYER", "Fight a human commander", () =>
+          this.showLobby()
+        )
+      );
+    }
+    actions.appendChild(
       actionCard("secondary-button", "menu-manual", "FIELD MANUAL", "Doctrine and controls", () => this.showManual())
     );
     hero.appendChild(actions);
@@ -261,8 +272,13 @@ export class App {
   }
 
   private async refreshServerStatus(node: HTMLElement): Promise<void> {
+    if (!this.runtime.onlineEnabled) {
+      this.serverStatus = "STATIC BUILD · SKIRMISH ONLY";
+      node.textContent = this.serverStatus;
+      return;
+    }
     try {
-      const response = await fetch("/api/health", { cache: "no-store" });
+      const response = await fetch(this.runtime.healthUrl, { cache: "no-store" });
       if (!response.ok) throw new Error("bad status");
       const body = (await response.json()) as { ok: boolean; rooms: number; clients: number };
       this.serverStatus = `SERVER ONLINE · ${body.rooms} MATCH${body.rooms === 1 ? "" : "ES"}`;
@@ -424,6 +440,10 @@ export class App {
   /* ---------------- multiplayer lobby ---------------- */
 
   showLobby(): void {
+    if (!this.runtime.onlineEnabled) {
+      this.showHome();
+      return;
+    }
     const screen = this.mountScreen("lobby");
     screen.appendChild(this.pageHeader("MULTIPLAYER", "Authoritative matches", () => this.showHome()));
 
@@ -623,7 +643,7 @@ export class App {
       existing.close();
     }
 
-    const client = new OnlineClient();
+    const client = new OnlineClient(this.runtime.websocketUrl);
     this.online = client;
     this.lobbyUnsubscribe = client.subscribe({
       welcome: () => this.refreshLobbyContext(),
