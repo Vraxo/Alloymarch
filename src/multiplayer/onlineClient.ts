@@ -4,6 +4,7 @@ import type {
   MatchStartInfo,
   ServerMessage
 } from "./protocol";
+import type { FogMode } from "../game/fog";
 import type { BotDifficulty, Command, MatchResult, MatchSnapshot } from "../game/types";
 
 /** Browser networking client with token-based reconnect for online matches. */
@@ -13,7 +14,13 @@ export type ConnectionState = "connecting" | "online" | "reconnecting" | "offlin
 export interface OnlineHandlers {
   welcome: (message: { name: string; resumeToken: string }) => void;
   queueStatus: (message: { position: number; size: number }) => void;
-  room: (message: { code: string; players: LobbyPlayerInfo[]; hostPlayerId: number | null; practice: boolean }) => void;
+  room: (message: {
+    code: string;
+    players: LobbyPlayerInfo[];
+    hostPlayerId: number | null;
+    practice: boolean;
+    fogMode: FogMode;
+  }) => void;
   roomClosed: (message: { reason: string }) => void;
   matchStart: (info: MatchStartInfo) => void;
   snapshot: (snapshot: MatchSnapshot) => void;
@@ -200,7 +207,8 @@ export class OnlineClient {
           code: message.code,
           players: message.players,
           hostPlayerId: message.hostPlayerId,
-          practice: message.practice
+          practice: message.practice,
+          fogMode: message.fogMode
         });
         break;
       case "room-closed":
@@ -245,7 +253,7 @@ export class OnlineClient {
     this.send({ type: "command", command });
   }
 
-  findMatch(options: { practice?: boolean; difficulty?: BotDifficulty } = {}): void {
+  findMatch(options: { practice?: boolean; difficulty?: BotDifficulty; fogMode?: FogMode } = {}): void {
     this.send({ type: "find-match", ...options });
   }
 
@@ -253,7 +261,7 @@ export class OnlineClient {
     this.send({ type: "cancel-queue" });
   }
 
-  createRoom(options: { practice?: boolean; difficulty?: BotDifficulty } = {}): void {
+  createRoom(options: { practice?: boolean; difficulty?: BotDifficulty; fogMode?: FogMode } = {}): void {
     this.send({ type: "create-room", ...options });
   }
 

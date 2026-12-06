@@ -13,6 +13,8 @@ import {
 import { updateLaserDefenses, updateProjectiles } from "./combat";
 import { applySeparation } from "./movement";
 import { updateUnits } from "./units";
+import { computeTeamVisibility, mergeVisibility } from "./visibility";
+import { normalizeFogMode, type FogMode } from "./fog";
 import type {
   BotDifficulty,
   MatchMap,
@@ -46,6 +48,8 @@ export interface MatchOptions {
   mapId?: string;
   players: MatchPlayerOptions[];
   startingCredits?: number;
+  /** Per-match fog setting. Defaults to line of sight. */
+  fogMode?: FogMode;
 }
 
 export interface Match {
@@ -59,6 +63,8 @@ export function createMatch(options: MatchOptions): Match {
   const seed = (options.seed ?? (Date.now() & 0x7fffffff)) >>> 0;
   const map = createMap(seed, options.mapId);
   const startingCredits = options.startingCredits ?? STARTING_CREDITS;
+  const fogMode = normalizeFogMode(options.fogMode);
+  const fogCellCount = map.width * map.height;
 
   const players: PlayerState[] = options.players.map((entry, index) => ({
     id: index,
@@ -91,6 +97,8 @@ export function createMatch(options: MatchOptions): Match {
     projectiles: [],
     effects: [],
     events: [],
+    fogMode,
+    fogMemory: [new Uint8Array(fogCellCount), new Uint8Array(fogCellCount)],
     commandQueue: [],
     nextId: 1,
     phase: "playing",
@@ -105,6 +113,7 @@ export function createMatch(options: MatchOptions): Match {
   // Build the navigation grid once so starting units spawn on open ground.
   const context = createSimContext(state, nav);
   placeStartingUnits(state, nav, context);
+  seedFogMemory(state);
   state.events = [];
   state.counts = { entities: state.entities.length, projectiles: 0 };
   return { state, nav };
@@ -235,6 +244,13 @@ function drainCommands(state: MatchState): void {
   }
 }
 
+function seedFogMemory(state: MatchState): void {
+  if (state.fogMode !== "basic") return;
+  for (const team of [0, 1] as TeamId[]) {
+    mergeVisibility(state.fogMemory[team], computeTeamVisibility(state.map, state.entities, team));
+  }
+}
+
 export function stepMatch(match: Match, dt = SIM_DT): SimEvent[] {
   const state = match.state;
   if (state.phase !== "playing") {
@@ -260,6 +276,13 @@ export function stepMatch(match: Match, dt = SIM_DT): SimEvent[] {
   checkVictory(state);
   updateCounts(state);
   compactEntities(ctx);
+  if (state.fogMode === "basic") {
+    // Sight at the start of the tick is enough for memory: a unit moving into
+    // a new tile records it on the next 30 Hz step, long before a 15 Hz
+    // snapshot is sent.
+    mergeVisibility(state.fogMemory[0], ctx.visibility[0]);
+    mergeVisibility(state.fogMemory[1], ctx.visibility[1]);
+  }
 
   const events = state.events;
   state.events = [];

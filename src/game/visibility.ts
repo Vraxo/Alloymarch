@@ -9,6 +9,23 @@ import type { EntityState, MatchMap, TeamId } from "./types";
 
 export const VISIBLE = 2;
 
+/** A grid where every tile is clear, used by the `none` fog setting. */
+export function fullVisibility(map: MatchMap): Uint8Array {
+  const grid = new Uint8Array(map.width * map.height);
+  grid.fill(VISIBLE);
+  return grid;
+}
+
+/**
+ * Fold one frame of team sight into a permanent explored grid. Used by
+ * `basic` fog, where revealed ground must stay visible after units leave.
+ */
+export function mergeVisibility(memory: Uint8Array, visibility: Uint8Array): void {
+  for (let index = 0; index < visibility.length; index += 1) {
+    if (visibility[index] === VISIBLE) memory[index] = VISIBLE;
+  }
+}
+
 const offsetCache = new Map<string, Int16Array>();
 
 function offsetsForRadius(radiusTiles: number): Int16Array {

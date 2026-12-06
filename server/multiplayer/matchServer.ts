@@ -3,6 +3,7 @@ import { botCommands, createBot } from "../../src/game/ai";
 import { createMatch, stepMatch } from "../../src/game/match";
 import { createSnapshot } from "../../src/game/snapshot";
 import { SIM_DT, SNAPSHOT_HZ } from "../../src/game/constants";
+import { isFogMode, normalizeFogMode, type FogMode } from "../../src/game/fog";
 import type { Command, SimEvent, TeamId } from "../../src/game/types";
 import type { ClientMessage, ServerMessage } from "../../src/multiplayer/protocol";
 import type { Client, Room, RoomPlayer } from "../core/types";
@@ -23,10 +24,15 @@ export interface MatchServerOptions {
   randomBytes?: (size: number) => Buffer;
 }
 
+interface QueueEntry {
+  clientId: string;
+  fogMode: FogMode;
+}
+
 export class MatchServer {
   private clients = new Map<string, Client>();
   private rooms = new Map<string, Room>();
-  private queue: string[] = [];
+  private queue: QueueEntry[] = [];
   private log: (message: string, ...args: unknown[]) => void;
   private bytes: (size: number) => Buffer;
   private matchCounter = 0;
@@ -66,19 +72,25 @@ export class MatchServer {
       case "resume":
         this.tryResume(client, message.token);
         return;
-      case "find-match":
+      case "find-match": {
+        const fogMode = this.readFogMode(client, message.fogMode);
+        if (fogMode === null) return;
         if (message.practice) {
-          this.createRoom(client, true, message.difficulty ?? "normal");
+          this.createRoom(client, true, message.difficulty ?? "normal", fogMode);
         } else {
-          this.joinQueue(client);
+          this.joinQueue(client, fogMode);
         }
         return;
+      }
       case "cancel-queue":
         this.leaveQueue(client);
         return;
-      case "create-room":
-        this.createRoom(client, Boolean(message.practice), message.difficulty ?? "normal");
+      case "create-room": {
+        const fogMode = this.readFogMode(client, message.fogMode);
+        if (fogMode === null) return;
+        this.createRoom(client, Boolean(message.practice), message.difficulty ?? "normal", fogMode);
         return;
+      }
       case "join-room":
         this.joinRoom(client, message.code);
         return;
@@ -97,6 +109,16 @@ export class MatchServer {
       default:
         this.send(client, { type: "error", message: "Unknown message." });
     }
+  }
+
+  /** Validate a requested fog mode instead of silently trusting the client. */
+  private readFogMode(client: Client, raw: unknown): FogMode | null {
+    if (raw === undefined) return normalizeFogMode(undefined);
+    if (!isFogMode(raw)) {
+      this.send(client, { type: "error", message: "Unknown fog mode." });
+      return null;
+    }
+    return raw;
   }
 
   handleDisconnect(client: Client): void {
@@ -127,47 +149,50 @@ export class MatchServer {
 
   /* ---------------- Queue and rooms ---------------- */
 
-  private joinQueue(client: Client): void {
+  private joinQueue(client: Client, fogMode: FogMode): void {
     if (client.roomId) {
       this.send(client, { type: "error", message: "You are already in a room." });
       return;
     }
-    if (this.queue.includes(client.id)) return;
-    this.queue.push(client.id);
+    if (this.queue.some((entry) => entry.clientId === client.id)) return;
+    this.queue.push({ clientId: client.id, fogMode });
     this.pairQueue();
   }
 
   private leaveQueue(client: Client): void {
-    this.queue = this.queue.filter((id) => id !== client.id);
+    this.queue = this.queue.filter((entry) => entry.clientId !== client.id);
     this.send(client, { type: "queue-status", position: 0, size: this.queue.length });
   }
 
   private pairQueue(): void {
     while (this.queue.length >= 2) {
-      const firstId = this.queue.shift();
-      const secondId = this.queue.shift();
-      const first = firstId ? this.clients.get(firstId) : null;
-      const second = secondId ? this.clients.get(secondId) : null;
+      const firstEntry = this.queue.shift();
+      const secondEntry = this.queue.shift();
+      if (!firstEntry || !secondEntry) break;
+      const first = this.clients.get(firstEntry.clientId);
+      const second = this.clients.get(secondEntry.clientId);
       if (!first || !second) {
-        if (first) this.queue.unshift(first.id);
-        if (second) this.queue.unshift(second.id);
+        if (first) this.queue.unshift(firstEntry);
+        if (second) this.queue.unshift(secondEntry);
         break;
       }
-      const room = this.createRoomFor([first, second], false);
+      // The first commander in the queue hosts the match, so their game
+      // options apply to both players just like a Rusted Warfare lobby.
+      const room = this.createRoomFor([first, second], false, firstEntry.fogMode);
       this.startMatch(room);
     }
-    this.queue.forEach((id, index) => {
-      const client = this.clients.get(id);
+    this.queue.forEach((entry, index) => {
+      const client = this.clients.get(entry.clientId);
       if (client) this.send(client, { type: "queue-status", position: index + 1, size: this.queue.length });
     });
   }
 
-  private createRoom(client: Client, practice: boolean, difficulty: "easy" | "normal" | "hard"): void {
+  private createRoom(client: Client, practice: boolean, difficulty: "easy" | "normal" | "hard", fogMode: FogMode): void {
     if (client.roomId) {
       this.send(client, { type: "error", message: "You are already in a room." });
       return;
     }
-    const room = this.createRoomFor([client], practice);
+    const room = this.createRoomFor([client], practice, fogMode);
     if (practice) {
       this.addBotPlayer(room, difficulty);
       this.startMatch(room);
@@ -176,7 +201,7 @@ export class MatchServer {
     }
   }
 
-  private createRoomFor(clients: Client[], practice: boolean): Room {
+  private createRoomFor(clients: Client[], practice: boolean, fogMode: FogMode): Room {
     this.matchCounter += 1;
     let code = generateCode();
     while ([...this.rooms.values()].some((entry) => entry.code === code)) code = generateCode();
@@ -184,6 +209,7 @@ export class MatchServer {
       id: `m${this.matchCounter}`,
       code,
       practice,
+      fogMode,
       players: [],
       match: null,
       status: "lobby",
@@ -271,6 +297,7 @@ export class MatchServer {
       const match = createMatch({
         seed,
         mapId: "dust-basin",
+        fogMode: room.fogMode,
         players: room.players.map((player) => ({
           name: player.name,
           team: player.team,
@@ -299,6 +326,7 @@ export class MatchServer {
             matchId: room.id,
             seed,
             mapId: room.match.state.map.id,
+            fogMode: match.state.fogMode,
             map: room.match.state.map,
             players: room.players.map((entry) => ({ id: entry.playerId, name: entry.name, team: entry.team, isBot: entry.isBot })),
             viewerPlayerId: player.playerId,
@@ -321,6 +349,7 @@ export class MatchServer {
       code: room.code,
       hostPlayerId: room.players.find((player) => !player.isBot)?.playerId ?? null,
       practice: room.practice,
+      fogMode: room.fogMode,
       players: room.players.map((player) => ({
         playerId: player.playerId,
         name: player.name,
@@ -533,6 +562,7 @@ export class MatchServer {
             matchId: room.id,
             seed: room.match.state.seed,
             mapId: room.match.state.map.id,
+            fogMode: room.match.state.fogMode,
             map: room.match.state.map,
             players: room.players.map((entry) => ({ id: entry.playerId, name: entry.name, team: entry.team, isBot: entry.isBot })),
             viewerPlayerId: player.playerId,

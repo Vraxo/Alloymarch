@@ -1,5 +1,6 @@
 import { BUILDING_DEFINITIONS, BUILDABLE_BUILDINGS, buildingDefinition, buildingLevel } from "../content/buildings";
 import { UNIT_DEFINITIONS, unitDefinition } from "../content/units";
+import { FOG_MODE_LABELS } from "../game/fog";
 import type {
   BuildingKind,
   BuildingState,
@@ -232,8 +233,8 @@ export class BattleHud {
         : `${options.connection ?? "LOCAL SIM"}${options.pingMs !== undefined ? ` · ${Math.round(options.pingMs)} ms` : ""}`;
     this.statusPill.textContent =
       view.phase === "finished"
-        ? "MATCH COMPLETE"
-        : `${options.connection ?? "LOCAL SIMULATION"} · TICK ${view.tick} · ${Math.round(view.time)}s`;
+        ? `MATCH COMPLETE · ${FOG_MODE_LABELS[view.fogMode]}`
+        : `${options.connection ?? "LOCAL SIMULATION"} · ${FOG_MODE_LABELS[view.fogMode]} · TICK ${view.tick} · ${Math.round(view.time)}s`;
 
     this.renderAlerts(now);
     this.renderSelection(view, selection);

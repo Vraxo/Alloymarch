@@ -1,4 +1,5 @@
-import { computeTeamVisibility } from "../game/visibility";
+import { DEFAULT_FOG_MODE, type FogMode } from "../game/fog";
+import { computeTeamVisibility, VISIBLE } from "../game/visibility";
 import { worldToTile } from "../game/map";
 import type {
   Effect,
@@ -35,6 +36,8 @@ export interface MatchView {
   map: MatchMap;
   viewerTeam: TeamId;
   viewerPlayerId: number;
+  /** Per-match fog setting echoed by the server's snapshots. */
+  fogMode: FogMode;
   tick: number;
   time: number;
   phase: MatchPhase;
@@ -57,6 +60,7 @@ export function createView(map: MatchMap, viewerTeam: TeamId, viewerPlayerId: nu
     map,
     viewerTeam,
     viewerPlayerId,
+    fogMode: DEFAULT_FOG_MODE,
     tick: 0,
     time: 0,
     phase: "playing",
@@ -75,6 +79,7 @@ export function createView(map: MatchMap, viewerTeam: TeamId, viewerPlayerId: nu
 }
 
 export function applySnapshot(view: MatchView, snapshot: MatchSnapshot, explicitEvents?: SimEvent[]): SimEvent[] {
+  view.fogMode = snapshot.fogMode ?? DEFAULT_FOG_MODE;
   view.tick = snapshot.tick;
   view.time = snapshot.time;
   view.phase = snapshot.phase;
@@ -125,14 +130,31 @@ export function applySnapshot(view: MatchView, snapshot: MatchSnapshot, explicit
 }
 
 export function updateFog(view: MatchView): void {
+  if (view.fogMode === "none") {
+    view.visible.fill(VISIBLE);
+    view.explored.fill(1);
+    view.fogDirty = true;
+    return;
+  }
+
   const own: EntityState[] = [];
   for (const entity of view.entities.values()) {
     if (entity.team === view.viewerTeam) own.push(entity);
   }
   const visibility = computeTeamVisibility(view.map, own, view.viewerTeam);
-  view.visible = visibility;
+
   for (let index = 0; index < visibility.length; index += 1) {
-    if (visibility[index]) view.explored[index] = 1;
+    if (visibility[index] === VISIBLE) view.explored[index] = 1;
+  }
+
+  if (view.fogMode === "basic") {
+    // Basic fog is shroud-only: explored ground stays clear, and enemy
+    // movement there is part of the snapshot from the server as well.
+    for (let index = 0; index < visibility.length; index += 1) {
+      view.visible[index] = view.explored[index] === 1 ? VISIBLE : 0;
+    }
+  } else {
+    view.visible = visibility;
   }
   view.fogDirty = true;
 }
