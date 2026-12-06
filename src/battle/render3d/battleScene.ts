@@ -444,6 +444,7 @@ export class BattleScene {
   sync(view: MatchView, dt: number): void {
     if (this.disposed) return;
     this.elapsed += dt;
+    this.terrain.update(dt);
     const renderables = renderableEntities(view);
     const alive = new Set<number>();
 
