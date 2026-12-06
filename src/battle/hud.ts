@@ -152,7 +152,11 @@ export class BattleHud {
     const commandPanel = el("div", "command-panel");
     const selectionPanel = el("div", "selection-panel");
     this.selectionTitle = el("div", "selection-title", "NO SELECTION");
-    this.selectionBody = el("div", "selection-body", "Drag to select. Click ground to move units or set a factory destination.");
+    this.selectionBody = el(
+      "div",
+      "selection-body",
+      "Drag to select. Right-click to move or attack. Left-click empty ground to clear a unit selection or set a factory rally."
+    );
     selectionPanel.append(el("div", "panel-tag", "BATTALION"), this.selectionTitle, this.selectionBody);
 
     const commandCard = el("div", "command-card");
@@ -529,7 +533,7 @@ export class BattleHud {
     const hint = el(
       "div",
       "placement-copy",
-      "Click ground to move · Double-click to select all of a type · Right-click for attack, assist or rally · A + click for attack-move"
+      "Right-click to move or attack · Left-click empty ground or Esc to deselect · Double-click selects a type · A + click attack-moves"
     );
     this.commandGrid.appendChild(hint);
     if (selected.length === 0) {

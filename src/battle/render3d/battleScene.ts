@@ -214,6 +214,7 @@ export class BattleScene {
     );
     this.fogMesh.renderOrder = 5;
     this.scene.add(this.fogMesh);
+    this.alignFogToGround();
 
     this.ghostGroup = new THREE.Group();
     this.ghostGroup.visible = false;
@@ -242,6 +243,34 @@ export class BattleScene {
     this.camera.bottom = -halfHeight;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height, false);
+    this.alignFogToGround();
+  }
+
+  /**
+   * The fog sheet floats above the battlefield so tall props cannot poke
+   * through it. An orthographic camera still shifts a raised horizontal plane
+   * relative to the ground, which made the overlay overshoot at the top of the
+   * screen and fall short at the bottom. Offset the sheet by the exact parallax
+   * for its height, so its tiles line up with the terrain again.
+   */
+  private alignFogToGround(): void {
+    if (!this.fogMesh) return;
+    this.camera.updateMatrixWorld();
+    const ground = new THREE.Vector3(0, 0, 0).project(this.camera);
+    const raised = new THREE.Vector3(0, FOG_PLANE_HEIGHT, 0).project(this.camera);
+    const xUnit = new THREE.Vector3(1, 0, 0).project(this.camera).sub(ground);
+    const zUnit = new THREE.Vector3(0, 0, 1).project(this.camera).sub(ground);
+    const targetX = ground.x - raised.x;
+    const targetY = ground.y - raised.y;
+    const determinant = xUnit.x * zUnit.y - zUnit.x * xUnit.y;
+    if (Math.abs(determinant) < 1e-8) return;
+    const dx = (zUnit.y * targetX - zUnit.x * targetY) / determinant;
+    const dz = (-xUnit.y * targetX + xUnit.x * targetY) / determinant;
+    this.fogMesh.position.set(
+      (this.map.width * this.map.tileSize) / 2 + dx,
+      FOG_PLANE_HEIGHT,
+      (this.map.height * this.map.tileSize) / 2 + dz
+    );
   }
 
   /* ---------------- Camera ---------------- */
