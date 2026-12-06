@@ -63,6 +63,23 @@ def add_noise(buf, start, dur, amp, lowpass=0.35, decay=4.0, attack=0.001):
         if 0 <= idx < len(buf):
             buf[idx] += lp * amp * env
 
+def add_band_noise(buf, start, dur, amp, low=0.08, high=0.5, decay=10.0, attack=0.0005):
+    """A narrow noise band: the short hiss of a field radio or a venting valve."""
+    n = int(SR * dur)
+    i0 = int(start * SR)
+    lp = 0.0
+    hp = 0.0
+    for i in range(n):
+        t = i / n
+        white = rng.uniform(-1, 1)
+        lp += (white - lp) * high
+        hp += (lp - hp) * low
+        a = max(1, int(attack * SR))
+        env = min(1.0, i / a) * math.exp(-decay * t)
+        idx = i0 + i
+        if 0 <= idx < len(buf):
+            buf[idx] += (lp - hp) * amp * env
+
 def normalize(buf, peak=0.9):
     high = max(1e-9, max(abs(v) for v in buf))
     gain = peak / high
@@ -82,40 +99,53 @@ def write(name, buf):
         w.writeframes(data)
     print(name, len(buf) / SR, 's', (OUT / name).stat().st_size, 'bytes')
 
-# Mechanical latch click: low body thud with a short metallic tick. No clean
-# musical pitch, so it sits under the industrial battlefield palette.
-buf = empty(0.14)
-add_noise(buf, 0.0, 0.03, 0.34, lowpass=0.22, decay=28, attack=0.0004)
-add_tone(buf, 0.002, 0.1, 176, 94, 0.5, 'sine', attack=0.0008, release=0.04, overtone=0.1)
-add_noise(buf, 0.0, 0.014, 0.14, lowpass=0.9, decay=36, attack=0.0003)
-add_tone(buf, 0.0, 0.018, 2380, 2050, 0.1, 'triangle', attack=0.0004, release=0.01)
-add_tone(buf, 0.004, 0.024, 1320, 1180, 0.055, 'triangle', attack=0.0004, release=0.012)
-write('ui-click.wav', normalize(buf, 0.78))
+# Battlefield control click: a short rifle-bolt crack, a low chassis thud and
+# a tiny radio squelch. The noise transient does the work; there is no musical
+# pitch, so it sits under the industrial soundtrack.
+buf = empty(0.16)
+add_band_noise(buf, 0.0, 0.028, 0.12, low=0.09, high=0.72, decay=28, attack=0.0002)
+add_noise(buf, 0.0, 0.032, 0.38, lowpass=0.18, decay=30, attack=0.0003)
+add_tone(buf, 0.002, 0.11, 164, 86, 0.58, 'sine', attack=0.0008, release=0.04, overtone=0.12)
+add_tone(buf, 0.0, 0.012, 64, 48, 0.32, 'sine', attack=0.0005, release=0.008)
+add_noise(buf, 0.0, 0.012, 0.16, lowpass=0.92, decay=38, attack=0.0002)
+add_tone(buf, 0.0, 0.018, 2380, 1980, 0.09, 'triangle', attack=0.0004, release=0.01)
+add_band_noise(buf, 0.07, 0.04, 0.035, low=0.12, high=0.42, decay=12, attack=0.002)
+write('ui-click.wav', normalize(buf, 0.8))
 
-# Heavy deployment clamp: two low mechanical hits and a short settling rumble.
-buf = empty(0.46)
-add_noise(buf, 0.0, 0.05, 0.3, lowpass=0.16, decay=17, attack=0.0005)
-add_tone(buf, 0.0, 0.18, 124, 60, 0.56, 'sine', attack=0.001, release=0.09, overtone=0.12)
-add_noise(buf, 0.085, 0.022, 0.18, lowpass=0.62, decay=26, attack=0.0004)
-add_tone(buf, 0.09, 0.09, 186, 98, 0.28, 'sine', attack=0.001, release=0.05, overtone=0.08)
-add_tone(buf, 0.0, 0.022, 1860, 1600, 0.09, 'triangle', attack=0.0004, release=0.01)
-add_tone(buf, 0.09, 0.028, 2420, 1980, 0.07, 'triangle', attack=0.0004, release=0.012)
-add_noise(buf, 0.2, 0.16, 0.12, lowpass=0.055, decay=6.5, attack=0.02)
-write('ui-confirm.wav', normalize(buf, 0.72))
+# Heavy deployment clamp: a radio acknowledgement, two low locking hits and a
+# short servo settling whine. More weight, less toy-robot.
+buf = empty(0.52)
+add_band_noise(buf, 0.0, 0.035, 0.05, low=0.1, high=0.45, decay=16, attack=0.001)
+add_noise(buf, 0.018, 0.06, 0.34, lowpass=0.14, decay=16, attack=0.0005)
+add_tone(buf, 0.018, 0.22, 112, 48, 0.62, 'sine', attack=0.001, release=0.1, overtone=0.14)
+add_tone(buf, 0.018, 0.12, 52, 36, 0.3, 'sine', attack=0.001, release=0.06)
+add_noise(buf, 0.11, 0.025, 0.2, lowpass=0.58, decay=25, attack=0.0004)
+add_tone(buf, 0.115, 0.1, 178, 88, 0.3, 'sine', attack=0.001, release=0.05, overtone=0.09)
+add_tone(buf, 0.018, 0.02, 1720, 1420, 0.075, 'triangle', attack=0.0004, release=0.01)
+add_tone(buf, 0.115, 0.026, 2240, 1760, 0.06, 'triangle', attack=0.0004, release=0.012)
+add_tone(buf, 0.22, 0.24, 250, 118, 0.055, 'saw', attack=0.01, release=0.12)
+add_noise(buf, 0.23, 0.19, 0.11, lowpass=0.045, decay=6.2, attack=0.02)
+write('ui-confirm.wav', normalize(buf, 0.74))
 
-# Pneumatic latch release for back / cancel.
-buf = empty(0.24)
-add_noise(buf, 0.0, 0.16, 0.22, lowpass=0.1, decay=7, attack=0.004)
-add_tone(buf, 0.008, 0.13, 214, 102, 0.3, 'sine', attack=0.002, release=0.06, overtone=0.08)
-add_noise(buf, 0.055, 0.022, 0.12, lowpass=0.74, decay=27, attack=0.0004)
-add_tone(buf, 0.055, 0.02, 1420, 1180, 0.065, 'triangle', attack=0.0004, release=0.01)
-write('ui-back.wav', normalize(buf, 0.6))
+# Pneumatic release: the pressure dumps before the latch knocks back.
+buf = empty(0.28)
+add_band_noise(buf, 0.0, 0.03, 0.045, low=0.12, high=0.5, decay=18, attack=0.001)
+add_noise(buf, 0.008, 0.18, 0.24, lowpass=0.085, decay=6.8, attack=0.004)
+add_tone(buf, 0.02, 0.15, 196, 92, 0.32, 'sine', attack=0.002, release=0.07, overtone=0.09)
+add_tone(buf, 0.02, 0.08, 52, 38, 0.18, 'sine', attack=0.002, release=0.04)
+add_noise(buf, 0.07, 0.024, 0.14, lowpass=0.7, decay=25, attack=0.0004)
+add_tone(buf, 0.07, 0.02, 1380, 1120, 0.06, 'triangle', attack=0.0004, release=0.01)
+add_band_noise(buf, 0.19, 0.06, 0.028, low=0.1, high=0.38, decay=8, attack=0.004)
+write('ui-back.wav', normalize(buf, 0.62))
 
-# Low double buzz for a rejected order, matching the battlefield alarms rather
-# than a bright error beep.
-buf = empty(0.38)
-add_tone(buf, 0.0, 0.12, 132, 108, 0.23, 'saw', attack=0.002, release=0.04, overtone=0.2)
-add_tone(buf, 0.16, 0.13, 114, 92, 0.21, 'saw', attack=0.002, release=0.05, overtone=0.2)
-add_noise(buf, 0.0, 0.025, 0.05, lowpass=0.3, decay=13, attack=0.0005)
-add_noise(buf, 0.16, 0.025, 0.045, lowpass=0.3, decay=13, attack=0.0005)
-write('ui-error.wav', normalize(buf, 0.56))
+# Klaxon reject: three descending low pulses with a radio-static lead-in.
+buf = empty(0.5)
+add_band_noise(buf, 0.0, 0.028, 0.045, low=0.14, high=0.55, decay=20, attack=0.0005)
+add_tone(buf, 0.015, 0.12, 142, 112, 0.25, 'saw', attack=0.002, release=0.04, overtone=0.22)
+add_tone(buf, 0.015, 0.14, 58, 48, 0.16, 'sine', attack=0.002, release=0.05)
+add_tone(buf, 0.17, 0.12, 126, 99, 0.23, 'saw', attack=0.002, release=0.04, overtone=0.22)
+add_tone(buf, 0.325, 0.14, 110, 86, 0.2, 'saw', attack=0.002, release=0.05, overtone=0.22)
+add_noise(buf, 0.0, 0.026, 0.05, lowpass=0.28, decay=13, attack=0.0005)
+add_noise(buf, 0.17, 0.026, 0.045, lowpass=0.28, decay=13, attack=0.0005)
+add_noise(buf, 0.325, 0.03, 0.04, lowpass=0.28, decay=12, attack=0.0005)
+write('ui-error.wav', normalize(buf, 0.58))
