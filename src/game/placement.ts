@@ -10,9 +10,12 @@ export function buildingTileAnchor(
   y: number,
   footprint: { w: number; h: number }
 ): { tileX: number; tileY: number } {
+  // Pick the tile-aligned origin whose footprint centre is nearest the
+  // pointer. The old floor(pointer) - floor(size / 2) form biased even-sized
+  // structures up and left, so the preview sat off the cursor.
   return {
-    tileX: Math.floor(x / map.tileSize) - Math.floor(footprint.w / 2),
-    tileY: Math.floor(y / map.tileSize) - Math.floor(footprint.h / 2)
+    tileX: Math.round(x / map.tileSize - footprint.w / 2),
+    tileY: Math.round(y / map.tileSize - footprint.h / 2)
   };
 }
 

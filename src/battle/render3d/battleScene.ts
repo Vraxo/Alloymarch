@@ -12,6 +12,7 @@ import type {
   UnitState,
   Vec2
 } from "../../game/types";
+import { buildingTileAnchor } from "../../game/placement";
 import { createBattleCamera, placeBattleCamera, resizeBattleCamera } from "./camera";
 import { createTerrain, type TerrainView } from "./terrain";
 import { createBuildingModel, createUnitModel, TEAM_PALETTES, type TeamPalette } from "./models";
@@ -452,20 +453,18 @@ export class BattleScene {
       return;
     }
     const def = buildingDefinition(this.ghostKind);
-    const tileSize = this.map.tileSize;
-    const tileX = Math.floor(world.x / tileSize) - Math.floor(def.footprint.w / 2);
-    const tileY = Math.floor(world.y / tileSize) - Math.floor(def.footprint.h / 2);
-    this.ghostGroup.position.set((tileX + def.footprint.w / 2) * tileSize, 0, (tileY + def.footprint.h / 2) * tileSize);
+    const anchor = buildingTileAnchor(this.map, world.x, world.y, def.footprint);
+    this.ghostGroup.position.set(
+      (anchor.tileX + def.footprint.w / 2) * this.map.tileSize,
+      0,
+      (anchor.tileY + def.footprint.h / 2) * this.map.tileSize
+    );
     this.ghostGroup.visible = true;
   }
 
   get ghostAnchor(): { tileX: number; tileY: number } | null {
     if (!this.ghostKind || !this.pointerWorld) return null;
-    const def = buildingDefinition(this.ghostKind);
-    return {
-      tileX: Math.floor(this.pointerWorld.x / this.map.tileSize) - Math.floor(def.footprint.w / 2),
-      tileY: Math.floor(this.pointerWorld.y / this.map.tileSize) - Math.floor(def.footprint.h / 2)
-    };
+    return buildingTileAnchor(this.map, this.pointerWorld.x, this.pointerWorld.y, buildingDefinition(this.ghostKind).footprint);
   }
 
   get pointer(): Vec2 | null {

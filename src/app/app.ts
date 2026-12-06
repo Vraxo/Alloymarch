@@ -40,8 +40,6 @@ export class App {
   private attract: AttractMode | null = null;
   private readonly uiAudio: UiAudio;
   private readonly menuMusic: MenuMusic;
-  private hoverTarget: Element | null = null;
-  private lastHoverAt = 0;
   private online: OnlineClient | null = null;
   private onlineUnsubscribe: (() => void) | null = null;
   private lobbyUnsubscribe: (() => void) | null = null;
@@ -57,7 +55,6 @@ export class App {
     this.uiAudio = new UiAudio(muted);
     this.menuMusic = new MenuMusic(muted);
     this.root.addEventListener("pointerdown", this.handleUiPress);
-    this.root.addEventListener("pointerover", this.handleUiHover);
   }
 
   private syncAudioMute(): void {
@@ -76,17 +73,6 @@ export class App {
         ? "confirm"
         : "click";
     this.uiAudio.play(sound);
-  };
-
-  private handleUiHover = (event: PointerEvent): void => {
-    const target = event.target instanceof Element ? event.target.closest<HTMLElement>("button, .toggle") : null;
-    if (!target || target === this.hoverTarget) return;
-    this.syncAudioMute();
-    this.hoverTarget = target;
-    const now = performance.now();
-    if (now - this.lastHoverAt < 55) return;
-    this.lastHoverAt = now;
-    this.uiAudio.play("hover");
   };
 
   private teardownAttract(): void {
