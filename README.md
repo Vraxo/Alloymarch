@@ -1,5 +1,7 @@
 # Alloymarch
 
+[![CI](https://github.com/Vraxo/Alloymarch/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Vraxo/Alloymarch/actions/workflows/ci.yml)
+
 A Rusted Warfare–inspired real-time strategy **vertical slice**: one deterministic simulation, three hosts (browser, AI, authoritative server), one command language.
 
 Build extractors on amber pools, raise factories, mass tanks and artillery, and break the enemy's last structure. Play a skirmish against one of three AI temperaments, or fight a human over the network with matchmaking, private rooms and reconnect.
