@@ -233,6 +233,7 @@ export class GameAudio {
           this.play("cannon", pan);
           break;
         case "beam":
+        case "intercept":
           this.play("laser", pan);
           break;
         case "explosion":

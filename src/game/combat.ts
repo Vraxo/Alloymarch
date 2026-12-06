@@ -325,13 +325,16 @@ export function updateProjectiles(ctx: SimContext, dt: number): void {
 /* Laser interception                                                  */
 /* ------------------------------------------------------------------ */
 
-export function updateLaserDefenses(ctx: SimContext, dt: number): void {
+const LASER_INTERCEPT_COOLDOWN = 0.14;
+
+export function updateLaserDefenses(ctx: SimContext, _dt: number): void {
   const state = ctx.state;
   for (const entity of state.entities) {
     if (entity.category !== "building" || !entity.built) continue;
     const level = buildingLevel(entity.kind, entity.level);
     if (!level.interceptRadius) continue;
-    entity.cooldown = Math.max(0, entity.cooldown - dt);
+    // Building cooldowns are already ticked by updateStructures; ticking twice
+    // here would silently double the interception rate.
     if (entity.cooldown > 0) continue;
 
     let best: Projectile | null = null;
@@ -345,13 +348,14 @@ export function updateLaserDefenses(ctx: SimContext, dt: number): void {
     }
 
     if (!best) continue;
-    entity.cooldown = 0.22;
+    entity.cooldown = LASER_INTERCEPT_COOLDOWN;
     entity.facing = Math.atan2(best.y - entity.y, best.x - entity.x);
     addEffect(ctx, "intercept", best.x, best.y, 16, entity.team, {
       fromX: entity.x,
       fromY: entity.y,
       fromZ: 42
     });
+    entity.kills += 1;
     state.projectiles = state.projectiles.filter((projectile) => projectile.id !== best.id);
   }
 }

@@ -380,6 +380,10 @@ export class BattleHud {
         lines.push(entity.built ? `Operational · Tier ${entity.level}` : `Constructing ${Math.round(entity.buildProgress * 100)}%`);
         lines.push(`Armour: ${buildingDefinition(entity.kind).armor}`);
         if (level.income) lines.push(`Income +${level.income}/s`);
+        if (level.interceptRadius) {
+          lines.push(`Intercepts missiles & shells within ${level.interceptRadius}`);
+          if (entity.kills > 0) lines.push(`Interceptions: ${entity.kills}`);
+        }
         if (entity.upgrade) lines.push(`Upgrading ${Math.round((1 - entity.upgrade.remaining / entity.upgrade.total) * 100)}%`);
         if (entity.queue.length > 0) lines.push(`Production queue: ${entity.queue.length}`);
       }

@@ -434,8 +434,13 @@ export function createBuildingModel(kind: BuildingKind, palette: TeamPalette): T
       turret.name = "turret";
       parts(turret, box(40, 26, 44), team, 0, 0, 0);
       parts(turret, box(14, 16, 20), dark, -18, 4, 0);
-      parts(turret, cylinder(4, 4, 56, 6), metal, 30, 2, 8, { z: Math.PI / 2 });
-      parts(turret, cylinder(4, 4, 56, 6), metal, 30, 2, -8, { z: Math.PI / 2 });
+      const singleBarrel = parts(turret, cylinder(4, 4, 56, 6), metal, 30, 2, 0, { z: Math.PI / 2 });
+      singleBarrel.name = "barrel-single";
+      for (const z of [-8, 8]) {
+        const barrel = parts(turret, cylinder(4, 4, 56, 6), metal, 30, 2, z, { z: Math.PI / 2 });
+        barrel.name = "barrel-multi";
+        barrel.visible = false;
+      }
       turret.position.set(0, 36, 0);
       group.add(turret);
       addShadow(group, 44);
@@ -494,4 +499,17 @@ export function createBuildingModel(kind: BuildingKind, palette: TeamPalette): T
 
   group.userData.kind = kind;
   return group;
+}
+
+/**
+ * Applies upgrade-level details that differ only in silhouette. The turret
+ * starts with a single centred barrel; its first upgrade swaps that for the
+ * twin cannon.
+ */
+export function applyBuildingLevelVisuals(group: THREE.Object3D, level: number): void {
+  const twin = level >= 2;
+  group.traverse((child) => {
+    if (child.name === "barrel-single") child.visible = !twin;
+    else if (child.name === "barrel-multi") child.visible = twin;
+  });
 }

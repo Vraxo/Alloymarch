@@ -115,7 +115,7 @@ export const BUILDING_DEFINITIONS: Record<BuildingKind, BuildingDefinition> = {
   turret: {
     kind: "turret",
     name: "Turret",
-    description: "Ground defence gun. Upgrade for more range, damage and armour.",
+    description: "Ground defence gun with one barrel. Upgrade fits a twin cannon, adding range, damage and armour.",
     cost: 600,
     buildTime: 10,
     footprint: { w: 2, h: 2 },
