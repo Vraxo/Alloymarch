@@ -6,6 +6,12 @@ import { MAP_PRESETS } from "../game/map";
 import { createMatch, stepMatch, type Match } from "../game/match";
 import { createSnapshot } from "../game/snapshot";
 import type { EntityState, Vec2 } from "../game/types";
+import {
+  clampSpectatorFocus,
+  fitSpectatorZoom,
+  stepSpectatorCamera,
+  type SpectatorViewport
+} from "./spectatorCamera";
 
 /**
  * Menu attract mode.
@@ -13,19 +19,22 @@ import type { EntityState, Vec2 } from "../game/types";
  * The title screen runs a real AI-vs-AI skirmish in the same deterministic
  * simulation and the same Three.js battlefield renderer as a played match.
  * There is no scripted diorama: both commanders build, expand and fight through
- * the normal command queue, while a spectator camera drifts toward the action.
+ * the normal command queue, while a spectator camera glides between engagements.
  */
 
 const PREROLL_SECONDS = 45;
 const MAX_PREVIEW_MATCH_SECONDS = 210;
 const POST_MATCH_SECONDS = 5;
-const CAMERA_MARGIN = 460;
+const ATTRACT_ZOOM = 0.84;
+/** How often the spectator chooses a new area to watch. */
+const FOCUS_INTERVAL = 8;
+/** Keep short refinements from feeling twitchy. */
+const FOCUS_BLEND = 0.35;
+const RETARGET_DISTANCE = 900;
+const EDGE_MARGIN = 32;
 const CLOSE_COMBAT_RANGE = 1650;
 const CLUSTER_RADIUS = 540;
-
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
-}
+const BLAST_CLUSTER_RADIUS = 620;
 
 function webglAvailable(): boolean {
   try {
@@ -43,12 +52,14 @@ export class AttractMode {
   private readonly host: HTMLElement;
   private readonly onScene: ((name: string) => void) | undefined;
   private readonly reducedMotion: boolean;
-  private readonly cameraPhase = Math.random() * Math.PI * 2;
   private match: Match | null = null;
   private view: MatchView | null = null;
   private scene: BattleScene | null = null;
   private bots: BotController[] = [];
   private camera: Vec2 = { x: 0, y: 0 };
+  /** Where the camera is heading; sampled so it never chases every stray shot. */
+  private focus: Vec2 = { x: 0, y: 0 };
+  private nextFocusAt = 0;
   private accumulator = 0;
   private postMatch = 0;
   private elapsed = 0;
@@ -115,14 +126,18 @@ export class AttractMode {
     this.accumulator = 0;
     this.postMatch = 0;
     this.elapsed = 0;
+    this.nextFocusAt = FOCUS_INTERVAL * 0.75;
 
     // Skip the quiet opening so the menu shows established bases and moving
     // armies rather than two empty spawns.
     this.simulate(PREROLL_SECONDS);
     this.publishState();
 
-    scene.zoomBy(0.9);
-    this.camera = this.actionPoint();
+    const fitZoom = fitSpectatorZoom(this.spectatorViewport(scene, ATTRACT_ZOOM), ATTRACT_ZOOM);
+    scene.zoomBy(fitZoom / scene.zoom);
+    const opening = this.clampToMap(this.actionPoint(), scene);
+    this.camera = { ...opening };
+    this.focus = { ...opening };
     scene.focus(this.camera);
     scene.sync(this.view, 0);
     scene.render();
@@ -192,20 +207,58 @@ export class AttractMode {
     scene.render();
   }
 
+  /**
+   * Spectator framing. The old version offset a continuously-moving focus by
+   * two sine waves, which made the camera wander through fights and off the
+   * terrain. Here the focus is sampled on a slow cadence, then the camera
+   * glides toward it at a bounded speed. The target is clamped against the
+   * camera's real world-space footprint, so the black void around the map can
+   * never enter the frame.
+   */
   private updateCamera(dt: number, scene: BattleScene): void {
-    const match = this.match;
-    if (!match) return;
-    const focus = this.actionPoint();
-    const mapWidth = match.state.map.width * match.state.map.tileSize;
-    const mapHeight = match.state.map.height * match.state.map.tileSize;
-    const driftX = Math.sin(this.elapsed * 0.085 + this.cameraPhase) * 170;
-    const driftY = Math.cos(this.elapsed * 0.063 + this.cameraPhase * 1.4) * 130;
-    const targetX = clamp(focus.x + driftX, CAMERA_MARGIN, mapWidth - CAMERA_MARGIN);
-    const targetY = clamp(focus.y + driftY, CAMERA_MARGIN, mapHeight - CAMERA_MARGIN);
-    const follow = 1 - Math.exp(-dt * 0.95);
-    this.camera.x += (targetX - this.camera.x) * follow;
-    this.camera.y += (targetY - this.camera.y) * follow;
+    if (!this.match) return;
+
+    if (this.elapsed >= this.nextFocusAt) {
+      const candidate = this.clampToMap(this.actionPoint(), scene);
+      const distance = Math.hypot(candidate.x - this.focus.x, candidate.y - this.focus.y);
+      if (distance > RETARGET_DISTANCE) {
+        this.focus = { ...candidate };
+      } else {
+        this.focus.x += (candidate.x - this.focus.x) * FOCUS_BLEND;
+        this.focus.y += (candidate.y - this.focus.y) * FOCUS_BLEND;
+      }
+      this.nextFocusAt = this.elapsed + FOCUS_INTERVAL;
+    }
+
+    const target = this.clampToMap(this.focus, scene);
+    this.focus = target;
+    // Ease in and out by speed rather than snapping: long journeys move at a
+    // steady cinematic pace, small corrections settle gently.
+    this.camera = stepSpectatorCamera(this.camera, target, dt);
+    this.camera = this.clampToMap(this.camera, scene);
     scene.focus(this.camera);
+  }
+
+  /**
+   * Clamps a camera focus to the part of the map that keeps the whole
+   * viewport over terrain. Uses the same ground pitch scale as the renderer so
+   * the vertical footprint is exact rather than a guessed margin.
+   */
+  private clampToMap(point: Vec2, scene: BattleScene): Vec2 {
+    return clampSpectatorFocus(point, this.spectatorViewport(scene, scene.zoom));
+  }
+
+  private spectatorViewport(scene: BattleScene, zoom: number): SpectatorViewport {
+    const map = this.match?.state.map;
+    return {
+      worldWidth: (map?.width ?? 56) * (map?.tileSize ?? 64),
+      worldHeight: (map?.height ?? 44) * (map?.tileSize ?? 64),
+      viewportWidth: this.host.clientWidth || 1280,
+      viewportHeight: this.host.clientHeight || 720,
+      viewHeight: scene.viewHeight,
+      zoom,
+      margin: EDGE_MARGIN
+    };
   }
 
   private actionPoint(): Vec2 {
@@ -220,10 +273,15 @@ export class AttractMode {
       ["explosion", "impact", "beam", "intercept", "death"].includes(effect.kind)
     );
     if (blasts.length > 0) {
-      return {
-        x: blasts.reduce((total, effect) => total + effect.x, 0) / blasts.length,
-        y: blasts.reduce((total, effect) => total + effect.y, 0) / blasts.length
-      };
+      // Average the busiest firefight rather than the midpoint of every
+      // unrelated skirmish on the map.
+      const cluster = this.densestPoints(blasts, BLAST_CLUSTER_RADIUS);
+      if (cluster.length > 0) {
+        return {
+          x: cluster.reduce((total, effect) => total + effect.x, 0) / cluster.length,
+          y: cluster.reduce((total, effect) => total + effect.y, 0) / cluster.length
+        };
+      }
     }
 
     const units = [...view.entities.values()].filter((entity) => entity.category === "unit");
@@ -262,9 +320,13 @@ export class AttractMode {
   }
 
   private densestCluster(units: EntityState[]): EntityState[] {
-    let best: EntityState[] = [];
-    for (const anchor of units) {
-      const group = units.filter((unit) => Math.hypot(unit.x - anchor.x, unit.y - anchor.y) < CLUSTER_RADIUS);
+    return this.densestPoints(units, CLUSTER_RADIUS);
+  }
+
+  private densestPoints<T extends Vec2>(points: T[], radius: number): T[] {
+    let best: T[] = [];
+    for (const anchor of points) {
+      const group = points.filter((point) => Math.hypot(point.x - anchor.x, point.y - anchor.y) < radius);
       if (group.length > best.length) best = group;
     }
     return best;
@@ -273,6 +335,10 @@ export class AttractMode {
   private renderStill = (): void => {
     if (this.disposed || !this.scene || !this.view) return;
     this.scene.resize();
+    const framing = this.clampToMap(this.focus, this.scene);
+    this.focus = framing;
+    this.camera = { ...framing };
+    this.scene.focus(this.camera);
     this.scene.sync(this.view, 0);
     this.scene.render();
   };

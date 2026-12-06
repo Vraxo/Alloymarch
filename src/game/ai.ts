@@ -438,7 +438,7 @@ export function botCommands(state: MatchState, bot: BotController): Command[] {
       );
     }
 
-    if (!build && laserDefenses.length === 0 && state.time > 320 && player.credits > 2400) {
+    if (!build && laserDefenses.length === 0 && state.time > 240 && player.credits > 2000) {
       build = tryBuildCommand(
         state,
         player,

@@ -15,7 +15,13 @@ import type {
 import { buildingTileAnchor } from "../../game/placement";
 import { createBattleCamera, placeBattleCamera, resizeBattleCamera } from "./camera";
 import { createTerrain, type TerrainView } from "./terrain";
-import { createBuildingModel, createUnitModel, TEAM_PALETTES, type TeamPalette } from "./models";
+import {
+  applyBuildingLevelVisuals,
+  createBuildingModel,
+  createUnitModel,
+  TEAM_PALETTES,
+  type TeamPalette
+} from "./models";
 import type { MatchView } from "../viewState";
 import { renderableEntities } from "../viewState";
 
@@ -36,6 +42,7 @@ interface EntityVisual {
   category: "unit" | "building";
   team: TeamId;
   kind: string;
+  level: number;
   x: number;
   y: number;
   facing: number;
@@ -560,6 +567,7 @@ export class BattleScene {
     }
 
     if (ghost) tintGhost(group, true);
+    if (entity.category === "building") applyBuildingLevelVisuals(group, entity.level);
 
     const height =
       entity.category === "unit" && unitDefinition(entity.kind).domain === "air" ? AIR_VISUAL_HEIGHT : 0;
@@ -571,6 +579,7 @@ export class BattleScene {
       category: entity.category,
       team: entity.team,
       kind: entity.kind,
+      level: entity.category === "building" ? entity.level : 0,
       x: entity.x,
       y: entity.y,
       facing: entity.facing,
@@ -607,6 +616,10 @@ export class BattleScene {
     visual.facing = lerpAngle(visual.facing, visual.targetFacing, 1 - Math.exp(-dt * 12));
 
     const building: BuildingState | null = entity.category === "building" ? entity : null;
+    if (building && visual.level !== building.level) {
+      applyBuildingLevelVisuals(visual.group, building.level);
+      visual.level = building.level;
+    }
     const air = entity.category === "unit" && unitDefinition(entity.kind).domain === "air";
     let yOffset = visual.height;
     if (air) yOffset += Math.sin(this.elapsed * 3 + entity.id) * 3;
