@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createManualScenario, MANUAL_SCENARIOS } from "../../src/app/manualDemo";
+import { createManualScenario, manualScenarioCamera, MANUAL_SCENARIOS } from "../../src/app/manualDemo";
 import { stepMatch } from "../../src/game/match";
 
 describe("field manual scenarios", () => {
@@ -11,6 +11,18 @@ describe("field manual scenarios", () => {
       for (let tick = 0; tick < 90; tick += 1) stepMatch(match);
       expect(match.state.entities.length).toBeGreaterThan(0);
       expect(Number.isFinite(match.state.tick)).toBe(true);
+    }
+  });
+
+  it("frames each demonstration tightly around its actors", () => {
+    for (const info of MANUAL_SCENARIOS) {
+      const { match } = createManualScenario(info.id);
+      const frame = manualScenarioCamera(match, 1080, 1.5);
+      expect(frame).not.toBeNull();
+      expect(Number.isFinite(frame!.focus.x)).toBe(true);
+      expect(Number.isFinite(frame!.focus.y)).toBe(true);
+      expect(frame!.zoom).toBeGreaterThanOrEqual(1);
+      expect(frame!.zoom).toBeLessThanOrEqual(3.6);
     }
   });
 

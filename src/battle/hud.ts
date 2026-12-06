@@ -62,7 +62,6 @@ export class BattleHud {
   private readonly armyValue: HTMLElement;
   private readonly factionName: HTMLElement;
   private readonly opponentName: HTMLElement;
-  private readonly opponentMeta: HTMLElement;
   private readonly alertList: HTMLElement;
   private readonly minimap: HTMLCanvasElement;
   private readonly minimapLabel: HTMLElement;
@@ -99,7 +98,7 @@ export class BattleHud {
     this.scene = scene;
     this.callbacks = callbacks;
 
-    this.root = el("div", "battle-ui");
+    this.root = el("div", "battle-ui no-selection");
     host.appendChild(this.root);
 
     this.overlay = el("canvas", "hud-overlay");
@@ -115,11 +114,10 @@ export class BattleHud {
     crest.innerHTML = "<span></span>";
     this.factionName = el("div", "faction-name", "CRIMSON PACT");
     const factionText = el("div", "faction-text");
-    factionText.append(this.factionName, el("div", "faction-sub", "Field Command"));
+    factionText.append(this.factionName);
     faction.append(crest, factionText);
 
     const resources = el("div", "resource-block");
-    resources.append(el("div", "resource-label", "CREDITS"));
     this.creditsValue = el("div", "resource-value", "$0");
     this.incomeValue = el("div", "resource-income", "+0/s");
     const resourceText = el("div", "resource-text");
@@ -127,17 +125,19 @@ export class BattleHud {
     resources.append(resourceText);
 
     this.armyValue = el("div", "army-block", "0 UNITS");
+    this.armyValue.title = "Owned units and structures";
 
     const clockBlock = el("div", "clock-block");
-    clockBlock.append(el("div", "clock-label", "MISSION TIME"), (this.clockValue = el("div", "clock-value", "0:00")));
+    clockBlock.title = "Mission time";
+    this.clockValue = el("div", "clock-value", "0:00");
+    clockBlock.append(this.clockValue);
 
     const opponent = el("div", "opponent-block");
     this.opponentName = el("div", "opponent-name", "AZURE COMPACT");
-    this.opponentMeta = el("div", "opponent-meta", "Standing by");
-    opponent.append(el("div", "opponent-label", "OPPOSITION"), this.opponentName, this.opponentMeta);
+    opponent.append(el("span", "opponent-label", "VS"), this.opponentName);
 
     const actions = el("div", "top-actions");
-    this.fullscreenButton = el("button", "ghost-button fullscreen-button", "FULLSCREEN");
+    this.fullscreenButton = el("button", "ghost-button fullscreen-button", "FULL");
     this.fullscreenButton.type = "button";
     this.fullscreenButton.title = "Toggle fullscreen (Alt+Enter)";
     this.fullscreenButton.addEventListener("click", () => void this.toggleFullscreen());
@@ -235,7 +235,7 @@ export class BattleHud {
   }
 
   private syncFullscreenLabel = (): void => {
-    this.fullscreenButton.textContent = isFullscreen() ? "EXIT FULL" : "FULLSCREEN";
+    this.fullscreenButton.textContent = isFullscreen() ? "EXIT FULL" : "FULL";
   };
 
   private onFullscreenKey = (event: KeyboardEvent): void => {
@@ -270,15 +270,13 @@ export class BattleHud {
     const own = [...view.entities.values()].filter((entity) => entity.team === view.viewerTeam);
     const unitCount = own.filter((entity) => entity.category === "unit").length;
     const buildingCount = own.filter((entity) => entity.category === "building").length;
-    this.armyValue.textContent = `${unitCount} UNITS · ${buildingCount} STRUCTURES`;
+    this.armyValue.textContent = `${unitCount} UNITS`;
+    this.armyValue.title = `${unitCount} units · ${buildingCount} structures`;
     this.factionName.textContent = view.viewerTeam === 0 ? "CRIMSON PACT" : "AZURE COMPACT";
 
     const opponent = view.players.find((player) => player.team !== view.viewerTeam);
     this.opponentName.textContent = opponent?.name.toUpperCase() ?? "UNKNOWN";
-    this.opponentMeta.textContent =
-      opponent && !opponent.alive
-        ? "ELIMINATED"
-        : `${options.connection ?? "LOCAL SIM"}${options.pingMs !== undefined ? ` · ${Math.round(options.pingMs)} ms` : ""}`;
+    this.opponentName.classList.toggle("eliminated", Boolean(opponent && !opponent.alive));
     this.statusPill.textContent =
       view.phase === "finished"
         ? `MATCH COMPLETE · ${FOG_MODE_LABELS[view.fogMode]}`
@@ -370,6 +368,8 @@ export class BattleHud {
     const selected = [...selection]
       .map((id) => entityForSelection(view, id))
       .filter((entity): entity is EntityState => Boolean(entity));
+
+    this.root.classList.toggle("no-selection", selected.length === 0 && !this.placementKind);
 
     if (selected.length === 0) {
       this.selectionTeam.classList.add("hidden");

@@ -2,8 +2,9 @@ import * as THREE from "three";
 import { TERRAIN_GROUND, TERRAIN_LAVA, TERRAIN_POOL, TERRAIN_ROCK, TERRAIN_WATER, type MatchMap } from "../../game/types";
 
 /**
- * Terrain is one vertex-coloured mesh plus instanced rocks and glowing resource
- * pools. Static geometry is built once per match; nothing here changes per tick.
+ * Terrain is one vertex-coloured mesh plus instanced rocks and shallow dark
+ * resource dents. Static geometry is built once per match; nothing here changes
+ * per tick.
  */
 export interface TerrainView {
   group: THREE.Group;
@@ -30,7 +31,8 @@ export function createTerrain(map: MatchMap): TerrainView {
   const sandLight = new THREE.Color(verdant ? 0x53783b : 0x4b6135);
   const sandDark = new THREE.Color(verdant ? 0x466633 : 0x3d522b);
   const rock = new THREE.Color(0x6a635a);
-  const pool = new THREE.Color(0x3d3a25);
+  // Resource dents are almost black; no gold fill or emissive glow.
+  const pool = new THREE.Color(0x1c1a14);
   // Beds stay dark and neutral. Colouring the ground beneath water/lava teal
   // or orange bleeds through the shared shoreline vertices as a glowing halo.
   const waterBed = new THREE.Color(0x173029);
@@ -143,7 +145,6 @@ export function createTerrain(map: MatchMap): TerrainView {
   const matrix = new THREE.Matrix4();
   const quaternion = new THREE.Quaternion();
   const scale = new THREE.Vector3();
-  const scaleVector = new THREE.Vector3();
   const positionVector = new THREE.Vector3();
   let instance = 0;
   for (const tile of rockTiles) {
@@ -171,57 +172,21 @@ export function createTerrain(map: MatchMap): TerrainView {
   /* ---------------- resource pools ---------------- */
 
   const poolGroup = new THREE.Group();
-  const poolTexture = createPoolTexture();
+  poolGroup.name = "resource-dents";
   const poolMaterial = new THREE.MeshStandardMaterial({
-    color: poolTexture ? 0xffffff : 0xc99a3d,
-    ...(poolTexture ? { map: poolTexture } : {}),
-    emissive: 0x8f5415,
-    emissiveIntensity: 0.28,
-    roughness: 0.34,
-    metalness: 0.16,
-    transparent: true,
-    depthWrite: false
+    color: 0x090806,
+    roughness: 0.98,
+    metalness: 0.02,
+    flatShading: true,
+    side: THREE.DoubleSide
   });
-  const crystalMaterial = new THREE.MeshStandardMaterial({
-    color: 0xf6b84f,
-    emissive: 0xc67917,
-    emissiveIntensity: 1.05,
-    roughness: 0.3,
-    metalness: 0.24,
-    flatShading: true
-  });
-  const crystalGeometry = new THREE.ConeGeometry(1, 3, 5);
-  const crystals = new THREE.InstancedMesh(crystalGeometry, crystalMaterial, Math.max(1, map.pools.length * 6));
-  let crystalCount = 0;
   for (const anchor of map.pools) {
     const size = map.tileSize;
-    const centerX = (anchor.x + 0.5) * size;
-    const centerZ = (anchor.y + 0.5) * size;
-    // An irregular mineral seep, not a bright square or a ring halo. The
-    // transparent texture feathers into the grass at its own ragged edge.
-    const pad = new THREE.Mesh(new THREE.PlaneGeometry(size * 1.28, size * 1.28), poolMaterial);
-    pad.rotation.x = -Math.PI / 2;
-    pad.rotation.z = hash2(anchor.x, anchor.y) * Math.PI * 2;
-    pad.position.set(centerX, 1.35, centerZ);
-    pad.renderOrder = -1;
-    poolGroup.add(pad);
-
-    for (let shard = 0; shard < 6; shard += 1) {
-      const angle = (shard / 6) * Math.PI * 2 + hash2(anchor.x + shard, anchor.y) * 0.7;
-      const radius = size * (0.3 + hash2(anchor.y, anchor.x + shard) * 0.12);
-      const scale = 2.6 + hash2(anchor.x + 3, anchor.y + shard) * 3.2;
-      positionVector.set(centerX + Math.cos(angle) * radius, scale * 1.15, centerZ + Math.sin(angle) * radius);
-      quaternion.setFromEuler(new THREE.Euler(0.12 * Math.sin(angle), angle, 0.16 * Math.cos(angle)));
-      scaleVector.set(scale * 0.48, scale, scale * 0.48);
-      matrix.compose(positionVector, quaternion, scaleVector);
-      crystals.setMatrixAt(crystalCount++, matrix);
-    }
+    const dent = new THREE.Mesh(createPoolDentGeometry(size * 0.68, anchor.x, anchor.y), poolMaterial);
+    dent.position.set((anchor.x + 0.5) * size, 0, (anchor.y + 0.5) * size);
+    dent.receiveShadow = true;
+    poolGroup.add(dent);
   }
-  crystals.count = crystalCount;
-  crystals.instanceMatrix.needsUpdate = true;
-  crystals.castShadow = true;
-  crystals.receiveShadow = true;
-  poolGroup.add(crystals);
   group.add(poolGroup);
 
   /* ---------------- scattered debris ---------------- */
@@ -247,15 +212,9 @@ export function createTerrain(map: MatchMap): TerrainView {
   debris.instanceMatrix.needsUpdate = true;
   group.add(debris);
 
-  let elapsed = 0;
   return {
     group,
-    update: (dt: number) => {
-      elapsed += dt;
-      updateWater?.(dt);
-      poolMaterial.emissiveIntensity = 0.28 + Math.sin(elapsed * 1.4) * 0.06;
-      crystalMaterial.emissiveIntensity = 1.05 + Math.sin(elapsed * 1.9 + 1.2) * 0.12;
-    },
+    update: (dt: number) => updateWater?.(dt),
     dispose: () => {
       group.traverse((object) => {
         const mesh = object as THREE.Mesh;
@@ -503,77 +462,28 @@ function createShoreFoam(maskCanvas: HTMLCanvasElement, maskData: ImageData): TH
 
 
 /**
- * A mineral seep painted as an irregular, feathered blob. It deliberately has
- * no circular glow or perfect ring: the extractor should sit on a natural
- * outcrop, not a UI halo.
+ * A shallow, irregular bowl. The centre sits just above the ground plane so it
+ * reads as a dark dent without punching a hole in the terrain mesh or leaving
+ * room for the light to catch a golden rim.
  */
-function createPoolTexture(): THREE.CanvasTexture | null {
-  if (typeof document === "undefined") return null;
-  const size = 192;
-  const canvas = document.createElement("canvas");
-  canvas.width = size;
-  canvas.height = size;
-  const context = canvas.getContext("2d");
-  if (!context) return null;
-  context.clearRect(0, 0, size, size);
-  const center = size / 2;
-
-  const blob = (radius: number, fill: string | CanvasGradient, seed: number): void => {
-    context.beginPath();
-    for (let point = 0; point <= 24; point += 1) {
-      const angle = (point / 24) * Math.PI * 2;
-      const wobble = 0.82 + hash2(point + seed, seed * 3 + 7) * 0.28;
-      const r = radius * wobble;
-      const x = center + Math.cos(angle) * r;
-      const y = center + Math.sin(angle) * r;
-      if (point === 0) context.moveTo(x, y);
-      else context.lineTo(x, y);
-    }
-    context.closePath();
-    context.fillStyle = fill;
-    context.fill();
-  };
-
-  blob(88, "#2a2117", 3);
-  const glow = context.createRadialGradient(center, center, 4, center, center, 80);
-  glow.addColorStop(0, "#ffd36b");
-  glow.addColorStop(0.38, "#e7a53a");
-  glow.addColorStop(0.76, "#9a641f");
-  glow.addColorStop(1, "#4b351b");
-  blob(83, glow, 8);
-
-  // Dark fissures and a few brighter mineral veins keep the pool from reading
-  // as a flat orange sticker.
-  context.lineCap = "round";
-  for (let index = 0; index < 14; index += 1) {
-    const angle = hash2(index, 41) * Math.PI * 2;
-    const inner = 9 + hash2(index, 53) * 22;
-    const outer = 48 + hash2(index, 67) * 33;
-    context.strokeStyle = index % 3 === 0 ? "rgba(255, 224, 150, 0.34)" : "rgba(42, 30, 17, 0.58)";
-    context.lineWidth = index % 3 === 0 ? 1.1 : 1.8;
-    context.beginPath();
-    context.moveTo(center + Math.cos(angle) * inner, center + Math.sin(angle) * inner);
-    context.quadraticCurveTo(
-      center + Math.cos(angle + 0.28) * outer * 0.62,
-      center + Math.sin(angle + 0.28) * outer * 0.62,
-      center + Math.cos(angle + 0.1) * outer,
-      center + Math.sin(angle + 0.1) * outer
-    );
-    context.stroke();
+function createPoolDentGeometry(radius: number, seedX: number, seedY: number): THREE.BufferGeometry {
+  const segments = 18;
+  const positions: number[] = [0, 0.16, 0];
+  const indices: number[] = [];
+  for (let point = 0; point < segments; point += 1) {
+    const angle = (point / segments) * Math.PI * 2;
+    const wobble = 0.84 + hash2(seedX + point * 3, seedY + 17) * 0.22;
+    const r = radius * wobble;
+    positions.push(Math.cos(angle) * r, 0.95 + hash2(seedX + 31, seedY + point) * 0.2, Math.sin(angle) * r);
   }
-  for (let index = 0; index < 160; index += 1) {
-    const angle = hash2(index, 101) * Math.PI * 2;
-    const radius = Math.sqrt(hash2(index, 113)) * 78;
-    context.fillStyle = hash2(index, 127) > 0.55 ? "rgba(255, 227, 146, 0.62)" : "rgba(51, 34, 17, 0.62)";
-    context.fillRect(center + Math.cos(angle) * radius, center + Math.sin(angle) * radius, 1.6, 1.2);
+  for (let point = 0; point < segments; point += 1) {
+    indices.push(0, 1 + point, 1 + ((point + 1) % segments));
   }
-
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.minFilter = THREE.LinearMipmapLinearFilter;
-  texture.magFilter = THREE.LinearFilter;
-  texture.anisotropy = 4;
-  return texture;
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
 }
 
 function hash2(x: number, y: number): number {

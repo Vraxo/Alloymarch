@@ -9,7 +9,7 @@ describe("map previews", () => {
       const markup = mapPreviewMarkup(preset.id);
       expect(markup.startsWith("<svg")).toBe(true);
       expect(markup.endsWith("</svg>")).toBe(true);
-      expect(markup).toContain("#d4873f");
+      expect(markup).toContain("#1c1a14");
       expect(markup).toContain("#ff6f4f");
       expect(markup).toContain("#63a9ff");
       expect(markup.includes("#3f5c2e") || markup.includes("#40502f")).toBe(true);

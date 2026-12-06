@@ -40,7 +40,7 @@ export interface ManualScenarioInfo {
 
 export const MANUAL_SCENARIOS: ManualScenarioInfo[] = [
   { id: "objective", title: "BREAK THE COMPACT", caption: "Combined arms reduce an enemy outpost while both command centers remain standing." },
-  { id: "economy", title: "ECONOMY", caption: "Extractors sit on amber pools, Fabricators trickle income, and credits fund the next wave." },
+  { id: "economy", title: "ECONOMY", caption: "Extractors sit on dark resource pools, Fabricators trickle income, and credits fund the next wave." },
   { id: "construction", title: "CONSTRUCTION", caption: "Three projected beams from one engineer emitter raise a Fabricator in real time." },
   { id: "repair", title: "FIELD REPAIR", caption: "Engineers repair a damaged tank with the same three green beams they use on structures." },
   { id: "combat", title: "COMBAT", caption: "Tanks, laser tanks and artillery trade fire against a moving enemy line." },
@@ -117,7 +117,7 @@ function buildScenario(
     builder.order.mode = "move";
     builder.order.goal = { x: fabricator.x, y: fabricator.y };
     addUnit(ctx, "builder", 0, spot(160, 120));
-    const poolWorld = { x: (pool.x + 1) * map.tileSize, y: (pool.y + 1) * map.tileSize };
+    const poolWorld = { x: (pool.x + 0.5) * map.tileSize, y: (pool.y + 0.5) * map.tileSize };
     return { x: (poolWorld.x + fabricator.x) / 2, y: (poolWorld.y + fabricator.y) / 2 };
   }
 
@@ -302,6 +302,48 @@ function assignBuild(builder: UnitState, building: BuildingState): void {
 }
 
 
+export interface ManualCameraFrame {
+  focus: Vec2;
+  zoom: number;
+}
+
+/**
+ * Frame the demonstration itself, not the whole map. Command centres stay out
+ * of the bounds so each scenario fills the stage with the units or structures
+ * it is actually teaching.
+ */
+export function manualScenarioCamera(
+  match: Match,
+  viewHeight: number,
+  aspect: number
+): ManualCameraFrame | null {
+  const actors = match.state.entities.filter(
+    (entity) => entity.category === "unit" || (entity.category === "building" && entity.kind !== "command-center")
+  );
+  if (actors.length === 0) return null;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const entity of actors) {
+    minX = Math.min(minX, entity.x);
+    maxX = Math.max(maxX, entity.x);
+    minY = Math.min(minY, entity.y);
+    maxY = Math.max(maxY, entity.y);
+  }
+  const spanX = Math.max(180, maxX - minX + 160);
+  const spanY = Math.max(160, maxY - minY + 120);
+  const safeAspect = Math.max(0.6, Math.min(3.2, aspect));
+  const zoom = Math.max(
+    1,
+    Math.min(3.6, viewHeight / spanY, (viewHeight * safeAspect) / spanX)
+  );
+  return {
+    focus: { x: (minX + maxX) / 2, y: (minY + maxY) / 2 },
+    zoom
+  };
+}
+
 export class ManualDemo {
   private readonly host: HTMLElement;
   private readonly onScenario: ((scenario: ManualScenarioInfo) => void) | undefined;
@@ -371,8 +413,14 @@ export class ManualDemo {
     this.elapsed = 0;
     this.accumulator = 0;
     this.lastFrame = performance.now();
-    scene.focus(camera);
-    scene.zoomBy(0.9 / scene.zoom);
+    const hostRect = this.host.getBoundingClientRect();
+    const framing = manualScenarioCamera(
+      match,
+      scene.viewHeight,
+      hostRect.width / Math.max(1, hostRect.height)
+    );
+    scene.zoomBy((framing?.zoom ?? 1.35) / scene.zoom, 3.6);
+    scene.focus(framing?.focus ?? camera);
     scene.sync(view, 0);
     scene.render();
     this.onScenario?.(MANUAL_SCENARIOS.find((entry) => entry.id === scenario) ?? MANUAL_SCENARIOS[0]);

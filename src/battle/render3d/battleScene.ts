@@ -358,8 +358,8 @@ export class BattleScene {
     this.updateCameraTransform();
   }
 
-  zoomBy(factor: number): void {
-    this.cameraZoom = Math.min(2.2, Math.max(0.42, this.cameraZoom * factor));
+  zoomBy(factor: number, maxZoom = 2.2): void {
+    this.cameraZoom = Math.min(maxZoom, Math.max(0.42, this.cameraZoom * factor));
     const target = this.clampCameraTarget(this.targetPoint);
     this.target.x = target.x;
     this.target.z = target.y;

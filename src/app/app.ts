@@ -853,7 +853,7 @@ export class App {
       {
         title: "ECONOMY",
         icon: "coin",
-        body: "Credits arrive continuously. The Command Center generates base income; Extractors must sit on amber resource pools and can be upgraded twice; Fabricators can be built anywhere for a small trickle. Every income source and price below is read from the same simulation table used in a match."
+        body: "Credits arrive continuously. The Command Center generates base income; Extractors must sit on dark resource pools and can be upgraded twice; Fabricators can be built anywhere for a small trickle. Every income source and price below is read from the same simulation table used in a match."
       },
       {
         title: "CONSTRUCTION",
