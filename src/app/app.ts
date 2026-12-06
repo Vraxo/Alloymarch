@@ -128,16 +128,16 @@ export class App {
     const screen = this.mountScreen("home");
 
     const background = el("div", "home-background");
-    const attractCanvas = document.createElement("canvas");
-    attractCanvas.className = "home-attract-canvas";
+    const attractHost = el("div", "home-attract");
+    attractHost.setAttribute("aria-hidden", "true");
     const feed = el("div", "home-feed");
     const feedDot = el("span", "feed-dot");
-    const feedText = el("span", "feed-text", "LIVE FEED · VERDANT BASIN");
+    const feedText = el("span", "feed-text", "LIVE SIMULATION");
     feed.append(feedDot, feedText);
-    background.append(attractCanvas, el("div", "home-attract-shade"), el("div", "home-scan"), feed);
+    background.append(attractHost, el("div", "home-attract-shade"), el("div", "home-scan"), feed);
     screen.appendChild(background);
-    this.attract = new AttractMode(attractCanvas, (name) => {
-      feedText.textContent = `LIVE FEED · ${name.toUpperCase()}`;
+    this.attract = new AttractMode(attractHost, (name) => {
+      feedText.textContent = `LIVE SIMULATION · ${name.toUpperCase()}`;
     });
     this.menuMusic.start();
 

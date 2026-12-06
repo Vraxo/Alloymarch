@@ -1249,6 +1249,9 @@ export class BattleScene {
     disposeGroup(this.placementGrid, true);
     this.terrain.dispose();
     this.renderer.dispose();
+    // The menu cycles matches in the same tab, so explicitly release the
+    // context instead of waiting for GC to reclaim a limited WebGL slot.
+    this.renderer.forceContextLoss();
     this.renderer.domElement.remove();
   }
 }
