@@ -4,7 +4,7 @@ import { unitDefinition } from "../content/units";
 import { validatePlacement } from "../game/placement";
 import { AIR_VISUAL_HEIGHT, type BattleScene } from "./render3d/battleScene";
 import type { BattleHud } from "./hud";
-import { renderableEntities, type MatchView } from "./viewState";
+import { entityForSelection, renderableEntities, type MatchView } from "./viewState";
 
 /**
  * RTS mouse and keyboard handling: box selection, context orders, control
@@ -237,23 +237,44 @@ export class BattleInput {
 
   private clickSelect(event: PointerEvent, additive: boolean): void {
     const view = this.options.getView();
-    const own = this.viewEntities().filter((entity) => entity.team === view.viewerTeam);
-    const id = this.options.scene.pickEntity(event.clientX, event.clientY, own);
-    const picked = id !== null ? own.find((entity) => entity.id === id) : undefined;
+    const candidates = this.viewEntities();
+    const id = this.options.scene.pickEntity(event.clientX, event.clientY, candidates);
+    const pickedAny = id !== null ? candidates.find((entity) => entity.id === id) : undefined;
+
+    // Enemy assets are inspection-only: a single click replaces the selection
+    // so the HUD can show owner, team colour, health and orders.
+    if (pickedAny && pickedAny.team !== view.viewerTeam) {
+      this.applySelection(new Set([pickedAny.id]));
+      return;
+    }
+
+    const picked = pickedAny;
     const next = new Set(additive ? this.options.getSelection() : []);
 
     // An engineer clicking a friendly structure turns the click into a job:
     // assist an unfinished site, or repair a damaged completed one.
-    if (!additive && picked?.category === "building") {
+    if (picked?.category === "building" && (!additive || event.shiftKey)) {
       const builders = this.selectedUnits().filter((unit) => unitDefinition(unit.kind).builder);
       if (builders.length > 0) {
         const builderIds = builders.map((builder) => builder.id);
         if (!picked.built) {
-          this.options.issue({ playerId: view.viewerPlayerId, type: "assist-build", builderIds, buildingId: picked.id });
+          this.options.issue({
+            playerId: view.viewerPlayerId,
+            type: "assist-build",
+            builderIds,
+            buildingId: picked.id,
+            ...(event.shiftKey ? { queue: true } : {})
+          });
           return;
         }
         if (picked.hp < picked.maxHp) {
-          this.options.issue({ playerId: view.viewerPlayerId, type: "repair", builderIds, targetId: picked.id });
+          this.options.issue({
+            playerId: view.viewerPlayerId,
+            type: "repair",
+            builderIds,
+            targetId: picked.id,
+            ...(event.shiftKey ? { queue: true } : {})
+          });
           return;
         }
       }
@@ -366,6 +387,15 @@ export class BattleInput {
   }
 
   private applySelection(next: Set<number>): void {
+    // An enemy can be inspected on its own, but never mixed into a command
+    // group. Any multi-selection is restricted to friendly assets.
+    if (next.size > 1) {
+      const view = this.options.getView();
+      for (const id of [...next]) {
+        const entity = entityForSelection(view, id);
+        if (entity && entity.team !== view.viewerTeam) next.delete(id);
+      }
+    }
     this.options.setSelection(next);
     this.options.onSelectionChanged?.(next);
   }
@@ -405,7 +435,8 @@ export class BattleInput {
             playerId: view.viewerPlayerId,
             type: "assist-build",
             builderIds: builders.map((unit) => unit.id),
-            buildingId: target.id
+            buildingId: target.id,
+            ...(event.shiftKey ? { queue: true } : {})
           });
           return;
         }
@@ -414,7 +445,8 @@ export class BattleInput {
             playerId: view.viewerPlayerId,
             type: "repair",
             builderIds: builders.map((unit) => unit.id),
-            targetId: target.id
+            targetId: target.id,
+            ...(event.shiftKey ? { queue: true } : {})
           });
           return;
         }
@@ -499,7 +531,8 @@ export class BattleInput {
       builderIds: selected.map((entity) => entity.id),
       buildingKind: kind,
       tileX: anchor.tileX,
-      tileY: anchor.tileY
+      tileY: anchor.tileY,
+      ...(event.shiftKey ? { queue: true } : {})
     });
     if (!event.shiftKey) {
       this.options.setPlacement(null);

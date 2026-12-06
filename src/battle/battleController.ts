@@ -11,7 +11,7 @@ import { GameAudio } from "../audio/gameAudio";
 import { BattleHud } from "./hud";
 import { BattleInput } from "./input";
 import { BattleScene } from "./render3d/battleScene";
-import { applySnapshot, createView, type MatchView } from "./viewState";
+import { applySnapshot, createView, entityForSelection, type MatchView } from "./viewState";
 
 /**
  * Battle controller: the browser host for a local skirmish or an online match.
@@ -354,10 +354,18 @@ export class BattleController {
   }
 
   private pruneSelection(): void {
+    let changed = false;
     for (const id of [...this.selection]) {
-      const entity = this.view.entities.get(id);
-      if (!entity || entity.team !== this.view.viewerTeam) this.selection.delete(id);
+      const entity = entityForSelection(this.view, id);
+      if (!entity) {
+        this.selection.delete(id);
+        changed = true;
+      } else if (entity.team !== this.view.viewerTeam && this.selection.size > 1) {
+        this.selection.delete(id);
+        changed = true;
+      }
     }
+    if (changed) this.scene.setSelection(this.selection);
   }
 
   /* ---------------- results ---------------- */

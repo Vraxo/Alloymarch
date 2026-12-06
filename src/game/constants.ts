@@ -10,6 +10,7 @@ export const SNAPSHOT_HZ = 15;
 export const STARTING_CREDITS = 3500;
 export const MAX_ENTITIES_PER_PLAYER = 240;
 export const MAX_PRODUCTION_QUEUE = 6;
+export const MAX_BUILDER_QUEUE = 8;
 export const MAX_SELECTION = 64;
 
 /** Units pushed closer than this feel a soft separation force. */

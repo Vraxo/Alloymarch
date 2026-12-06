@@ -45,8 +45,9 @@ The slice is deliberately 1v1. Naval, mech, experimental and superweapon product
 
 | Input | Action |
 | --- | --- |
-| Left click / drag | Select a unit or box-select; double-click a unit to select every on-screen unit of that kind; left-click empty ground clears the selection |
+| Left click / drag | Select a friendly unit or box-select; click an enemy to inspect its owner, team, health and orders; left-click empty ground clears the selection |
 | Left click on a friendly structure (engineer selected) | Assist its construction, or repair it if damaged |
+| `Shift` + engineer job | Queue a build, assist or repair behind the engineer's current job |
 | Left click (factory selected) | Set the destination that newly produced units will move to |
 | Right click | Move, attack, assist construction, repair, or set a factory rally |
 | Double right click / `A` + click | Attack-move |
@@ -60,7 +61,7 @@ The slice is deliberately 1v1. Naval, mech, experimental and superweapon product
 | `Esc` | Cancel placement or attack-move, otherwise clear the selection |
 | `P` / `M` | Pause menu / mute |
 
-Buildings are placed from the command card: pick a structure, a tile grid appears, and left-click to queue it with the selected engineer. With engineers selected, left- or right-click an unfinished site to assist it, or a damaged friendly structure to repair it. Select a factory and right-click the ground to set the destination that each new unit receives as it leaves production. Selected units draw a thin line to their current destination. The camera only edge-scrolls when you opt in; arrow keys and middle-drag always work.
+Buildings are placed from the command card: pick a structure, a tile grid appears, and left-click to queue it with the selected engineer. With engineers selected, left- or right-click an unfinished site to assist it, or a damaged friendly structure to repair it. Hold `Shift` while issuing an engineer job to queue it behind the current one; the queue is drawn on the map as numbered markers and chained waypoints. Issuing a job without `Shift` abandons the current engineering task and clears the queue. Select a factory and right-click the ground to set the destination that each new unit receives as it leaves production. Selected units draw a thin line to their current destination. The camera only edge-scrolls when you opt in; arrow keys and middle-drag always work.
 
 ## Menu theme
 

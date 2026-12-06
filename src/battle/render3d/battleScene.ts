@@ -92,6 +92,18 @@ export class BattleScene {
   private readonly projectiles = new Map<number, ProjectileVisual>();
   private readonly effectVisuals = new Map<number, EffectVisual>();
   private readonly selectionRings = new Map<number, THREE.Mesh>();
+  private readonly queueMarkerGroup = new THREE.Group();
+  private readonly queueRingGeometry = new THREE.RingGeometry(0.9, 1, 28);
+  private readonly queueRingMaterial = new THREE.MeshBasicMaterial({
+    color: 0xffc27a,
+    transparent: true,
+    opacity: 0.62,
+    side: THREE.DoubleSide,
+    depthWrite: false
+  });
+  private readonly queueBadgeTextures = new Map<number, THREE.CanvasTexture>();
+  private readonly queueBadgeMaterials = new Map<number, THREE.SpriteMaterial>();
+  private queueMarkerSignature = "";
   private readonly destinationPositions = new Float32Array(512 * 6);
   private readonly destinationGeometry = new THREE.BufferGeometry();
   private readonly destinationLines: THREE.LineSegments;
@@ -185,6 +197,8 @@ export class BattleScene {
     );
     this.destinationLines.frustumCulled = false;
     this.selectionLayer.add(this.destinationLines);
+    this.queueMarkerGroup.visible = false;
+    this.selectionLayer.add(this.queueMarkerGroup);
 
     this.buildBeams = createBeamMesh(0xffc47a, this.buildBeamCapacity);
     this.scene.add(this.buildBeams);
@@ -510,6 +524,10 @@ export class BattleScene {
     this.syncEffects(view, dt);
     this.syncSelection(view);
     this.updateDestinationLines(view);
+    this.updateBuilderQueues(view);
+    for (const marker of this.queueMarkerGroup.children) {
+      if (marker.userData.kind === "ring") marker.rotation.z = this.elapsed * 0.55;
+    }
     this.syncFog(view);
     this.ghostGroup.visible = this.ghostKind !== null && this.pointerWorld !== null;
     this.ghostMaterial.opacity = 0.22 + Math.sin(this.elapsed * 4) * 0.05;
@@ -948,7 +966,7 @@ export class BattleScene {
       const ring = new THREE.Mesh(
         new THREE.RingGeometry(entityRadius * 0.85, entityRadius, 24),
         new THREE.MeshBasicMaterial({
-          color: this.palette.glow,
+          color: TEAM_PALETTES[visual.team].glow,
           transparent: true,
           opacity: 0.9,
           side: THREE.DoubleSide,
@@ -993,30 +1011,148 @@ export class BattleScene {
     let cursor = 0;
     for (const id of this.selectionRings.keys()) {
       const entity = view.entities.get(id);
-      if (!entity || entity.category !== "unit") continue;
-      let destination: Vec2 | null = null;
+      if (!entity || entity.category !== "unit" || entity.team !== view.viewerTeam) continue;
+      const points: Vec2[] = [{ x: entity.x, y: entity.y }];
       if (entity.order.targetId !== null) {
         const target = view.entities.get(entity.order.targetId);
-        if (target) destination = { x: target.x, y: target.y };
+        if (target) points.push({ x: target.x, y: target.y });
+      } else if (entity.order.goal) {
+        points.push(entity.order.goal);
       }
-      if (!destination && entity.order.goal) destination = entity.order.goal;
-      if (!destination) continue;
+      for (const job of entity.jobQueue) {
+        const target = view.entities.get(job.targetId);
+        if (target) points.push({ x: target.x, y: target.y });
+      }
+      if (points.length < 2) continue;
       const visual = this.entities.get(id);
-      const startX = visual?.x ?? entity.x;
-      const startY = visual?.y ?? entity.y;
-      if (Math.hypot(destination.x - startX, destination.y - startY) < 18) continue;
-      if (cursor + 6 > positions.length) break;
-      positions[cursor] = startX;
-      positions[cursor + 1] = 7;
-      positions[cursor + 2] = startY;
-      positions[cursor + 3] = destination.x;
-      positions[cursor + 4] = 7;
-      positions[cursor + 5] = destination.y;
-      cursor += 6;
+      points[0] = { x: visual?.x ?? entity.x, y: visual?.y ?? entity.y };
+
+      for (let index = 1; index < points.length; index += 1) {
+        const from = points[index - 1];
+        const to = points[index];
+        if (Math.hypot(to.x - from.x, to.y - from.y) < 18) continue;
+        if (cursor + 6 > positions.length) break;
+        positions[cursor] = from.x;
+        positions[cursor + 1] = 7;
+        positions[cursor + 2] = from.y;
+        positions[cursor + 3] = to.x;
+        positions[cursor + 4] = 7;
+        positions[cursor + 5] = to.y;
+        cursor += 6;
+      }
     }
     this.destinationGeometry.setDrawRange(0, cursor / 3);
     (this.destinationGeometry.getAttribute("position") as THREE.BufferAttribute).needsUpdate = true;
     (this.destinationLines.material as THREE.LineBasicMaterial).opacity = 0.34 + Math.sin(this.elapsed * 5) * 0.08;
+  }
+
+  private updateBuilderQueues(view: MatchView): void {
+    const signature: string[] = [];
+    for (const id of this.selectionRings.keys()) {
+      const entity = view.entities.get(id);
+      if (!entity || entity.category !== "unit" || entity.team !== view.viewerTeam) continue;
+      if (entity.jobQueue.length === 0) continue;
+      signature.push(
+        `${id}:${entity.jobQueue
+          .map((job) => `${job.targetId}${view.entities.has(job.targetId) ? "" : "!"}`)
+          .join(",")}`
+      );
+    }
+    const joined = signature.join("|");
+    if (joined === this.queueMarkerSignature) {
+      for (const marker of this.queueMarkerGroup.children) {
+        const target = view.entities.get(marker.userData.targetId as number);
+        if (!target) continue;
+        if (marker.userData.kind === "ring") {
+          marker.position.set(target.x, 3.4, target.y);
+        } else {
+          const visual = this.entities.get(target.id);
+          const height = visual?.height ?? (target.category === "building" ? 74 : 28);
+          marker.position.set(target.x, height + 58, target.y);
+        }
+      }
+      this.queueMarkerGroup.visible = this.queueMarkerGroup.children.length > 0;
+      return;
+    }
+    this.queueMarkerSignature = joined;
+    this.queueMarkerGroup.clear();
+
+    let shown = 0;
+    for (const id of this.selectionRings.keys()) {
+      const entity = view.entities.get(id);
+      if (!entity || entity.category !== "unit" || entity.team !== view.viewerTeam) continue;
+      let index = 0;
+      for (const job of entity.jobQueue) {
+        const target = view.entities.get(job.targetId);
+        if (!target) continue;
+        index += 1;
+        if (index > 9 || shown >= 192) break;
+        shown += 1;
+
+        const radius = target.category === "building" ? Math.max(48, target.radius * 1.1) : Math.max(22, target.radius * 1.4);
+        const ring = new THREE.Mesh(this.queueRingGeometry, this.queueRingMaterial);
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.set(target.x, 3.4, target.y);
+        ring.scale.setScalar(radius);
+        ring.userData.kind = "ring";
+        ring.userData.targetId = target.id;
+        this.queueMarkerGroup.add(ring);
+
+        const visual = this.entities.get(target.id);
+        const height = visual?.height ?? (target.category === "building" ? 74 : 28);
+        const badge = new THREE.Sprite(this.queueBadgeMaterial(index));
+        badge.position.set(target.x, height + 58, target.y);
+        badge.scale.set(31, 31, 1);
+        badge.renderOrder = 8;
+        badge.userData.kind = "badge";
+        badge.userData.targetId = target.id;
+        this.queueMarkerGroup.add(badge);
+      }
+    }
+    this.queueMarkerGroup.visible = this.queueMarkerGroup.children.length > 0;
+  }
+
+  private queueBadgeMaterial(index: number): THREE.SpriteMaterial {
+    const existing = this.queueBadgeMaterials.get(index);
+    if (existing) return existing;
+    const texture = this.queueBadgeTexture(index);
+    const material = new THREE.SpriteMaterial({
+      map: texture,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false
+    });
+    this.queueBadgeMaterials.set(index, material);
+    return material;
+  }
+
+  private queueBadgeTexture(index: number): THREE.CanvasTexture {
+    const existing = this.queueBadgeTextures.get(index);
+    if (existing) return existing;
+    const canvas = document.createElement("canvas");
+    canvas.width = 64;
+    canvas.height = 64;
+    const context = canvas.getContext("2d");
+    if (context) {
+      context.clearRect(0, 0, 64, 64);
+      context.fillStyle = "rgba(7, 9, 10, 0.88)";
+      context.beginPath();
+      context.arc(32, 32, 25, 0, Math.PI * 2);
+      context.fill();
+      context.strokeStyle = "rgba(255, 200, 128, 0.92)";
+      context.lineWidth = 3;
+      context.stroke();
+      context.fillStyle = "#ffe7c4";
+      context.font = "700 31px 'Space Grotesk Variable', sans-serif";
+      context.textAlign = "center";
+      context.textBaseline = "middle";
+      context.fillText(String(index), 32, 34);
+    }
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.minFilter = THREE.LinearFilter;
+    texture.magFilter = THREE.LinearFilter;
+    this.queueBadgeTextures.set(index, texture);
+    return texture;
   }
 
   private syncFog(view: MatchView): void {
@@ -1110,6 +1246,13 @@ export class BattleScene {
       (ring.material as THREE.Material).dispose();
     }
     this.selectionRings.clear();
+    this.queueMarkerGroup.clear();
+    this.queueRingGeometry.dispose();
+    this.queueRingMaterial.dispose();
+    for (const texture of this.queueBadgeTextures.values()) texture.dispose();
+    for (const material of this.queueBadgeMaterials.values()) material.dispose();
+    this.queueBadgeTextures.clear();
+    this.queueBadgeMaterials.clear();
     this.clearGhostPreview();
     this.destinationGeometry.dispose();
     (this.destinationLines.material as THREE.Material).dispose();

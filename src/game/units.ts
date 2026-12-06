@@ -2,6 +2,7 @@ import { unitDefinition } from "../content/units";
 import { acquireTarget, addEffect, canWeaponTarget, distance, tryFireAtTarget, targetInRange, weaponFor } from "./combat";
 import type { SimContext } from "./context";
 import { advanceUnit, isAirUnit, moveGoalNear, stopUnit } from "./movement";
+import { promoteBuilderJob } from "./builderJobs";
 import type { BuildingState, UnitState, WeaponSpec } from "./types";
 
 /**
@@ -30,10 +31,10 @@ function updateUnit(ctx: SimContext, unit: UnitState, dt: number): void {
 
   switch (order.mode) {
     case "build":
-      handleEngineeringOrder(ctx, unit, dt, "build");
+      if (handleEngineeringOrder(ctx, unit, dt, "build") === "done") promoteBuilderJob(unit, ctx.state);
       return;
     case "repair":
-      handleEngineeringOrder(ctx, unit, dt, "repair");
+      if (handleEngineeringOrder(ctx, unit, dt, "repair") === "done") promoteBuilderJob(unit, ctx.state);
       return;
     case "attack":
       handleAttackOrder(ctx, unit, weapon, dt);
@@ -88,38 +89,33 @@ function handleAttackOrder(ctx: SimContext, unit: UnitState, weapon: WeaponSpec 
   advanceUnit(ctx, unit, dt);
 }
 
-function handleEngineeringOrder(ctx: SimContext, unit: UnitState, dt: number, mode: "build" | "repair"): void {
+function handleEngineeringOrder(
+  ctx: SimContext,
+  unit: UnitState,
+  dt: number,
+  mode: "build" | "repair"
+): "working" | "done" {
   const order = unit.order;
   const target = order.targetId !== null ? ctx.byId.get(order.targetId) : undefined;
   const building = mode === "build" ? (target as BuildingState | undefined) : undefined;
 
-  if (!target || target.team !== unit.team) {
-    stopUnit(unit);
-    return;
-  }
+  if (!target || target.team !== unit.team) return "done";
 
   if (mode === "build") {
-    if (!building || building.category !== "building" || building.built) {
-      stopUnit(unit);
-      return;
-    }
+    if (!building || building.category !== "building" || building.built) return "done";
   } else if (target.hp >= target.maxHp) {
-    stopUnit(unit);
-    return;
+    return "done";
   }
 
   const def = unitDefinition(unit.kind);
   const builder = def.builder;
-  if (!builder) {
-    stopUnit(unit);
-    return;
-  }
+  if (!builder) return "done";
 
   const workRange = builder.range + target.radius;
   if (distance(unit, target) > workRange) {
     moveGoalNear(ctx, unit, target, mode === "build" ? "build" : "repair");
     advanceUnit(ctx, unit, dt);
-    return;
+    return "working";
   }
 
   unit.path = [];
@@ -129,6 +125,7 @@ function handleEngineeringOrder(ctx: SimContext, unit: UnitState, dt: number, mo
     target.hp = Math.min(target.maxHp, target.hp + builder.repairRate * dt);
     if (ctx.state.tick % 8 === 0) addEffect(ctx, "repair", target.x, target.y, target.radius, unit.team);
   }
+  return "working";
 }
 
 function fireAtAcquiredTarget(ctx: SimContext, unit: UnitState, weapon: WeaponSpec): boolean {

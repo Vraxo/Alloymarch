@@ -4,6 +4,7 @@ import { MAX_ENTITIES_PER_PLAYER, MAX_PRODUCTION_QUEUE, MAX_SELECTION } from "./
 import type { Command, CommandResult, EntityState, MatchState, PlayerState, UnitState, Vec2 } from "./types";
 import { setUnitGoal, stopUnit } from "./movement";
 import { createBuildingEntity } from "./structures";
+import { assignBuilderJob, builderQueueFull, clearBuilderQueue, isBuilderWorking } from "./builderJobs";
 import { clamp } from "./util";
 import { validatePlacement } from "./placement";
 
@@ -65,6 +66,14 @@ export function formationOffsets(count: number, spacing: number): Vec2[] {
   return offsets;
 }
 
+function validateBuilderQueue(builders: UnitState[], queue: boolean | undefined): string | null {
+  if (!queue) return null;
+  for (const builder of builders) {
+    if (isBuilderWorking(builder) && builderQueueFull(builder)) return "Builder job queue is full.";
+  }
+  return null;
+}
+
 export function validateCommand(state: MatchState, command: Command): string | null {
   if (!command || typeof command !== "object") return "Invalid command.";
   if (state.phase !== "playing") return "The match is over.";
@@ -101,7 +110,7 @@ export function validateCommand(state: MatchState, command: Command): string | n
       if (!target || target.category !== "building") return "Invalid construction site.";
       if (target.ownerId !== player.id) return "You do not own that site.";
       if (target.built) return "That structure is already complete.";
-      return null;
+      return validateBuilderQueue(builders, command.queue);
     }
     case "cancel-build": {
       const target = state.entities.find((entity) => entity.id === command.buildingId);
@@ -117,6 +126,9 @@ export function validateCommand(state: MatchState, command: Command): string | n
       const target = state.entities.find((entity) => entity.id === command.targetId);
       if (!target) return "Target no longer exists.";
       if (target.team !== player.team) return "Can only repair allies.";
+      if (target.hp >= target.maxHp) return "That target is already at full health.";
+      const queueError = validateBuilderQueue(units, command.queue);
+      if (queueError) return queueError;
       return null;
     }
     case "produce": {
@@ -180,6 +192,8 @@ function validateBuild(
   if (!Number.isInteger(command.tileX) || !Number.isInteger(command.tileY)) return "Invalid build location.";
   if (player.credits < def.cost) return "Not enough credits.";
   if (entitiesOf(state, player.id) >= MAX_ENTITIES_PER_PLAYER) return "Unit cap reached.";
+  const queueError = validateBuilderQueue(builders, command.queue);
+  if (queueError) return queueError;
 
   return validatePlacement({
     map: state.map,
@@ -214,6 +228,7 @@ export function applyCommand(state: MatchState, command: Command): CommandResult
       sorted.forEach((unit, index) => {
         const offset = offsets[index];
         const point = clampToMap(state, goal.x + offset.x, goal.y + offset.y);
+        clearBuilderQueue(unit);
         setUnitGoal(unit, point, command.attackMove ? "attack-move" : "move");
       });
       return { ok: true, applied: units.length };
@@ -222,6 +237,7 @@ export function applyCommand(state: MatchState, command: Command): CommandResult
       const units = gatherUnits(state, command.playerId, command.unitIds) as UnitState[];
       for (const unit of units) {
         if (!unitDefinition(unit.kind).weapon) continue;
+        clearBuilderQueue(unit);
         unit.order.mode = "attack";
         unit.order.targetId = command.targetId;
         unit.order.goal = null;
@@ -233,6 +249,7 @@ export function applyCommand(state: MatchState, command: Command): CommandResult
     case "hold": {
       const units = gatherUnits(state, command.playerId, command.unitIds) as UnitState[];
       for (const unit of units) {
+        clearBuilderQueue(unit);
         stopUnit(unit);
         if (command.hold) {
           unit.order.mode = "hold";
@@ -242,7 +259,10 @@ export function applyCommand(state: MatchState, command: Command): CommandResult
     }
     case "stop": {
       const units = gatherUnits(state, command.playerId, command.unitIds) as UnitState[];
-      for (const unit of units) stopUnit(unit);
+      for (const unit of units) {
+        clearBuilderQueue(unit);
+        stopUnit(unit);
+      }
       return { ok: true, applied: units.length };
     }
     case "build": {
@@ -255,11 +275,7 @@ export function applyCommand(state: MatchState, command: Command): CommandResult
       state.entities.push(building);
       for (const builder of builders) {
         if (!unitDefinition(builder.kind).builder) continue;
-        builder.order.mode = "build";
-        builder.order.targetId = building.id;
-        builder.order.goal = { x: building.x, y: building.y };
-        builder.order.nextRepathAt = 0;
-        builder.path = [];
+        assignBuilderJob(builder, { type: "build", targetId: building.id }, command.queue === true, state);
       }
       return { ok: true, applied: builders.length };
     }
@@ -270,12 +286,7 @@ export function applyCommand(state: MatchState, command: Command): CommandResult
       let applied = 0;
       for (const builder of builders) {
         if (!unitDefinition(builder.kind).builder) continue;
-        builder.order.mode = "build";
-        builder.order.targetId = target.id;
-        builder.order.goal = { x: target.x, y: target.y };
-        builder.order.nextRepathAt = 0;
-        builder.path = [];
-        applied += 1;
+        if (assignBuilderJob(builder, { type: "build", targetId: target.id }, command.queue === true, state)) applied += 1;
       }
       return { ok: true, applied };
     }
@@ -289,15 +300,14 @@ export function applyCommand(state: MatchState, command: Command): CommandResult
     }
     case "repair": {
       const builders = gatherUnits(state, command.playerId, command.builderIds) as UnitState[];
+      let applied = 0;
       for (const builder of builders) {
         if (!unitDefinition(builder.kind).builder) continue;
-        builder.order.mode = "repair";
-        builder.order.targetId = command.targetId;
-        builder.order.goal = null;
-        builder.order.nextRepathAt = 0;
-        builder.path = [];
+        if (assignBuilderJob(builder, { type: "repair", targetId: command.targetId }, command.queue === true, state)) {
+          applied += 1;
+        }
       }
-      return { ok: true, applied: builders.length };
+      return { ok: true, applied };
     }
     case "produce": {
       const building = state.entities.find((entity) => entity.id === command.buildingId);

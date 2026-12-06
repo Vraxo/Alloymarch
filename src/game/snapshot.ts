@@ -86,6 +86,7 @@ function cloneEntity(entity: EntityState): EntityState {
     return {
       ...entity,
       order: { ...entity.order, goal: entity.order.goal ? { ...entity.order.goal } : null },
+      jobQueue: entity.jobQueue.map((job) => ({ ...job })),
       path: []
     };
   }
