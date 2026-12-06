@@ -35,7 +35,7 @@ export class GameAudio {
   setMuted(muted: boolean): void {
     this.muted = muted;
     this.applyMasterGain();
-    if (muted) this.stopAmbient();
+    if (muted || this.volume <= 0) this.stopAmbient();
     else this.startAmbient();
   }
 
