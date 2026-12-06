@@ -1145,7 +1145,7 @@ export class BattleScene {
       context.lineWidth = 3;
       context.stroke();
       context.fillStyle = "#ffe7c4";
-      context.font = "700 31px 'Space Grotesk Variable', sans-serif";
+      context.font = "700 31px 'IBM Plex Sans Variable', sans-serif";
       context.textAlign = "center";
       context.textBaseline = "middle";
       context.fillText(String(index), 32, 34);

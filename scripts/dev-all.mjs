@@ -11,6 +11,9 @@ const isWindows = process.platform === "win32";
 const npm = isWindows ? "npm.cmd" : "npm";
 const openBrowser = process.argv.includes("--open");
 
+const serverPort = Number(process.env.PORT ?? 8787);
+const serverUrl = (process.env.ALLOY_SERVER_URL ?? `http://127.0.0.1:${serverPort}`).replace(/\/$/, "");
+
 const processes = [];
 let shuttingDown = false;
 
@@ -53,8 +56,46 @@ function shutdown(code = 0) {
 process.on("SIGINT", () => shutdown(0));
 process.on("SIGTERM", () => shutdown(0));
 
-console.log("\x1b[36m[dev-all]\x1b[0m client → http://localhost:5173");
-console.log("\x1b[36m[dev-all]\x1b[0m server → http://localhost:8787 (ws://localhost:8787/ws)");
+async function waitForBackend(timeoutMs = 15_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!shuttingDown && Date.now() < deadline) {
+    try {
+      const response = await fetch(`${serverUrl}/api/health`, {
+        cache: "no-store",
+        signal: AbortSignal.timeout(1_000)
+      });
+      if (response.ok) return true;
+    } catch {
+      // The server is still compiling or has not bound its port yet.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  return false;
+}
 
-start("client", "\x1b[36m", npm, ["run", "dev", ...(openBrowser ? ["--", "--open"] : [])]);
-start("server", "\x1b[35m", npm, ["run", "server"]);
+async function main() {
+  console.log(`\x1b[36m[dev-all]\x1b[0m server → ${serverUrl}`);
+  start("server", "\x1b[35m", npm, ["run", "server"], {
+    // Vite is the public listener in development; the game server only needs
+    // loopback and avoiding 0.0.0.0 side-steps local firewall prompts.
+    HOST: process.env.HOST ?? "127.0.0.1"
+  });
+
+  const ready = await waitForBackend();
+  if (shuttingDown) return;
+  if (!ready) {
+    console.warn(
+      "\x1b[33m[dev-all]\x1b[0m match server did not answer /api/health; starting the client anyway so skirmish remains playable."
+    );
+  }
+
+  console.log("\x1b[36m[dev-all]\x1b[0m client → http://localhost:5173");
+  start("client", "\x1b[36m", npm, ["run", "dev", ...(openBrowser ? ["--", "--open"] : [])], {
+    ALLOY_SERVER_URL: serverUrl
+  });
+}
+
+main().catch((error) => {
+  console.error("\x1b[31m[dev-all]\x1b[0m failed:", error);
+  shutdown(1);
+});
