@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { TERRAIN_LAVA, TERRAIN_POOL, TERRAIN_ROCK, TERRAIN_WATER, type MatchMap } from "../../game/types";
+import { TERRAIN_GROUND, TERRAIN_LAVA, TERRAIN_POOL, TERRAIN_ROCK, TERRAIN_WATER, type MatchMap } from "../../game/types";
 
 /**
  * Terrain is one vertex-coloured mesh plus instanced rocks and glowing resource
@@ -7,6 +7,7 @@ import { TERRAIN_LAVA, TERRAIN_POOL, TERRAIN_ROCK, TERRAIN_WATER, type MatchMap 
  */
 export interface TerrainView {
   group: THREE.Group;
+  update: (dt: number) => void;
   dispose: () => void;
 }
 
@@ -30,8 +31,10 @@ export function createTerrain(map: MatchMap): TerrainView {
   const sandDark = new THREE.Color(verdant ? 0x3a552b : 0x344626);
   const rock = new THREE.Color(0x6a635a);
   const pool = new THREE.Color(0x8a6a33);
-  const water = new THREE.Color(0x2a5a68);
-  const lava = new THREE.Color(0x8f2a12);
+  // Beds stay dark and neutral. Colouring the ground beneath water/lava teal
+  // or orange bleeds through the shared shoreline vertices as a glowing halo.
+  const waterBed = new THREE.Color(0x173029);
+  const lavaBed = new THREE.Color(0x2e1c15);
 
   for (let index = 0; index < position.count; index += 1) {
     const x = position.getX(index);
@@ -43,8 +46,8 @@ export function createTerrain(map: MatchMap): TerrainView {
     const color = new THREE.Color();
     if (terrain === TERRAIN_ROCK) color.copy(rock).offsetHSL(0, 0, (noise - 0.5) * 0.08);
     else if (terrain === TERRAIN_POOL) color.copy(pool);
-    else if (terrain === TERRAIN_WATER) color.copy(water).offsetHSL(0, 0, (noise - 0.5) * 0.04);
-    else if (terrain === TERRAIN_LAVA) color.copy(lava).offsetHSL(0, 0, (noise - 0.5) * 0.06);
+    else if (terrain === TERRAIN_WATER) color.copy(waterBed).offsetHSL(0, 0, (noise - 0.5) * 0.03);
+    else if (terrain === TERRAIN_LAVA) color.copy(lavaBed).offsetHSL(0, 0, (noise - 0.5) * 0.04);
     else {
       color.copy(sand).lerp(noise > 0.5 ? sandLight : sandDark, Math.abs(noise - 0.5) * 1.4);
     }
@@ -94,23 +97,18 @@ export function createTerrain(map: MatchMap): TerrainView {
     }
   }
 
+  let updateWater: ((dt: number) => void) | null = null;
+  if (waterTiles.length > 0) {
+    const surface = createWaterSurface(map, waterTiles);
+    if (surface) {
+      group.add(surface.mesh);
+      updateWater = surface.update;
+    }
+  }
+
   const surfaceGeometry = new THREE.PlaneGeometry(map.tileSize * 1.005, map.tileSize * 1.005);
   surfaceGeometry.rotateX(-Math.PI / 2);
   const surfaceMatrix = new THREE.Matrix4();
-  if (waterTiles.length > 0) {
-    const waterMesh = new THREE.InstancedMesh(
-      surfaceGeometry,
-      new THREE.MeshStandardMaterial({ color: 0x2f6b7a, roughness: 0.22, metalness: 0.24 }),
-      waterTiles.length
-    );
-    waterTiles.forEach((tile, index) => {
-      surfaceMatrix.makeTranslation((tile.x + 0.5) * map.tileSize, 1.35, (tile.y + 0.5) * map.tileSize);
-      waterMesh.setMatrixAt(index, surfaceMatrix);
-    });
-    waterMesh.instanceMatrix.needsUpdate = true;
-    waterMesh.receiveShadow = true;
-    group.add(waterMesh);
-  }
   if (lavaTiles.length > 0) {
     const lavaMesh = new THREE.InstancedMesh(
       surfaceGeometry,
@@ -212,7 +210,9 @@ export function createTerrain(map: MatchMap): TerrainView {
   for (let attempt = 0; attempt < 1200 && debrisCount < 260; attempt += 1) {
     const tx = 3 + hash2(attempt, 91) * (map.width - 6);
     const ty = 3 + hash2(attempt, 173) * (map.height - 6);
-    if (map.terrain[Math.floor(ty) * map.width + Math.floor(tx)] === TERRAIN_ROCK) continue;
+    // Debris belongs on dry ground only; otherwise it pokes through water and
+    // lava surfaces as floating brown blocks.
+    if (map.terrain[Math.floor(ty) * map.width + Math.floor(tx)] !== TERRAIN_GROUND) continue;
     const size = 2 + hash2(attempt, 37) * 5;
     positionVector.set(tx * map.tileSize, size * 0.3, ty * map.tileSize);
     quaternion.setFromEuler(new THREE.Euler(0, hash2(tx, ty) * Math.PI, 0));
@@ -226,14 +226,17 @@ export function createTerrain(map: MatchMap): TerrainView {
 
   return {
     group,
+    update: (dt: number) => updateWater?.(dt),
     dispose: () => {
       group.traverse((object) => {
         const mesh = object as THREE.Mesh;
         if (mesh.geometry) mesh.geometry.dispose();
         const material = mesh.material as THREE.Material | THREE.Material[] | undefined;
         const disposeMaterial = (entry: THREE.Material): void => {
-          const map = (entry as THREE.MeshStandardMaterial).map;
-          if (map) map.dispose();
+          const standard = entry as THREE.MeshStandardMaterial;
+          standard.map?.dispose();
+          standard.alphaMap?.dispose();
+          standard.bumpMap?.dispose();
           entry.dispose();
         };
         if (Array.isArray(material)) material.forEach(disposeMaterial);
@@ -296,6 +299,197 @@ function createGroundDetail(ashen: boolean): THREE.Texture | null {
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.minFilter = THREE.LinearMipmapLinearFilter;
   texture.magFilter = THREE.LinearFilter;
+  return texture;
+}
+
+
+/* ------------------------------------------------------------------ */
+/* Water                                                               */
+/* ------------------------------------------------------------------ */
+
+interface WaterSurface {
+  mesh: THREE.Group;
+  update: (dt: number) => void;
+}
+
+const WATER_RESOLUTION = 8;
+
+/**
+ * The old water was one flat square per tile, which read as a stair-stepped
+ * teal slab. Instead, paint a soft, wave-perturbed mask and stretch one surface
+ * across the map. The mask feathers the banks, while a tiled detail map and a
+ * foam band break up the colour.
+ */
+function createWaterSurface(map: MatchMap, waterTiles: { x: number; y: number }[]): WaterSurface | null {
+  if (typeof document === "undefined") return null;
+  const maskCanvas = document.createElement("canvas");
+  maskCanvas.width = map.width * WATER_RESOLUTION;
+  maskCanvas.height = map.height * WATER_RESOLUTION;
+  const rawContext = maskCanvas.getContext("2d");
+  if (!rawContext) return null;
+
+  rawContext.fillStyle = "#000000";
+  rawContext.fillRect(0, 0, maskCanvas.width, maskCanvas.height);
+  rawContext.fillStyle = "#ffffff";
+  for (const tile of waterTiles) {
+    rawContext.fillRect(tile.x * WATER_RESOLUTION, tile.y * WATER_RESOLUTION, WATER_RESOLUTION, WATER_RESOLUTION);
+  }
+
+  // Blur into an opaque greyscale canvas: alphaMap reads luminance, not alpha.
+  const softCanvas = document.createElement("canvas");
+  softCanvas.width = maskCanvas.width;
+  softCanvas.height = maskCanvas.height;
+  const softContext = softCanvas.getContext("2d");
+  if (!softContext) return null;
+  softContext.fillStyle = "#000000";
+  softContext.fillRect(0, 0, softCanvas.width, softCanvas.height);
+  softContext.filter = "blur(4px)";
+  softContext.drawImage(maskCanvas, 0, 0);
+  softContext.filter = "none";
+
+  // Low-frequency wobble turns the tile staircase into an irregular bank.
+  const maskData = softContext.getImageData(0, 0, softCanvas.width, softCanvas.height);
+  for (let y = 0; y < softCanvas.height; y += 1) {
+    for (let x = 0; x < softCanvas.width; x += 1) {
+      const offset = (y * softCanvas.width + x) * 4;
+      const wobble =
+        Math.sin(x * 0.047 + Math.sin(y * 0.031) * 2.4) * 0.5 + Math.sin(y * 0.067 + 1.3) * 0.5;
+      const value = Math.max(0, Math.min(255, maskData.data[offset] + wobble * 36));
+      maskData.data[offset] = value;
+      maskData.data[offset + 1] = value;
+      maskData.data[offset + 2] = value;
+      maskData.data[offset + 3] = 255;
+    }
+  }
+  softContext.putImageData(maskData, 0, 0);
+
+  const maskTexture = new THREE.CanvasTexture(softCanvas);
+  maskTexture.minFilter = THREE.LinearFilter;
+  maskTexture.magFilter = THREE.LinearFilter;
+  maskTexture.generateMipmaps = false;
+  maskTexture.colorSpace = THREE.NoColorSpace;
+
+  const detail = createWaterDetail();
+  const width = map.width * map.tileSize;
+  const height = map.height * map.tileSize;
+  if (detail) detail.repeat.set(width / (map.tileSize * 9), height / (map.tileSize * 9));
+
+  const geometry = new THREE.PlaneGeometry(width, height);
+  geometry.rotateX(-Math.PI / 2);
+  const water = new THREE.Mesh(
+    geometry,
+    new THREE.MeshStandardMaterial({
+      color: 0x1a4a52,
+      map: detail,
+      bumpMap: detail,
+      bumpScale: 0.014,
+      alphaMap: maskTexture,
+      transparent: true,
+      opacity: 0.96,
+      roughness: 0.24,
+      metalness: 0.18,
+      depthWrite: false
+    })
+  );
+  water.position.set(width / 2, 1.4, height / 2);
+  water.receiveShadow = true;
+  water.renderOrder = -1;
+
+  const shore = createShoreFoam(softCanvas, maskData);
+  const shoreMesh = shore
+    ? new THREE.Mesh(
+        new THREE.PlaneGeometry(width, height),
+        new THREE.MeshBasicMaterial({
+          map: shore,
+          transparent: true,
+          opacity: 0.32,
+          depthWrite: false
+        })
+      )
+    : null;
+  if (shoreMesh) {
+    shoreMesh.rotation.x = -Math.PI / 2;
+    shoreMesh.position.set(width / 2, 1.48, height / 2);
+    shoreMesh.renderOrder = 0;
+  }
+
+  const mesh = new THREE.Group();
+  mesh.add(water);
+  if (shoreMesh) mesh.add(shoreMesh);
+
+  return {
+    mesh,
+    update: (dt: number) => {
+      if (!detail) return;
+      detail.offset.x = (detail.offset.x + dt * 0.0028) % 1;
+      detail.offset.y = (detail.offset.y + dt * 0.0011) % 1;
+    }
+  };
+}
+
+function createWaterDetail(): THREE.CanvasTexture | null {
+  if (typeof document === "undefined") return null;
+  const size = 256;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const context = canvas.getContext("2d");
+  if (!context) return null;
+  context.fillStyle = "#ffffff";
+  context.fillRect(0, 0, size, size);
+
+  for (let band = 0; band < 34; band += 1) {
+    const baseY = (band + 0.5) * (size / 34);
+    context.strokeStyle = band % 3 === 0 ? "rgba(210, 240, 238, 0.24)" : "rgba(8, 44, 50, 0.18)";
+    context.lineWidth = band % 3 === 0 ? 1.2 : 0.8;
+    context.beginPath();
+    for (let x = 0; x <= size; x += 4) {
+      const y = baseY + Math.sin(x * 0.045 + band * 1.9) * 2.4 + Math.sin(x * 0.017 + band) * 1.2;
+      if (x === 0) context.moveTo(x, y);
+      else context.lineTo(x, y);
+    }
+    context.stroke();
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  return texture;
+}
+
+function createShoreFoam(maskCanvas: HTMLCanvasElement, maskData: ImageData): THREE.CanvasTexture | null {
+  if (typeof document === "undefined") return null;
+  const canvas = document.createElement("canvas");
+  canvas.width = maskCanvas.width;
+  canvas.height = maskCanvas.height;
+  const context = canvas.getContext("2d");
+  if (!context) return null;
+  const image = context.createImageData(canvas.width, canvas.height);
+  for (let y = 0; y < canvas.height; y += 1) {
+    for (let x = 0; x < canvas.width; x += 1) {
+      const offset = (y * canvas.width + x) * 4;
+      const mask = maskData.data[offset] / 255;
+      // Foam lives only on the water side of the bank. Drawing it outside as
+      // well produced the same kind of glowing halo the old water had.
+      if (mask < 0.5) continue;
+      const band = Math.max(0, 1 - (mask - 0.5) / 0.38);
+      if (band <= 0.015) continue;
+      const speckle = 0.45 + hash2(x, y) * 0.55;
+      image.data[offset] = 170;
+      image.data[offset + 1] = 215;
+      image.data[offset + 2] = 205;
+      image.data[offset + 3] = Math.round(Math.pow(band, 1.5) * 180 * speckle);
+    }
+  }
+  context.putImageData(image, 0, 0);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.minFilter = THREE.LinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.generateMipmaps = false;
+  texture.colorSpace = THREE.SRGBColorSpace;
   return texture;
 }
 

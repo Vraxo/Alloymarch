@@ -26,6 +26,7 @@ describe("battlefield terrain", () => {
       expect(box.max.z + ground.position.z).toBeCloseTo(height);
       expect(apron.position.x).toBeCloseTo(width / 2);
       expect(apron.position.z).toBeCloseTo(height / 2);
+      expect(() => terrain.update(0.016)).not.toThrow();
     } finally {
       terrain.dispose();
     }
