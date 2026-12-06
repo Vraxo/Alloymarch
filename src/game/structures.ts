@@ -1,6 +1,7 @@
 import { buildingDefinition, buildingLevel } from "../content/buildings";
 import { unitDefinition } from "../content/units";
 import { MAX_ENTITIES_PER_PLAYER } from "./constants";
+import { promoteBuilderJob } from "./builderJobs";
 import { acquireTarget, tryFireAtTarget, weaponFor } from "./combat";
 import type { SimContext } from "./context";
 import { findSpawnPoint, isAirUnit, requestPath } from "./movement";
@@ -64,6 +65,7 @@ export function createUnitEntity(state: MatchState, ownerId: PlayerId, kind: Uni
     cooldown: 0.2,
     kills: 0,
     order: { mode: "idle", goal: null, targetId: null, nextRepathAt: 0 },
+    jobQueue: [],
     path: [],
     prevX: x,
     prevY: y,
@@ -198,6 +200,7 @@ function advanceConstruction(ctx: SimContext, building: BuildingState, amount: n
       entity.order.targetId = null;
       entity.order.goal = null;
       entity.path = [];
+      promoteBuilderJob(entity, ctx.state);
     }
   }
 }

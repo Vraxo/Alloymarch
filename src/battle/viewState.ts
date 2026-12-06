@@ -170,6 +170,11 @@ export function ownEntities(view: MatchView): EntityState[] {
   return [...view.entities.values()].filter((entity) => entity.team === view.viewerTeam);
 }
 
+/** Resolve a selected id against live entities and last-known enemy structures. */
+export function entityForSelection(view: MatchView, id: number): EntityState | undefined {
+  return view.entities.get(id) ?? view.knownBuildings.get(id)?.entity;
+}
+
 export function selectedEntities(view: MatchView, selection: Set<number>): EntityState[] {
   const result: EntityState[] = [];
   for (const id of selection) {

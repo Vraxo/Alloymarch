@@ -130,6 +130,12 @@ export interface BuildingDefinition {
   levels: BuildingLevel[];
 }
 
+export interface BuilderJob {
+  /** Both construction and repair use the builder's engineering loop. */
+  type: "build" | "repair";
+  targetId: number;
+}
+
 export interface UnitOrderState {
   mode: "idle" | "move" | "attack-move" | "attack" | "hold" | "build" | "repair";
   /** Final destination for move-style orders. */
@@ -155,6 +161,8 @@ export interface UnitState {
   cooldown: number;
   kills: number;
   order: UnitOrderState;
+  /** Engineering jobs queued after the current order, oldest first. */
+  jobQueue: BuilderJob[];
   path: Vec2[];
   /** Kept for renderer interpolation inside the same host. */
   prevX: number;
@@ -364,10 +372,10 @@ export type Command = CommandBase &
     | { type: "attack"; unitIds: number[]; targetId: number }
     | { type: "hold"; unitIds: number[]; hold: boolean }
     | { type: "stop"; unitIds: number[] }
-    | { type: "build"; builderIds: number[]; buildingKind: BuildingKind; tileX: number; tileY: number }
-    | { type: "assist-build"; builderIds: number[]; buildingId: number }
+    | { type: "build"; builderIds: number[]; buildingKind: BuildingKind; tileX: number; tileY: number; queue?: boolean }
+    | { type: "assist-build"; builderIds: number[]; buildingId: number; queue?: boolean }
     | { type: "cancel-build"; buildingId: number }
-    | { type: "repair"; builderIds: number[]; targetId: number }
+    | { type: "repair"; builderIds: number[]; targetId: number; queue?: boolean }
     | { type: "produce"; buildingId: number; unitKind: UnitKind }
     | { type: "cancel-production"; buildingId: number; index: number }
     | { type: "upgrade"; buildingId: number }

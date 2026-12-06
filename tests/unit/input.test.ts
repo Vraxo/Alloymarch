@@ -27,6 +27,7 @@ function builder(id: number, team: TeamId): UnitState {
     cooldown: 0,
     kills: 0,
     order: { mode: "idle", targetId: null, goal: null, nextRepathAt: 0 },
+    jobQueue: [],
     path: [],
     prevX: 300,
     prevY: 300,
@@ -107,6 +108,8 @@ function harness(units: EntityState[]) {
     hud,
     getView: () => ({
       map: fakeMap(),
+      // Everything is visible in this fixture so enemy picking can be tested.
+      visible: new Uint8Array(fakeMap().width * fakeMap().height).fill(2),
       viewerTeam: 0,
       viewerPlayerId: 0,
       fogMode: "los",
@@ -120,7 +123,6 @@ function harness(units: EntityState[]) {
       projectiles: [],
       effects: [],
       events: [],
-      visible: new Uint8Array(0),
       explored: new Uint8Array(0),
       fogDirty: false,
       lastSnapshotAt: 0
@@ -147,6 +149,9 @@ function harness(units: EntityState[]) {
   const click = (type: "pointerdown" | "pointerup", x: number, y: number): void => {
     clickButton(type, x, y, 0);
   };
+  const clickShift = (type: "pointerdown" | "pointerup", x: number, y: number): void => {
+    canvas.dispatchEvent(new MouseEvent(type, { button: 0, clientX: x, clientY: y, shiftKey: true, bubbles: true }));
+  };
   return {
     input,
     canvas,
@@ -156,6 +161,7 @@ function harness(units: EntityState[]) {
       pickedId = id;
     },
     click,
+    clickShift,
     rightClick(x: number, y: number) {
       clickButton("pointerdown", x, y, 2);
     },
@@ -182,6 +188,49 @@ describe("battle input", () => {
       game.click("pointerup", 640, 420);
       expect(game.issued).toHaveLength(0);
       expect(game.selection.size).toBe(0);
+    } finally {
+      game.cleanup();
+    }
+  });
+
+  it("selects an enemy for inspection without issuing an order", () => {
+    const enemy = builder(12, 1);
+    const game = harness([enemy]);
+    try {
+      game.pick(12);
+      game.click("pointerdown", 400, 300);
+      game.click("pointerup", 400, 300);
+      expect(game.selection.has(12)).toBe(true);
+      expect(game.issued).toHaveLength(0);
+
+      game.rightClick(640, 420);
+      expect(game.issued).toHaveLength(0);
+    } finally {
+      game.cleanup();
+    }
+  });
+
+  it("marks shift-click engineering jobs as queued", () => {
+    const unit = builder(14, 0);
+    const site = unfinishedBuilding(15, 0, 400, false);
+    const game = harness([unit, site]);
+    try {
+      game.pick(14);
+      game.click("pointerdown", 400, 300);
+      game.click("pointerup", 400, 300);
+      expect(game.selection.has(14)).toBe(true);
+
+      game.pick(15);
+      game.clickShift("pointerdown", 500, 300);
+      game.clickShift("pointerup", 500, 300);
+      expect(game.issued).toHaveLength(1);
+      expect(game.issued[0]).toMatchObject({
+        type: "assist-build",
+        playerId: 0,
+        builderIds: [14],
+        buildingId: 15,
+        queue: true
+      });
     } finally {
       game.cleanup();
     }

@@ -1630,6 +1630,29 @@ select.text-input {
   min-width: 0;
 }
 
+.selection-team {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 6px;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  letter-spacing: 0.14em;
+  color: var(--selection-color, var(--team-glow));
+}
+
+.selection-team.hidden {
+  display: none;
+}
+
+.selection-team-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--selection-color, var(--team-glow));
+  box-shadow: 0 0 8px var(--selection-color, var(--team-glow));
+}
+
 .selection-title {
   font-family: var(--font-mono);
   font-size: 12px;
@@ -1653,6 +1676,27 @@ select.text-input {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.inspection-card {
+  grid-column: 1 / -1;
+  padding: 14px;
+  border: 1px solid rgba(232, 226, 214, 0.16);
+  background: rgba(232, 226, 214, 0.035);
+}
+
+.inspection-title {
+  margin-bottom: 7px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.16em;
+  color: var(--text);
+}
+
+.inspection-copy {
+  font-size: 10.5px;
+  line-height: 1.65;
+  color: var(--muted);
 }
 
 .command-grid {

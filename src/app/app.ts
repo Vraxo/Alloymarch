@@ -429,7 +429,7 @@ export class App {
     briefing.appendChild(steps);
     briefing.append(
       el("div", "briefing-divider"),
-      el("p", "briefing-note", "Tip: with an engineer selected, click an unfinished structure to help construct it or a damaged one to repair it. Double-click a unit to select all of its kind. Double right-click issues an attack-move.")
+      el("p", "briefing-note", "Tip: with an engineer selected, click an unfinished structure to help construct it or a damaged one to repair it. Shift-place or Shift-click an engineering target to queue it after the current job. Double-click a unit to select all of its kind. Double right-click issues an attack-move.")
     );
     layout.appendChild(briefing);
     screen.appendChild(layout);
@@ -766,7 +766,7 @@ export class App {
       {
         title: "CONSTRUCTION",
         icon: "wrench",
-        body: "Select engineers (Builders or Combat Engineers), choose a structure from the command card, then place it. Multiple engineers speed construction, and Repair Bays project beams that heal nearby units and structures while accelerating unfinished sites. Right-click an unfinished site to assist; left-click a queued unit to refund it."
+        body: "Select engineers (Builders or Combat Engineers), choose a structure from the command card, then place it. Multiple engineers speed construction, and Repair Bays project beams that heal nearby units and structures while accelerating unfinished sites. Right-click an unfinished site to assist; left-click a queued unit to refund it. Shift-place or Shift-click a site or damaged ally to queue the job after the current one; issuing a job without Shift abandons the current task and clears the queue."
       },
       {
         title: "COMBAT",
@@ -801,9 +801,10 @@ export class App {
     const controls = el("section", "panel controls-panel");
     controls.append(iconLabel("panel-tag with-icon", "crosshair", "CONTROLS"));
     const rows: [string, string][] = [
-      ["Left click / drag", "Select · drag to box-select · empty ground clears units"],
+      ["Left click / drag", "Select friendly assets · click an enemy to inspect · drag to box-select"],
       ["Double left click", "Select every on-screen unit of that kind"],
       ["Left click (engineer)", "Assist construction · repair a friendly structure"],
+      ["Shift + engineer job", "Queue build / assist / repair behind the current job"],
       ["Left click (factory)", "Set the destination for newly produced units"],
       ["Right click", "Move · attack · assist construction · repair · set rally"],
       ["Double right click / A", "Attack-move"],

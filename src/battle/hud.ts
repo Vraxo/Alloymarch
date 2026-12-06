@@ -13,7 +13,7 @@ import type {
 import { TERRAIN_LAVA, TERRAIN_POOL, TERRAIN_ROCK, TERRAIN_WATER } from "../game/types";
 import { TEAM_PALETTES } from "./render3d/models";
 import { AIR_VISUAL_HEIGHT, type BattleScene } from "./render3d/battleScene";
-import { renderableEntities, type MatchView } from "./viewState";
+import { entityForSelection, renderableEntities, type MatchView } from "./viewState";
 import { clear, el, formatNumber } from "../app/dom";
 import { formatClock } from "../game/util";
 import { iconMarkup, type IconKey } from "./icons";
@@ -67,6 +67,8 @@ export class BattleHud {
   private readonly minimapLabel: HTMLElement;
   private readonly minimapContext: CanvasRenderingContext2D;
   private readonly minimapTerrain: HTMLCanvasElement;
+  private readonly selectionTeam: HTMLElement;
+  private readonly selectionTeamName: HTMLElement;
   private readonly selectionTitle: HTMLElement;
   private readonly selectionBody: HTMLElement;
   private readonly commandHead: HTMLElement;
@@ -151,13 +153,17 @@ export class BattleHud {
 
     const commandPanel = el("div", "command-panel");
     const selectionPanel = el("div", "selection-panel");
+    this.selectionTeam = el("div", "selection-team hidden");
+    const teamDot = el("span", "selection-team-dot");
+    this.selectionTeamName = el("span", "selection-team-name", "");
+    this.selectionTeam.append(teamDot, this.selectionTeamName);
     this.selectionTitle = el("div", "selection-title", "NO SELECTION");
     this.selectionBody = el(
       "div",
       "selection-body",
-      "Drag to select. Right-click to move or attack. Left-click empty ground to clear a unit selection or set a factory rally."
+      "Drag to select. Right-click to move or attack. Click an enemy to inspect. Left-click empty ground to clear a unit selection or set a factory rally."
     );
-    selectionPanel.append(el("div", "panel-tag", "BATTALION"), this.selectionTitle, this.selectionBody);
+    selectionPanel.append(el("div", "panel-tag", "BATTALION"), this.selectionTeam, this.selectionTitle, this.selectionBody);
 
     const commandCard = el("div", "command-card");
     this.commandHead = el("div", "panel-tag", "COMMAND");
@@ -324,30 +330,58 @@ export class BattleHud {
 
   private renderSelection(view: MatchView, selection: Set<number>): void {
     const selected = [...selection]
-      .map((id) => view.entities.get(id))
-      .filter((entity): entity is EntityState => Boolean(entity) && entity!.team === view.viewerTeam);
+      .map((id) => entityForSelection(view, id))
+      .filter((entity): entity is EntityState => Boolean(entity));
 
     if (selected.length === 0) {
+      this.selectionTeam.classList.add("hidden");
+      this.selectionTitle.style.color = "";
       this.selectionTitle.textContent = "NO SELECTION";
       this.selectionBody.textContent = "Drag to select units. Right-click to move, attack or set a rally point.";
       return;
     }
 
+    const first = selected[0];
+    const foreign = first.team !== view.viewerTeam;
+    const faction = factionLabel(first.team);
+    const palette = TEAM_PALETTES[first.team];
+    this.selectionTeam.classList.remove("hidden");
+    this.selectionTeam.style.setProperty("--selection-color", `#${palette.primary.toString(16).padStart(6, "0")}`);
+    this.selectionTeamName.textContent = `${faction} · ${foreign ? "ENEMY" : "ALLIED"}`;
+    this.selectionTitle.style.color = `#${palette.glow.toString(16).padStart(6, "0")}`;
+
     if (selected.length === 1) {
-      const entity = selected[0];
-      this.selectionTitle.textContent = entityName(entity).toUpperCase();
+      const entity = first;
+      const owner = view.players.find((player) => player.id === entity.ownerId);
+      this.selectionTitle.textContent = `${foreign ? "ENEMY " : ""}${entityName(entity).toUpperCase()}`;
       const lines: string[] = [];
       lines.push(`${Math.ceil(entity.hp)} / ${Math.ceil(entity.maxHp)} HP`);
+      lines.push(`Owner: ${owner?.name ?? "Unknown commander"}`);
       if (entity.category === "unit") {
         const def = unitDefinition(entity.kind);
         lines.push(`${entity.kills} kills · ${def.role === "builder" ? "Engineer" : def.role === "air" ? "Aircraft" : "Combat"}`);
-        if (entity.order.mode !== "idle") lines.push(`Order: ${entity.order.mode.replace("-", " ")}`);
+        lines.push(`Armour: ${def.armor}`);
+        if (entity.order.mode !== "idle") {
+          const target = entity.order.targetId !== null ? view.entities.get(entity.order.targetId) : undefined;
+          const targetText = target ? ` → ${entityName(target)}` : "";
+          lines.push(`Order: ${entity.order.mode.replace("-", " ")}${targetText}`);
+        }
+        if (entity.jobQueue.length > 0) {
+          const queued = entity.jobQueue
+            .map((job) => {
+              const target = entityForSelection(view, job.targetId);
+              return target ? entityName(target) : "lost target";
+            })
+            .join(" → ");
+          lines.push(`Jobs queued: ${queued}`);
+        }
       } else {
         const level = buildingLevel(entity.kind, entity.level);
         lines.push(entity.built ? `Operational · Tier ${entity.level}` : `Constructing ${Math.round(entity.buildProgress * 100)}%`);
+        lines.push(`Armour: ${buildingDefinition(entity.kind).armor}`);
         if (level.income) lines.push(`Income +${level.income}/s`);
         if (entity.upgrade) lines.push(`Upgrading ${Math.round((1 - entity.upgrade.remaining / entity.upgrade.total) * 100)}%`);
-        if (entity.queue.length > 0) lines.push(`Queue: ${entity.queue.length}`);
+        if (entity.queue.length > 0) lines.push(`Production queue: ${entity.queue.length}`);
       }
       this.selectionBody.textContent = lines.join("\n");
       return;
@@ -413,6 +447,27 @@ export class BattleHud {
       return;
     }
 
+    const inspected = [...selection]
+      .map((id) => entityForSelection(view, id))
+      .find((entity): entity is EntityState => Boolean(entity) && entity!.team !== view.viewerTeam);
+    if (inspected && selected.length === 0) {
+      const owner = view.players.find((player) => player.id === inspected.ownerId);
+      this.commandHead.textContent = "INSPECTION";
+      const card = el("div", "inspection-card");
+      card.append(
+        el("div", "inspection-title", entityName(inspected).toUpperCase()),
+        el(
+          "div",
+          "inspection-copy",
+          `${owner?.name ?? "Unknown commander"} · ${factionLabel(inspected.team)}`
+        ),
+        el("div", "inspection-copy", "Observation only — this asset cannot be commanded.")
+      );
+      this.commandGrid.appendChild(card);
+      this.commandFooter.textContent = "Select your own units to issue orders. Right-click an enemy to attack it.";
+      return;
+    }
+
     if (builders.length > 0) {
       for (const kind of BUILDABLE_BUILDINGS) {
         const def = buildingDefinition(kind);
@@ -442,7 +497,7 @@ export class BattleHud {
         this.commandButton("Stop", "stop", () => this.callbacks.onStop())
       );
       this.commandGrid.appendChild(discipline);
-      this.commandFooter.textContent = "Shift-click to place several structures. Right-click your own construction site to assist.";
+      this.commandFooter.textContent = "Shift-place or Shift-click a site/ally to queue work · Stop clears the queue";
       return;
     }
 
@@ -854,6 +909,10 @@ export class BattleHud {
   hideResults(): void {
     this.resultsOverlay.classList.add("hidden");
   }
+}
+
+function factionLabel(team: TeamId): string {
+  return team === 0 ? "CRIMSON PACT" : "AZURE COMPACT";
 }
 
 function entityName(entity: EntityState): string {

@@ -30,9 +30,10 @@ function commandCenterOf(state: MatchState, ownerId: number): BuildingState {
   return center;
 }
 
-/** Finds a 2x2 anchor made entirely of resource-pool tiles. */
-function poolAnchor(state: MatchState): { tileX: number; tileY: number } {
+/** Finds every 2x2 anchor made entirely of resource-pool tiles. */
+function poolAnchors(state: MatchState): { tileX: number; tileY: number }[] {
   const { map } = state;
+  const anchors: { tileX: number; tileY: number }[] = [];
   for (let tileY = 1; tileY < map.height - 2; tileY += 1) {
     for (let tileX = 1; tileX < map.width - 2; tileX += 1) {
       let allPool = true;
@@ -44,10 +45,16 @@ function poolAnchor(state: MatchState): { tileX: number; tileY: number } {
           }
         }
       }
-      if (allPool) return { tileX, tileY };
+      if (allPool) anchors.push({ tileX, tileY });
     }
   }
-  throw new Error("map has no 2x2 resource pool");
+  return anchors;
+}
+
+function poolAnchor(state: MatchState): { tileX: number; tileY: number } {
+  const [first] = poolAnchors(state);
+  if (!first) throw new Error("map has no 2x2 resource pool");
+  return first;
 }
 
 describe("player orders", () => {
@@ -159,6 +166,136 @@ describe("construction rules", () => {
     for (let tick = 0; tick < SIM_HZ * 26; tick += 1) stepMatch(game);
     expect(extractor!.level).toBe(2);
     expect(player.income).toBeGreaterThan(incomeBefore);
+  });
+
+  it("queues a second build behind the active site and promotes it on completion", () => {
+    const game = match();
+    const builder = unitsOf(game.state, 0, "builder")[0];
+    const [first, second] = poolAnchors(game.state);
+    expect(first).toBeDefined();
+    expect(second).toBeDefined();
+
+    expect(
+      applyCommand(game.state, {
+        playerId: 0,
+        type: "build",
+        builderIds: [builder.id],
+        buildingKind: "extractor",
+        tileX: first.tileX,
+        tileY: first.tileY
+      }).ok
+    ).toBe(true);
+    expect(
+      applyCommand(game.state, {
+        playerId: 0,
+        type: "build",
+        builderIds: [builder.id],
+        buildingKind: "extractor",
+        tileX: second.tileX,
+        tileY: second.tileY,
+        queue: true
+      }).ok
+    ).toBe(true);
+
+    const sites = game.state.entities.filter(
+      (entity): entity is BuildingState => entity.category === "building" && entity.ownerId === 0 && entity.kind === "extractor"
+    );
+    expect(sites).toHaveLength(2);
+    expect(builder.order.targetId).toBe(sites[0].id);
+    expect(builder.jobQueue).toEqual([{ type: "build", targetId: sites[1].id }]);
+
+    // Finishing the active site hands the builder to the queued one.
+    sites[0].built = true;
+    sites[0].buildProgress = 1;
+    sites[0].hp = sites[0].maxHp;
+    for (let tick = 0; tick < 3; tick += 1) stepMatch(game);
+
+    expect(builder.order.mode).toBe("build");
+    expect(builder.order.targetId).toBe(sites[1].id);
+    expect(builder.jobQueue).toHaveLength(0);
+  });
+
+  it("abandons queued work when a new job is issued without queue", () => {
+    const game = match();
+    const builder = unitsOf(game.state, 0, "builder")[0];
+    const [first, second, third] = poolAnchors(game.state);
+
+    applyCommand(game.state, {
+      playerId: 0,
+      type: "build",
+      builderIds: [builder.id],
+      buildingKind: "extractor",
+      tileX: first.tileX,
+      tileY: first.tileY
+    });
+    applyCommand(game.state, {
+      playerId: 0,
+      type: "build",
+      builderIds: [builder.id],
+      buildingKind: "extractor",
+      tileX: second.tileX,
+      tileY: second.tileY,
+      queue: true
+    });
+    expect(builder.jobQueue).toHaveLength(1);
+
+    expect(
+      applyCommand(game.state, {
+        playerId: 0,
+        type: "build",
+        builderIds: [builder.id],
+        buildingKind: "extractor",
+        tileX: third.tileX,
+        tileY: third.tileY
+      }).ok
+    ).toBe(true);
+
+    const sites = game.state.entities.filter(
+      (entity): entity is BuildingState => entity.category === "building" && entity.ownerId === 0 && entity.kind === "extractor"
+    );
+    expect(sites).toHaveLength(3);
+    expect(builder.order.targetId).toBe(sites[2].id);
+    expect(builder.jobQueue).toHaveLength(0);
+  });
+
+  it("queues repair behind active construction", () => {
+    const game = match();
+    const builder = unitsOf(game.state, 0, "builder")[0];
+    const anchor = poolAnchor(game.state);
+    const center = commandCenterOf(game.state, 0);
+    center.hp = center.maxHp - 120;
+
+    applyCommand(game.state, {
+      playerId: 0,
+      type: "build",
+      builderIds: [builder.id],
+      buildingKind: "extractor",
+      tileX: anchor.tileX,
+      tileY: anchor.tileY
+    });
+    const site = game.state.entities.find(
+      (entity): entity is BuildingState => entity.category === "building" && entity.ownerId === 0 && entity.kind === "extractor"
+    )!;
+
+    const queued = applyCommand(game.state, {
+      playerId: 0,
+      type: "repair",
+      builderIds: [builder.id],
+      targetId: center.id,
+      queue: true
+    });
+    expect(queued.ok).toBe(true);
+    expect(builder.order.targetId).toBe(site.id);
+    expect(builder.jobQueue).toEqual([{ type: "repair", targetId: center.id }]);
+
+    site.built = true;
+    site.buildProgress = 1;
+    site.hp = site.maxHp;
+    for (let tick = 0; tick < 3; tick += 1) stepMatch(game);
+
+    expect(builder.order.mode).toBe("repair");
+    expect(builder.order.targetId).toBe(center.id);
+    expect(builder.jobQueue).toHaveLength(0);
   });
 
   it("refuses extractors off a resource pool", () => {
