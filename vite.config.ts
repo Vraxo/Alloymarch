@@ -1,6 +1,9 @@
 import { defineConfig } from "vite";
 
-const gameServer = process.env.ALLOY_SERVER_URL ?? "http://localhost:8787";
+// Use the IPv4 loopback explicitly. On Windows, `localhost` can resolve to
+// ::1 while the match server only listens on IPv4, and the failed IPv6
+// connection surfaced in Vite as an opaque EACCES proxy error.
+const gameServer = process.env.ALLOY_SERVER_URL ?? "http://127.0.0.1:8787";
 const gameServerWs = gameServer.replace(/^http/, "ws");
 
 export default defineConfig({
