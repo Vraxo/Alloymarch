@@ -1,18 +1,19 @@
 /**
  * Small, self-contained UI audio layer.
  *
- * The click, hover, confirm, back and error sounds are real WAV assets in
- * `public/audio`. The menu theme is optional: if `menu-theme.mp3` is missing,
- * the menu simply stays silent until the track is added.
+ * The click, confirm, back and error sounds are real WAV assets in
+ * `public/audio`. Hover is deliberately silent: the interface already animates
+ * on pointer-over, and repeated ticks fight the industrial battle audio. The
+ * menu theme is optional: if `menu-theme.mp3` is missing, the menu simply stays
+ * silent until the track is added.
  *
  * Media elements are created lazily so the menu works in headless tests and in
  * browsers that block autoplay until the first pointer gesture.
  */
 
-export type UiSound = "hover" | "click" | "confirm" | "back" | "error";
+export type UiSound = "click" | "confirm" | "back" | "error";
 
 const SOUND_FILES: Record<UiSound, string> = {
-  hover: "ui-hover.wav",
   click: "ui-click.wav",
   confirm: "ui-confirm.wav",
   back: "ui-back.wav",
@@ -20,11 +21,10 @@ const SOUND_FILES: Record<UiSound, string> = {
 };
 
 const SOUND_VOLUME: Record<UiSound, number> = {
-  hover: 0.16,
-  click: 0.34,
-  confirm: 0.32,
-  back: 0.28,
-  error: 0.32
+  click: 0.26,
+  confirm: 0.3,
+  back: 0.22,
+  error: 0.28
 };
 
 let audioSupport: boolean | null = null;

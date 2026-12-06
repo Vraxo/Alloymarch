@@ -6,11 +6,12 @@ over combat and menu ambience.
 
 | File | Use |
 | --- | --- |
-| `ui-hover.wav` | soft pointer-over tick |
 | `ui-click.wav` | primary button / toggle press |
 | `ui-confirm.wav` | launch, deploy, confirm |
 | `ui-back.wav` | back and cancel |
 | `ui-error.wav` | rejected or unavailable action |
+
+Pointer-over is silent; the visual hover state is the feedback.
 
 ## Menu theme
 

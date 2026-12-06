@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -10,7 +10,7 @@ function readWav(name: string): Buffer {
 
 describe("UI audio assets", () => {
   it("ships short mono 44.1 kHz 16-bit WAV cues", () => {
-    const cues = ["ui-hover.wav", "ui-click.wav", "ui-confirm.wav", "ui-back.wav", "ui-error.wav"];
+    const cues = ["ui-click.wav", "ui-confirm.wav", "ui-back.wav", "ui-error.wav"];
     for (const cue of cues) {
       const bytes = readWav(cue);
       expect(bytes.toString("ascii", 0, 4)).toBe("RIFF");
@@ -23,6 +23,10 @@ describe("UI audio assets", () => {
       expect(seconds).toBeLessThan(1.2);
       expect(statSync(join(AUDIO_DIR, cue)).size).toBeGreaterThan(2_000);
     }
+  });
+
+  it("keeps pointer-over silent", () => {
+    expect(existsSync(join(AUDIO_DIR, "ui-hover.wav"))).toBe(false);
   });
 
   it("documents the optional menu theme path", () => {
