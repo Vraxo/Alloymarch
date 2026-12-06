@@ -1,0 +1,406 @@
+import { BattleScene } from "../battle/render3d/battleScene";
+import { applySnapshot, createView, type MatchView } from "../battle/viewState";
+import { buildingDefinition } from "../content/buildings";
+import { createSimContext } from "../game/context";
+import { SIM_DT } from "../game/constants";
+import { createMatch, stepMatch, type Match } from "../game/match";
+import { nearestOpenWorldPoint } from "../game/pathfinding";
+import { createSnapshot } from "../game/snapshot";
+import { createBuildingEntity, spawnUnit } from "../game/structures";
+import {
+  TERRAIN_GROUND,
+  TERRAIN_POOL,
+  type BuildingKind,
+  type BuildingState,
+  type EntityState,
+  type MatchMap,
+  type UnitKind,
+  type UnitState,
+  type Vec2
+} from "../game/types";
+import { worldToTile } from "../game/map";
+
+/**
+ * Live field-manual demonstrations.
+ *
+ * Each scenario builds a real match, adds real units and structures through the
+ * normal simulation factories, and then runs the same 30 Hz fixed step as a
+ * skirmish. The renderer consumes snapshots, so construction beams, repair
+ * beams, projectile interception, fog and aircraft behave exactly as they do in
+ * a played match rather than being scripted animations.
+ */
+
+export type ManualScenario = "objective" | "economy" | "construction" | "repair" | "combat" | "air" | "fog" | "online";
+
+export interface ManualScenarioInfo {
+  id: ManualScenario;
+  title: string;
+  caption: string;
+}
+
+export const MANUAL_SCENARIOS: ManualScenarioInfo[] = [
+  { id: "objective", title: "BREAK THE COMPACT", caption: "Combined arms reduce an enemy outpost while both command centers remain standing." },
+  { id: "economy", title: "ECONOMY", caption: "Extractors sit on amber pools, Fabricators trickle income, and credits fund the next wave." },
+  { id: "construction", title: "CONSTRUCTION", caption: "Three projected beams from one engineer emitter raise a Fabricator in real time." },
+  { id: "repair", title: "FIELD REPAIR", caption: "Engineers repair a damaged tank with the same three green beams they use on structures." },
+  { id: "combat", title: "COMBAT", caption: "Tanks, laser tanks and artillery trade fire against a moving enemy line." },
+  { id: "air", title: "AIR", caption: "Gunships, interceptors and bombers fight above the terrain grid." },
+  { id: "fog", title: "FOG OF WAR", caption: "Line of sight reveals only what the scout and forward tanks can actually see." },
+  { id: "online", title: "ONLINE PLAY", caption: "Two commander armies meet under the same authoritative rules used by the match server." }
+];
+
+const MAX_DEMO_SECONDS = 34;
+const DEMO_MAP = "dust-basin";
+const HOSTILE_X = 760;
+
+function webglAvailable(): boolean {
+  try {
+    const probe = document.createElement("canvas");
+    const context = probe.getContext("webgl2");
+    if (!context) return false;
+    context.getExtension("WEBGL_lose_context")?.loseContext();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export interface ManualScenarioSetup {
+  match: Match;
+  camera: Vec2;
+}
+
+/**
+ * Builds a scripted but entirely real match for the manual. This is separated
+ * from the renderer so the scenarios can be exercised without WebGL.
+ */
+export function createManualScenario(scenario: ManualScenario): ManualScenarioSetup {
+  const match = createMatch({
+    seed: (Math.random() * 0xffffffff) >>> 0,
+    mapId: DEMO_MAP,
+    startingCredits: 7000,
+    fogMode: scenario === "fog" ? "los" : "none",
+    players: [
+      { name: "Vanguard", team: 0, isBot: false },
+      { name: "Compact", team: 1, isBot: true, difficulty: "normal" }
+    ]
+  });
+  // Leave the command centers in place; the scripted demonstration units are
+  // added through the same factories the simulation uses for production.
+  match.state.entities = match.state.entities.filter((entity) => entity.category === "building");
+  match.state.counts.entities = match.state.entities.length;
+  match.state.events = [];
+  match.state.effects = [];
+  match.state.projectiles = [];
+  const ctx = createSimContext(match.state, match.nav);
+  const map = match.state.map;
+  const camera = buildScenario(scenario, ctx, map, map.spawns[0]);
+  return { match, camera };
+}
+
+function buildScenario(
+  scenario: ManualScenario,
+  ctx: ReturnType<typeof createSimContext>,
+  map: MatchMap,
+  base: Vec2
+): Vec2 {
+  const spot = (offsetX: number, offsetY: number): Vec2 => {
+    const point = nearestOpenWorldPoint(ctx.nav, { x: base.x + offsetX, y: base.y + offsetY });
+    return point ?? { x: base.x + offsetX, y: base.y + offsetY };
+  };
+
+  if (scenario === "economy") {
+    const pool = map.pools[0];
+    addBuilding(ctx, "extractor", 0, pool.x, pool.y, true);
+    const fabricator = addBuildingNear(ctx, "fabricator", 0, spot(310, -230), true);
+    const builder = addUnit(ctx, "builder", 0, spot(240, -160));
+    builder.order.mode = "move";
+    builder.order.goal = { x: fabricator.x, y: fabricator.y };
+    addUnit(ctx, "builder", 0, spot(160, 120));
+    const poolWorld = { x: (pool.x + 1) * map.tileSize, y: (pool.y + 1) * map.tileSize };
+    return { x: (poolWorld.x + fabricator.x) / 2, y: (poolWorld.y + fabricator.y) / 2 };
+  }
+
+  if (scenario === "construction") {
+    const site = addBuildingNear(ctx, "fabricator", 0, spot(390, -180), false);
+    const first = addUnit(ctx, "builder", 0, spot(250, -90));
+    const second = addUnit(ctx, "builder", 0, spot(280, 30));
+    assignBuild(first, site);
+    assignBuild(second, site);
+    return { x: site.x, y: site.y };
+  }
+
+  if (scenario === "repair") {
+    const tank = addUnit(ctx, "heavy-tank", 0, spot(330, -90));
+    tank.hp = 44;
+    const engineer = addUnit(ctx, "builder", 0, spot(260, -70));
+    engineer.order.mode = "repair";
+    engineer.order.targetId = tank.id;
+    engineer.order.goal = null;
+    engineer.order.nextRepathAt = 0;
+    return { x: tank.x - 90, y: tank.y - 20 };
+  }
+
+  if (scenario === "combat") {
+    const friendly = [
+      addUnit(ctx, "tank", 0, spot(250, -170)),
+      addUnit(ctx, "tank", 0, spot(320, -40)),
+      addUnit(ctx, "laser-tank", 0, spot(210, 80)),
+      addUnit(ctx, "artillery", 0, spot(150, -20))
+    ];
+    const enemy = [
+      addUnit(ctx, "tank", 1, spot(780, -160)),
+      addUnit(ctx, "hover-tank", 1, spot(840, 30)),
+      addUnit(ctx, "heavy-tank", 1, spot(770, 140))
+    ];
+    for (const unit of [...friendly, ...enemy]) {
+      unit.order.mode = "attack-move";
+      unit.order.goal = unit.team === 0 ? { x: base.x + HOSTILE_X * 0.75, y: base.y } : { x: base.x + 260, y: base.y };
+    }
+    return { x: base.x + 430, y: base.y };
+  }
+
+  if (scenario === "air") {
+    const friendly = [
+      addUnit(ctx, "gunship", 0, spot(260, -130)),
+      addUnit(ctx, "interceptor", 0, spot(350, 60)),
+      addUnit(ctx, "bomber", 0, spot(210, 170))
+    ];
+    const enemy = [
+      addUnit(ctx, "gunship", 1, spot(790, -120)),
+      addUnit(ctx, "interceptor", 1, spot(840, 80)),
+      addUnit(ctx, "bomber", 1, spot(760, 190))
+    ];
+    for (const unit of [...friendly, ...enemy]) {
+      unit.order.mode = "attack-move";
+      unit.order.goal = unit.team === 0 ? { x: base.x + 700, y: base.y } : { x: base.x + 200, y: base.y };
+    }
+    return { x: base.x + 500, y: base.y + 40 };
+  }
+
+  if (scenario === "fog") {
+    addUnit(ctx, "scout", 0, spot(230, 40));
+    addUnit(ctx, "tank", 0, spot(310, -60));
+    addUnit(ctx, "tank", 1, spot(590, -30));
+    addUnit(ctx, "heavy-tank", 1, spot(650, 90));
+    return { x: base.x + 430, y: base.y };
+  }
+
+  if (scenario === "online") {
+    const friendly = [
+      addUnit(ctx, "builder", 0, spot(180, -100)),
+      addUnit(ctx, "tank", 0, spot(270, -30)),
+      addUnit(ctx, "missile-vehicle", 0, spot(230, 90)),
+      addUnit(ctx, "heavy-tank", 0, spot(350, -150))
+    ];
+    const enemy = [
+      addUnit(ctx, "tank", 1, spot(780, -100)),
+      addUnit(ctx, "combat-engineer", 1, spot(820, 20)),
+      addUnit(ctx, "artillery", 1, spot(720, 130)),
+      addUnit(ctx, "missile-vehicle", 1, spot(860, 170))
+    ];
+    for (const unit of [...friendly, ...enemy]) {
+      unit.order.mode = "attack-move";
+      unit.order.goal = unit.team === 0 ? { x: base.x + 700, y: base.y } : { x: base.x + 220, y: base.y };
+    }
+    return { x: base.x + 470, y: base.y };
+  }
+
+  // Objective: an enemy outpost and a combined-arms group sent to remove it.
+  const outpost = addBuildingNear(ctx, "turret", 1, spot(720, -30), true);
+  const attackers = [
+    addUnit(ctx, "tank", 0, spot(280, -100)),
+    addUnit(ctx, "heavy-tank", 0, spot(350, 20)),
+    addUnit(ctx, "artillery", 0, spot(210, 70)),
+    addUnit(ctx, "combat-engineer", 0, spot(300, 150))
+  ];
+  for (const unit of attackers) {
+    unit.order.mode = "attack-move";
+    unit.order.goal = { x: outpost.x, y: outpost.y };
+  }
+  return { x: base.x + 430, y: base.y };
+}
+
+function addUnit(ctx: ReturnType<typeof createSimContext>, kind: UnitKind, ownerId: number, point: Vec2): UnitState {
+  return spawnUnit(ctx, ownerId, kind, point.x, point.y);
+}
+
+function addBuilding(
+  ctx: ReturnType<typeof createSimContext>,
+  kind: BuildingKind,
+  ownerId: number,
+  tileX: number,
+  tileY: number,
+  built: boolean
+): BuildingState {
+  const building = createBuildingEntity(ctx.state, ownerId, kind, tileX, tileY);
+  building.built = built;
+  building.buildProgress = built ? 1 : 0.05;
+  if (built) building.hp = building.maxHp;
+  ctx.state.entities.push(building);
+  ctx.byId.set(building.id, building);
+  return building;
+}
+
+function addBuildingNear(
+  ctx: ReturnType<typeof createSimContext>,
+  kind: BuildingKind,
+  ownerId: number,
+  point: Vec2,
+  built: boolean
+): BuildingState {
+  const def = buildingDefinition(kind);
+  const map = ctx.state.map;
+  const anchor = worldToTile(map, point.x, point.y);
+  for (let radius = 0; radius < 10; radius += 1) {
+    for (let dy = -radius; dy <= radius; dy += 1) {
+      for (let dx = -radius; dx <= radius; dx += 1) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== radius) continue;
+        const tileX = anchor.x + dx;
+        const tileY = anchor.y + dy;
+        if (!footprintOpen(ctx.state.entities, map, tileX, tileY, def.footprint.w, def.footprint.h)) continue;
+        return addBuilding(ctx, kind, ownerId, tileX, tileY, built);
+      }
+    }
+  }
+  return addBuilding(ctx, kind, ownerId, anchor.x, anchor.y, built);
+}
+
+function footprintOpen(
+  entities: EntityState[],
+  map: MatchMap,
+  tileX: number,
+  tileY: number,
+  width: number,
+  height: number
+): boolean {
+  if (tileX < 1 || tileY < 1 || tileX + width > map.width - 1 || tileY + height > map.height - 1) return false;
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const terrain = map.terrain[(tileY + y) * map.width + tileX + x];
+      if (terrain !== TERRAIN_GROUND && terrain !== TERRAIN_POOL) return false;
+      const occupied = entities.some(
+        (entity) =>
+          entity.category === "building" &&
+          tileX + x >= worldToTile(map, entity.x - entity.radius, entity.y).x &&
+          tileX + x < worldToTile(map, entity.x + entity.radius, entity.y).x &&
+          tileY + y >= worldToTile(map, entity.x, entity.y - entity.radius).y &&
+          tileY + y < worldToTile(map, entity.x, entity.y + entity.radius).y
+      );
+      if (occupied) return false;
+    }
+  }
+  return true;
+}
+
+function assignBuild(builder: UnitState, building: BuildingState): void {
+  builder.order.mode = "build";
+  builder.order.targetId = building.id;
+  builder.order.goal = { x: building.x, y: building.y };
+  builder.order.nextRepathAt = 0;
+  builder.path = [];
+}
+
+
+export class ManualDemo {
+  private readonly host: HTMLElement;
+  private readonly onScenario: ((scenario: ManualScenarioInfo) => void) | undefined;
+  private scene: BattleScene | null = null;
+  private match: Match | null = null;
+  private view: MatchView | null = null;
+  private scenario: ManualScenario = "objective";
+  private frameHandle = 0;
+  private lastFrame = 0;
+  private elapsed = 0;
+  private accumulator = 0;
+  private disposed = false;
+
+  constructor(host: HTMLElement, onScenario?: (scenario: ManualScenarioInfo) => void) {
+    this.host = host;
+    this.onScenario = onScenario;
+    this.start("objective");
+  }
+
+  get activeScenario(): ManualScenario {
+    return this.scenario;
+  }
+
+  show(scenario: ManualScenario): void {
+    if (this.scenario === scenario && this.scene) {
+      // Clicking the active card restarts the demonstration from its opening
+      // beat so the commander can watch it again immediately.
+      this.start(scenario);
+      return;
+    }
+    this.start(scenario);
+  }
+
+  destroy(): void {
+    this.disposed = true;
+    cancelAnimationFrame(this.frameHandle);
+    this.scene?.dispose();
+    this.scene = null;
+    this.match = null;
+    this.view = null;
+  }
+
+  private start(scenario: ManualScenario): void {
+    if (this.disposed || !webglAvailable()) return;
+    this.scenario = scenario;
+    cancelAnimationFrame(this.frameHandle);
+    this.scene?.dispose();
+    this.scene = null;
+    this.match = null;
+    this.view = null;
+
+    const { match, camera } = createManualScenario(scenario);
+
+    let scene: BattleScene;
+    try {
+      scene = new BattleScene(this.host, match.state.map, 0);
+    } catch {
+      return;
+    }
+
+    const view = createView(match.state.map, 0, 0);
+    applySnapshot(view, createSnapshot(match.state, 0, []), []);
+
+    this.match = match;
+    this.view = view;
+    this.scene = scene;
+    this.elapsed = 0;
+    this.accumulator = 0;
+    this.lastFrame = performance.now();
+    scene.focus(camera);
+    scene.zoomBy(0.9 / scene.zoom);
+    scene.sync(view, 0);
+    scene.render();
+    this.onScenario?.(MANUAL_SCENARIOS.find((entry) => entry.id === scenario) ?? MANUAL_SCENARIOS[0]);
+    this.frameHandle = requestAnimationFrame(this.frame);
+  }
+
+  private frame = (now: number): void => {
+    if (this.disposed || !this.match || !this.scene || !this.view) return;
+    const dt = this.lastFrame === 0 ? 0.016 : Math.min(0.05, (now - this.lastFrame) / 1000);
+    this.lastFrame = now;
+    this.elapsed += dt;
+    this.accumulator = Math.min(this.accumulator + dt, SIM_DT * 5);
+    let steps = 0;
+    while (this.accumulator >= SIM_DT && steps < 4 && this.match.state.phase === "playing") {
+      stepMatch(this.match, SIM_DT);
+      this.accumulator -= SIM_DT;
+      steps += 1;
+    }
+    if (steps > 0) {
+      applySnapshot(this.view, createSnapshot(this.match.state, 0, []), []);
+      this.match.state.events = [];
+    }
+    this.scene.sync(this.view, dt);
+    this.scene.render();
+    if (this.elapsed >= MAX_DEMO_SECONDS || this.match.state.phase !== "playing") {
+      this.start(this.scenario);
+      return;
+    }
+    this.frameHandle = requestAnimationFrame(this.frame);
+  };
+}

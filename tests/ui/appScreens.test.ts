@@ -27,13 +27,17 @@ describe("application shell", () => {
     expect(app.currentScreen).toBe("home");
     expect(root.querySelector(".hero-title")?.textContent).toBe("ALLOYMARCH");
     const labels = [...root.querySelectorAll(".home-actions .action-title")].map((node) => node.textContent);
-    expect(labels).toEqual(["SKIRMISH", "MULTIPLAYER", "FIELD MANUAL"]);
-    expect(root.querySelectorAll(".home-actions .action-icon svg")).toHaveLength(3);
-    expect(root.querySelectorAll(".home-actions .action-copy")).toHaveLength(3);
+    expect(labels).toEqual(["SKIRMISH", "MULTIPLAYER", "FIELD MANUAL", "SETTINGS"]);
+    expect(root.querySelectorAll(".home-actions .action-icon svg")).toHaveLength(4);
+    expect(root.querySelectorAll(".home-actions .action-copy")).toHaveLength(4);
     expect(root.querySelector(".home-dossier")).toBeNull();
     expect(root.querySelector(".home-attract")).toBeTruthy();
     expect(root.querySelector(".home-feed")?.textContent).toContain("LIVE SIMULATION");
-    expect(root.querySelector(".settings-button")).toBeTruthy();
+    expect(root.querySelector(".home-top")).toBeNull();
+    expect(root.querySelector(".brand")).toBeNull();
+    expect(root.querySelector(".home-meta")).toBeNull();
+    expect(root.querySelector(".eyebrow")).toBeNull();
+    expect(root.querySelector(".hero-tagline")).toBeNull();
   });
 
   it("opens skirmish setup with every map and difficulty", () => {
@@ -84,30 +88,61 @@ describe("application shell", () => {
     app.showManual();
     expect(app.currentScreen).toBe("manual");
     expect(root.querySelectorAll(".manual-card").length).toBeGreaterThan(5);
+    expect(root.querySelector(".manual-live")).toBeTruthy();
+    expect(root.querySelectorAll(".manual-live-tab")).toHaveLength(8);
+    expect(root.querySelectorAll(".manual-roster-row").length).toBeGreaterThan(15);
     expect(root.querySelectorAll(".controls-row").length).toBeGreaterThanOrEqual(10);
+    const repairTab = [...root.querySelectorAll<HTMLButtonElement>(".manual-live-tab")].find(
+      (tab) => tab.dataset.scenario === "repair"
+    );
+    expect(repairTab).toBeTruthy();
+    repairTab!.click();
+    expect(repairTab!.classList.contains("active")).toBe(true);
+    expect(root.querySelector(".manual-live-title")?.textContent).toBe("FIELD REPAIR");
 
     app.showHome();
     expect(app.currentScreen).toBe("home");
   });
 
-  it("persists audio and camera preferences in one settings tray", () => {
-    const { root } = mount();
-    (root.querySelector(".settings-button") as HTMLButtonElement).click();
-    expect(root.querySelector(".settings-overlay")).toBeTruthy();
-    const toggles = root.querySelectorAll(".settings-overlay .toggle");
-    expect(toggles).toHaveLength(2);
-    (toggles[0] as HTMLButtonElement).click();
-    expect(window.localStorage.getItem("alloymarch.muted")).toBe("1");
-    (toggles[0] as HTMLButtonElement).click();
-    expect(window.localStorage.getItem("alloymarch.muted")).toBe("0");
+  it("opens a full settings page with independent audio channels", () => {
+    const { app, root } = mount();
+    (root.querySelectorAll(".home-actions button")[3] as HTMLButtonElement).click();
+    expect(app.currentScreen).toBe("settings");
+    expect(root.querySelector(".settings-page")).toBeTruthy();
+    expect(root.querySelector(".settings-overlay")).toBeNull();
+    expect(root.querySelectorAll(".volume-slider")).toHaveLength(2);
+    expect(root.querySelectorAll(".settings-page .toggle")).toHaveLength(3);
+
+    const sfxSlider = root.querySelectorAll(".volume-slider")[0] as HTMLInputElement;
+    const musicSlider = root.querySelectorAll(".volume-slider")[1] as HTMLInputElement;
+    const sfxToggle = root.querySelectorAll(".settings-page .toggle")[0] as HTMLButtonElement;
+    const musicToggle = root.querySelectorAll(".settings-page .toggle")[1] as HTMLButtonElement;
+    const edgeToggle = root.querySelectorAll(".settings-page .toggle")[2] as HTMLButtonElement;
+
+    sfxSlider.value = "38";
+    sfxSlider.dispatchEvent(new Event("input"));
+    expect(window.localStorage.getItem("alloymarch.sfxVolume")).toBe("38");
+    sfxToggle.click();
+    expect(window.localStorage.getItem("alloymarch.sfxMuted")).toBe("1");
+    expect(sfxSlider.value).toBe("38");
+    sfxToggle.click();
+    expect(window.localStorage.getItem("alloymarch.sfxMuted")).toBe("0");
+
+    musicSlider.value = "20";
+    musicSlider.dispatchEvent(new Event("input"));
+    expect(window.localStorage.getItem("alloymarch.musicVolume")).toBe("20");
+    musicToggle.click();
+    expect(window.localStorage.getItem("alloymarch.musicMuted")).toBe("1");
+    expect(musicSlider.value).toBe("20");
+
     // Edge scrolling is opt-in: the camera must never pan on its own by default.
-    expect((toggles[1] as HTMLButtonElement).classList.contains("on")).toBe(false);
-    (toggles[1] as HTMLButtonElement).click();
+    expect(edgeToggle.classList.contains("on")).toBe(false);
+    edgeToggle.click();
     expect(window.localStorage.getItem("alloymarch.edgeScroll")).toBe("on");
-    (toggles[1] as HTMLButtonElement).click();
+    edgeToggle.click();
     expect(window.localStorage.getItem("alloymarch.edgeScroll")).toBe("off");
 
-    (root.querySelector(".settings-close") as HTMLButtonElement).click();
-    expect(root.querySelector(".settings-overlay.closing")).toBeTruthy();
+    (root.querySelector(".back-button") as HTMLButtonElement).click();
+    expect(app.currentScreen).toBe("home");
   });
 });

@@ -41,12 +41,12 @@ GitHub Actions**. After that, every push to `main` (or a manual run of the
 | Area | Implemented |
 | --- | --- |
 | Economy | Continuous credits, Command Center base income, pool-bound Extractors with three tiers, anywhere-buildable Fabricators, production refunds |
-| Construction | Builders and Combat Engineers, multi-engineer construction with projected build beams and translucent work-in-progress structures, Repair Bays that heal and accelerate nearby construction, assist-build, repair, partial refunds on cancel |
+| Construction | Builders and Combat Engineers, multi-engineer construction with three projected build beams and translucent work-in-progress structures, green field-repair beams for damaged units and structures, Repair Bays that heal and accelerate nearby construction, assist-build, repair, partial refunds on cancel |
 | Production | Land and Air factories with tier upgrades and 6-slot queues; rally points; 12 unit types |
 | Combat | Armour classes (light/heavy/building/air), damage types, projectiles, splash, artillery that must stop, anti-air that cannot hit ground, laser interception |
 | Defence | Turrets, AA batteries, Repair Bay aura, Laser Defence that shoots down shells and missiles |
 | Vision | Radius fog of war; server snapshots are filtered per team so the wire cannot leak hidden units or enemy credits |
-| Command | Box select, left-click move, double-click select-all-of-type, context orders, attack-move, control groups, formation moves, placement grid, minimap, optional edge scroll, command card with 3D structure snapshots |
+| Command | Box select, right-click move, double-click select-all-of-type, context orders, attack-move, control groups, formation moves, placement grid, minimap, optional edge scroll, command card with 3D structure snapshots, fullscreen toggle |
 | AI | Three difficulty profiles that use the same commands and the same validation as a human; probes early, expands, upgrades, and escalates into combined-arms waves |
 | Multiplayer | Server-authoritative 30 Hz matches, 15 Hz snapshots, quick match, six-character private rooms, practice-vs-AI on the server, 75-second reconnect window, surrender and results |
 | Battlefields | Four green Rusted Warfare-style theatres: Verdant Basin, Tidal Pass (fordable river), Ember Hollow (lava calderas ringed by rock) and Ashwater Delta (river plus lava fields) |
@@ -60,6 +60,7 @@ The slice is deliberately 1v1. Naval, mech, experimental and superweapon product
 | --- | --- |
 | Left click / drag | Select a friendly unit or box-select; click an enemy to inspect its owner, team, health and orders; left-click empty ground clears the selection |
 | Left click on a friendly structure (engineer selected) | Assist its construction, or repair it if damaged |
+| Right click a damaged friendly structure or unit (engineer selected) | Repair it with projected field-repair beams |
 | `Shift` + engineer job | Queue a build, assist or repair behind the engineer's current job |
 | Left click (factory selected) | Set the destination that newly produced units will move to |
 | Right click | Move, attack, assist construction, repair, or set a factory rally |
@@ -68,13 +69,22 @@ The slice is deliberately 1v1. Naval, mech, experimental and superweapon product
 | `Ctrl` + `1`–`9` | Assign control group |
 | `1`–`9` | Recall group (double-tap to centre) |
 | Arrow keys / middle-drag | Pan camera |
-| Screen-edge scroll | **Off by default**; enable it under Settings on the home screen |
+| Screen-edge scroll | **Off by default**; enable it on the Settings page |
 | Mouse wheel | Zoom |
 | `F` / `Space` | Focus Command Center / last alert |
+| `Alt` + `Enter` | Toggle fullscreen |
 | `Esc` | Cancel placement or attack-move, otherwise clear the selection |
-| `P` / `M` | Pause menu / mute |
+| `P` / `M` | Pause menu / mute battle SFX |
 
-Buildings are placed from the command card: pick a structure, a tile grid appears, and left-click to queue it with the selected engineer. With engineers selected, left- or right-click an unfinished site to assist it, or a damaged friendly structure to repair it. Hold `Shift` while issuing an engineer job to queue it behind the current one; the queue is drawn on the map as numbered markers and chained waypoints. Issuing a job without `Shift` abandons the current engineering task and clears the queue. Select a factory and right-click the ground to set the destination that each new unit receives as it leaves production. Selected units draw a thin line to their current destination. The camera only edge-scrolls when you opt in; arrow keys and middle-drag always work.
+Buildings are placed from the command card: pick a structure, a tile grid appears, and left-click to queue it with the selected engineer. With engineers selected, left- or right-click an unfinished site to assist it, or a damaged friendly structure or unit to repair it. Engineers keep firing while repositioning unless their weapon is marked `requiresStop` (artillery), and committing a move, attack or rally plays a short field-comm tone. Hold `Shift` while issuing an engineer job to queue it behind the current one; the queue is drawn on the map as numbered markers and chained waypoints. Issuing a job without `Shift` abandons the current engineering task and clears the queue. Select a factory and right-click the ground to set the destination that each new unit receives as it leaves production. Selected units draw a thin line to their current destination. The camera only edge-scrolls when you opt in; arrow keys and middle-drag always work.
+
+## Settings
+
+The home screen's **Settings** card opens a dedicated page rather than a popup. SFX and music have independent volume sliders and mute switches; muting a channel leaves its slider untouched, so restoring it returns to the same level. Edge scrolling and fullscreen live on the same page, and audio preferences also apply to battle SFX.
+
+## Field manual
+
+The manual is a live companion: its panel runs a real fixed-step simulation for objectives, economy, construction, field repair, combat, air, fog and online rules. Pick a doctrine card or a tab to restart that demonstration instantly; the roster lists every unit and buildable structure with its cost.
 
 ## Menu theme
 

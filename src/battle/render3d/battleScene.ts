@@ -120,6 +120,8 @@ export class BattleScene {
   private readonly buildBeams: THREE.InstancedMesh;
   private readonly repairBeamCapacity = 144;
   private readonly repairBeams: THREE.InstancedMesh;
+  private readonly builderRepairBeamCapacity = 96;
+  private readonly builderRepairBeams: THREE.InstancedMesh;
   private readonly beamMatrix = new THREE.Matrix4();
   private readonly beamQuaternion = new THREE.Quaternion();
   private readonly beamStart = new THREE.Vector3();
@@ -212,6 +214,8 @@ export class BattleScene {
     this.scene.add(this.buildBeams);
     this.repairBeams = createBeamMesh(0x7dffb0, this.repairBeamCapacity);
     this.scene.add(this.repairBeams);
+    this.builderRepairBeams = createBeamMesh(0x5dff9a, this.builderRepairBeamCapacity);
+    this.scene.add(this.builderRepairBeams);
 
     this.fogCanvas = document.createElement("canvas");
     this.fogCanvas.width = map.width * FOG_RESOLUTION;
@@ -369,13 +373,19 @@ export class BattleScene {
         air ? AIR_VISUAL_HEIGHT : entity.category === "building" ? 20 : 12
       );
       const distance = Math.hypot(screen.x - clientX, screen.y - clientY);
+      // Small support units (especially builders) were easy to miss because
+      // their hull radius is tiny at normal zoom. Give every ground unit a
+      // generous click halo while keeping structures and aircraft distinct.
       const threshold = air
-        ? Math.max(30, this.entityScreenRadius(entity) * 2.2)
+        ? Math.max(36, this.entityScreenRadius(entity) * 2.6)
         : entity.category === "building"
-          ? Math.max(26, this.entityScreenRadius(entity) * 1.1)
-          : Math.max(16, this.entityScreenRadius(entity));
+          ? Math.max(28, this.entityScreenRadius(entity) * 1.1)
+          : Math.max(28, this.entityScreenRadius(entity) * 1.8);
       if (distance > threshold) continue;
-      const score = distance - (entity.category === "building" ? 10 : 0);
+      // Engineers are the smallest models on the field; bias picking toward
+      // them so a builder sharing a tank's silhouette stays clickable.
+      const builderBias = entity.category === "unit" && unitDefinition(entity.kind).builder ? 6 : 0;
+      const score = distance - (entity.category === "building" ? 10 : 0) - builderBias;
       if (score < bestScore) {
         bestScore = score;
         bestId = entity.id;
@@ -515,6 +525,7 @@ export class BattleScene {
     }
 
     this.updateConstructionBeams(view);
+    this.updateBuilderRepairBeams(view);
     this.updateRepairBeams(view);
     this.syncProjectiles(view);
     this.syncEffects(view, dt);
@@ -679,7 +690,8 @@ export class BattleScene {
     startZ: number,
     endX: number,
     endY: number,
-    endZ: number
+    endZ: number,
+    width = 1.15
   ): boolean {
     this.beamStart.set(startX, startY, startZ);
     this.beamEnd.set(endX, endY, endZ);
@@ -688,7 +700,7 @@ export class BattleScene {
     if (length < 0.001) return false;
     this.beamQuaternion.setFromUnitVectors(this.beamUp, this.beamDirection.normalize());
     this.beamMid.addVectors(this.beamStart, this.beamEnd).multiplyScalar(0.5);
-    this.beamScale.set(1.15, length, 1.15);
+    this.beamScale.set(width, length, width);
     this.beamMatrix.compose(this.beamMid, this.beamQuaternion, this.beamScale);
     mesh.setMatrixAt(index, this.beamMatrix);
     return true;
@@ -717,19 +729,24 @@ export class BattleScene {
         const origin = this.entities.get(builder.id);
         const sx = origin?.x ?? builder.x;
         const sz = origin?.y ?? builder.y;
+        // The three beams share one emitter, then trace a slow helical scan
+        // across the unfinished shell so they read as a projection sweep.
         for (let beam = 0; beam < 3; beam += 1) {
           if (count >= this.buildBeamCapacity) break search;
-          const phase = this.elapsed * 2.8 + builder.id * 1.37 + beam * 2.094;
-          const spread = building.radius * (0.34 + beam * 0.17);
+          const phase = this.elapsed * 2.6 + builder.id * 1.37 + beam * 2.094;
+          const orbit = phase + Math.sin(this.elapsed * 0.9 + beam) * 0.35;
+          const spread = building.radius * (0.34 + beam * 0.08);
+          const height = 16 + progress * Math.min(112, building.radius * 0.9) + Math.sin(phase * 1.3) * 7;
           const added = this.setBeam(
             this.buildBeams,
             count,
             sx,
             30,
             sz,
-            building.x + Math.sin(phase) * spread,
-            14 + progress * Math.min(118, building.radius * 0.95) + beam * 4,
-            building.y + Math.cos(phase * 1.17) * spread
+            building.x + Math.cos(orbit) * spread,
+            height,
+            building.y + Math.sin(orbit) * spread,
+            0.62
           );
           if (added) count += 1;
         }
@@ -739,6 +756,59 @@ export class BattleScene {
     this.buildBeams.count = count;
     this.buildBeams.instanceMatrix.needsUpdate = true;
     (this.buildBeams.material as THREE.MeshBasicMaterial).opacity = 0.62 + Math.sin(this.elapsed * 9) * 0.16;
+  }
+
+  /**
+   * Engineering repair beams for builders (not Repair Bays). They deliberately
+   * use the same three-beam language as construction, but thinner and green.
+   * Every beam starts at the builder's emitter and terminates inside the
+   * target's silhouette; a damaged friendly unit under repair can therefore
+   * never paint light onto empty ground.
+   */
+  private updateBuilderRepairBeams(view: MatchView): void {
+    const renderables = renderableEntities(view);
+    const byId = new Map(renderables.map((entity) => [entity.id, entity]));
+    let count = 0;
+    search: for (const builder of renderables) {
+      if (builder.category !== "unit" || builder.order.mode !== "repair" || builder.order.targetId === null) continue;
+      const target = byId.get(builder.order.targetId);
+      if (!target || target.team !== builder.team) continue;
+      if (target.hp >= target.maxHp) continue;
+      const spec = unitDefinition(builder.kind).builder;
+      if (!spec) continue;
+      if (Math.hypot(builder.x - target.x, builder.y - target.y) > spec.range + target.radius + 8) continue;
+      const origin = this.entities.get(builder.id);
+      const sx = origin?.x ?? builder.x;
+      const sz = origin?.y ?? builder.y;
+      // Follow the renderer's smoothed target transform so the beam tip stays
+      // on the hull even while the repaired unit is being eased between ticks.
+      const targetVisual = this.entities.get(target.id);
+      const targetX = targetVisual?.x ?? target.x;
+      const targetZ = targetVisual?.y ?? target.y;
+      const targetIsAir = target.category === "unit" && unitDefinition(target.kind).domain === "air";
+      const targetY = target.category === "unit" ? (targetIsAir ? 46 : 18) : 20 + Math.min(70, target.radius * 0.4);
+      const spread = target.radius * 0.5;
+      for (let beam = 0; beam < 3; beam += 1) {
+        if (count >= this.builderRepairBeamCapacity) break search;
+        const phase = this.elapsed * 3.6 + builder.id * 0.9 + beam * 2.094;
+        const orbit = phase + Math.sin(this.elapsed * 1.4 + beam) * 0.45;
+        const added = this.setBeam(
+          this.builderRepairBeams,
+          count,
+          sx,
+          28,
+          sz,
+          targetX + Math.cos(orbit) * spread,
+          targetY + Math.sin(orbit * 1.6 + beam) * (target.radius * 0.22),
+          targetZ + Math.sin(orbit) * spread,
+          0.5
+        );
+        if (added) count += 1;
+      }
+    }
+    this.builderRepairBeams.count = count;
+    this.builderRepairBeams.instanceMatrix.needsUpdate = true;
+    (this.builderRepairBeams.material as THREE.MeshBasicMaterial).opacity = 0.64 + Math.sin(this.elapsed * 7.5) * 0.16;
   }
 
   private updateRepairBeams(view: MatchView): void {
@@ -772,12 +842,13 @@ export class BattleScene {
           const added = this.setBeam(
             this.repairBeams,
             count,
-            bay.x + Math.sin(phase * 0.7) * 10,
+            bay.x,
             72,
-            bay.y + Math.cos(phase * 0.9) * 10,
+            bay.y,
             target.x + Math.sin(phase) * spread,
             targetY + Math.cos(phase * 1.3) * 4,
-            target.y + Math.cos(phase * 1.11) * spread
+            target.y + Math.cos(phase * 1.11) * spread,
+            0.55
           );
           if (added) count += 1;
         }

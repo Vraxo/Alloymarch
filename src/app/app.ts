@@ -10,6 +10,11 @@ import { mapPreviewMarkup } from "./mapPreview";
 import { AttractMode } from "./attractMode";
 import { readRuntimeConfig } from "./runtimeConfig";
 import { MenuMusic, UiAudio, type UiSound } from "./uiAudio";
+import { loadAudioSettings, saveAudioSettings, type AudioSettings } from "../audio/audioSettings";
+import { isFullscreen, toggleFullscreen } from "./fullscreen";
+import { MANUAL_SCENARIOS, ManualDemo, type ManualScenario } from "./manualDemo";
+import { UNIT_DEFINITIONS } from "../content/units";
+import { BUILDABLE_BUILDINGS, BUILDING_DEFINITIONS } from "../content/buildings";
 
 /**
  * Application shell: title screen, skirmish setup, multiplayer lobby, field
@@ -17,7 +22,7 @@ import { MenuMusic, UiAudio, type UiSound } from "./uiAudio";
  * composition lives in `BattleController`.
  */
 
-type ScreenName = "home" | "skirmish" | "lobby" | "manual" | "battle";
+type ScreenName = "home" | "skirmish" | "lobby" | "manual" | "settings" | "battle";
 
 const PLAYER_KEY = "alloymarch.callsign";
 
@@ -39,37 +44,45 @@ export class App {
   private screenName: ScreenName = "home";
   private battle: BattleController | null = null;
   private attract: AttractMode | null = null;
+  private manualDemo: ManualDemo | null = null;
   private readonly uiAudio: UiAudio;
   private readonly menuMusic: MenuMusic;
+  private audioSettings: AudioSettings;
   private online: OnlineClient | null = null;
   private onlineUnsubscribe: (() => void) | null = null;
   private lobbyUnsubscribe: (() => void) | null = null;
   private lastLocal: LocalBattleConfig | null = null;
   private callsign: string;
   private readonly runtime = readRuntimeConfig();
-  private serverStatus = "CHECKING…";
 
   constructor(root: HTMLElement) {
     this.root = root;
-    this.serverStatus = this.runtime.onlineEnabled ? "CHECKING…" : "STATIC BUILD · SKIRMISH ONLY";
     this.root.classList.add("app-root");
     this.callsign = window.localStorage.getItem(PLAYER_KEY) ?? "Commander";
-    const muted = window.localStorage.getItem("alloymarch.muted") === "1";
-    this.uiAudio = new UiAudio(muted);
-    this.menuMusic = new MenuMusic(muted);
+    this.audioSettings = loadAudioSettings();
+    this.uiAudio = new UiAudio(this.audioSettings.sfxMuted, this.audioSettings.sfxVolume);
+    this.menuMusic = new MenuMusic(this.audioSettings.musicMuted, this.audioSettings.musicVolume);
     this.root.addEventListener("pointerdown", this.handleUiPress);
   }
 
-  private syncAudioMute(): void {
-    const muted = window.localStorage.getItem("alloymarch.muted") === "1";
-    this.uiAudio.setMuted(muted);
-    this.menuMusic.setMuted(muted);
+  private syncAudioSettings(): void {
+    this.audioSettings = loadAudioSettings();
+    this.uiAudio.setMuted(this.audioSettings.sfxMuted);
+    this.uiAudio.setVolume(this.audioSettings.sfxVolume);
+    this.menuMusic.setMuted(this.audioSettings.musicMuted);
+    this.menuMusic.setVolume(this.audioSettings.musicVolume);
+  }
+
+  private updateAudioSettings(update: Partial<AudioSettings>): void {
+    this.audioSettings = { ...this.audioSettings, ...update };
+    saveAudioSettings(this.audioSettings);
+    this.syncAudioSettings();
   }
 
   private handleUiPress = (event: PointerEvent): void => {
     const target = event.target instanceof Element ? event.target.closest<HTMLElement>("button, .toggle") : null;
     if (!target || target.matches(":disabled")) return;
-    this.syncAudioMute();
+    this.syncAudioSettings();
     const sound: UiSound = target.classList.contains("back-button")
       ? "back"
       : target.classList.contains("action-card") || target.classList.contains("primary-button")
@@ -88,7 +101,9 @@ export class App {
   private mountScreen(name: ScreenName): HTMLElement {
     this.teardownAttract();
     this.menuMusic.stop();
-    this.syncAudioMute();
+    this.manualDemo?.destroy();
+    this.manualDemo = null;
+    this.syncAudioSettings();
     if (this.battle) {
       this.battle.stop();
       this.battle = null;
@@ -130,23 +145,9 @@ export class App {
     });
     this.menuMusic.start();
 
-    const top = el("header", "home-top");
-    const brand = el("div", "brand");
-    brand.append(el("div", "brand-mark"), el("div", "brand-text", "ALLOYMARCH"));
-    const meta = el("div", "home-meta");
-    meta.append(el("span", "", "SLICE 01"), el("span", "dot"), el("span", "", "FIELD PROTOCOL"), el("span", "dot"));
-    const status = el("span", "server-status", this.serverStatus);
-    meta.append(status);
-    top.append(brand, meta);
-    screen.appendChild(top);
-
     const main = el("main", "home-main");
     const hero = el("section", "home-hero");
-    hero.append(
-      el("div", "eyebrow", "REAL-TIME STRATEGY"),
-      el("h1", "hero-title", "ALLOYMARCH"),
-      el("p", "hero-tagline", "Raise a base. Mass the armour. Break the enemy line.")
-    );
+    hero.append(el("h1", "hero-title", "ALLOYMARCH"));
 
     const actions = el("div", "home-actions");
     actions.appendChild(
@@ -162,16 +163,13 @@ export class App {
     actions.appendChild(
       actionCard("secondary-button", "menu-manual", "FIELD MANUAL", "Doctrine and controls", () => this.showManual())
     );
+    actions.appendChild(
+      actionCard("secondary-button", "menu-settings", "SETTINGS", "Audio, display and controls", () => this.showSettings())
+    );
     hero.appendChild(actions);
-
-    const utility = el("div", "home-utility");
-    utility.appendChild(iconButton("ghost-button settings-button", "gear", "SETTINGS", () => this.openSettings(screen)));
-    hero.appendChild(utility);
 
     main.appendChild(hero);
     screen.appendChild(main);
-
-    void this.refreshServerStatus(status);
   }
 
   private toggleRow(icon: UiIconKey, label: string, initial: boolean, onChange: (value: boolean) => void): HTMLElement {
@@ -190,28 +188,75 @@ export class App {
     return row;
   }
 
-  private openSettings(screen: HTMLElement): void {
-    if (screen.querySelector(".settings-overlay")) return;
-    const overlay = el("div", "settings-overlay");
-    overlay.setAttribute("role", "dialog");
-    overlay.setAttribute("aria-modal", "true");
-    overlay.setAttribute("aria-label", "Settings");
+  private volumeRow(
+    icon: UiIconKey,
+    label: string,
+    muted: boolean,
+    volume: number,
+    onMuted: (value: boolean) => void,
+    onVolume: (value: number) => void
+  ): HTMLElement {
+    const row = el("div", "volume-row");
+    const head = el("div", "volume-head");
+    const toggle = el("button", `toggle${muted ? "" : " on"}`);
+    toggle.type = "button";
+    toggle.setAttribute("aria-pressed", String(!muted));
+    toggle.setAttribute("aria-label", `${label} on or off`);
+    toggle.addEventListener("click", () => {
+      const next = !toggle.classList.contains("on");
+      toggle.classList.toggle("on", next);
+      toggle.setAttribute("aria-pressed", String(next));
+      onMuted(!next);
+    });
+    head.append(iconLabel("toggle-label with-icon", icon, label), toggle);
 
-    const panel = el("section", "settings-panel panel");
-    const head = el("div", "settings-head");
-    const close = el("button", "settings-close");
-    close.type = "button";
-    close.setAttribute("aria-label", "Close settings");
-    close.append(uiIcon("close", "btn-icon"));
-    head.append(iconLabel("panel-tag with-icon", "gear", "SETTINGS"), close);
+    const sliderLine = el("div", "volume-slider-line");
+    const slider = el("input", "volume-slider");
+    slider.type = "range";
+    slider.min = "0";
+    slider.max = "100";
+    slider.step = "1";
+    slider.value = String(Math.round(volume * 100));
+    slider.setAttribute("aria-label", `${label} volume`);
+    const output = el("output", "volume-output", `${slider.value}%`);
+    slider.addEventListener("input", () => {
+      output.textContent = `${slider.value}%`;
+      onVolume(Number(slider.value) / 100);
+    });
+    sliderLine.append(slider, output);
+    row.append(head, sliderLine);
+    return row;
+  }
+
+  showSettings(): void {
+    const screen = this.mountScreen("settings");
+    screen.appendChild(this.pageHeader("SETTINGS", "Commander preferences", () => this.showHome()));
+
+    const layout = el("div", "settings-page");
+    const panel = el("section", "panel settings-page-panel");
+    panel.append(
+      iconLabel("panel-tag with-icon", "gear", "AUDIO & DISPLAY"),
+      el("p", "settings-copy", "Sound effects and music run on independent channels. Turning a channel off preserves its slider position, so it comes back exactly where you left it.")
+    );
 
     const rows = el("div", "settings-rows");
     rows.append(
-      this.toggleRow("audio", "Audio", window.localStorage.getItem("alloymarch.muted") !== "1", (value) => {
-        window.localStorage.setItem("alloymarch.muted", value ? "0" : "1");
-        this.uiAudio.setMuted(!value);
-        this.menuMusic.setMuted(!value);
-      }),
+      this.volumeRow(
+        "audio",
+        "SFX",
+        this.audioSettings.sfxMuted,
+        this.audioSettings.sfxVolume,
+        (muted) => this.updateAudioSettings({ sfxMuted: muted }),
+        (volume) => this.updateAudioSettings({ sfxVolume: volume })
+      ),
+      this.volumeRow(
+        "music",
+        "Music",
+        this.audioSettings.musicMuted,
+        this.audioSettings.musicVolume,
+        (muted) => this.updateAudioSettings({ musicMuted: muted }),
+        (volume) => this.updateAudioSettings({ musicVolume: volume })
+      ),
       this.toggleRow(
         "edge-scroll",
         "Edge scroll",
@@ -221,31 +266,43 @@ export class App {
         }
       )
     );
+    panel.appendChild(rows);
+
+    const display = el("div", "settings-display");
+    display.append(
+      iconLabel("field-label with-icon", "expand", "DISPLAY"),
+      el("p", "settings-note", "Fullscreen fills the screen with the battlefield. Alt+Enter does the same during a match.")
+    );
+    const fullscreen = iconButton("secondary-button wide", "expand", "TOGGLE FULLSCREEN", () => void this.refreshFullscreenButton(fullscreen));
+    display.appendChild(fullscreen);
+    panel.appendChild(display);
 
     panel.append(
-      head,
-      el("p", "settings-copy", "Audio and camera preferences for this commander."),
-      rows,
-      el("p", "settings-note", "More display, audio and control options will move here when a full settings page lands.")
+      el("p", "settings-note", "Settings are stored on this device and apply immediately to the menu and to battle SFX.")
     );
-    overlay.appendChild(panel);
+    layout.appendChild(panel);
 
-    const closePanel = (): void => {
-      window.removeEventListener("keydown", onKey);
-      overlay.classList.add("closing");
-      window.setTimeout(() => overlay.remove(), 160);
-    };
-    const onKey = (event: KeyboardEvent): void => {
-      if (!screen.isConnected) closePanel();
-      else if (event.key === "Escape") closePanel();
-    };
-    close.addEventListener("click", closePanel);
-    overlay.addEventListener("click", (event) => {
-      if (event.target === overlay) closePanel();
-    });
-    window.addEventListener("keydown", onKey);
-    screen.appendChild(overlay);
-    close.focus();
+    const side = el("aside", "panel settings-side");
+    side.append(
+      iconLabel("panel-tag with-icon", "signal", "FIELD CONTROLS"),
+      el("p", "settings-copy", "Camera pan, selection, control groups and attack-move stay on the battlefield HUD. Open the Field Manual for the complete control ledger and live demonstrations.")
+    );
+    const manual = iconButton("ghost-button wide", "manual", "OPEN FIELD MANUAL", () => this.showManual());
+    side.appendChild(manual);
+    layout.appendChild(side);
+    screen.appendChild(layout);
+
+    this.syncFullscreenLabel(fullscreen);
+  }
+
+  private async refreshFullscreenButton(button: HTMLButtonElement): Promise<void> {
+    await toggleFullscreen(document.documentElement);
+    this.syncFullscreenLabel(button);
+  }
+
+  private syncFullscreenLabel(button: HTMLButtonElement): void {
+    const label = button.querySelector(".btn-label");
+    if (label) label.textContent = isFullscreen() ? "EXIT FULLSCREEN" : "TOGGLE FULLSCREEN";
   }
 
   private fogField(
@@ -269,23 +326,6 @@ export class App {
     });
     field.append(select, hint);
     return { field, select, hint };
-  }
-
-  private async refreshServerStatus(node: HTMLElement): Promise<void> {
-    if (!this.runtime.onlineEnabled) {
-      this.serverStatus = "STATIC BUILD · SKIRMISH ONLY";
-      node.textContent = this.serverStatus;
-      return;
-    }
-    try {
-      const response = await fetch(this.runtime.healthUrl, { cache: "no-store" });
-      if (!response.ok) throw new Error("bad status");
-      const body = (await response.json()) as { ok: boolean; rooms: number; clients: number };
-      this.serverStatus = `SERVER ONLINE · ${body.rooms} MATCH${body.rooms === 1 ? "" : "ES"}`;
-    } catch {
-      this.serverStatus = "SERVER OFFLINE · SKIRMISH ONLY";
-    }
-    node.textContent = this.serverStatus;
   }
 
   /* ---------------- skirmish setup ---------------- */
@@ -380,6 +420,9 @@ export class App {
     seedField.append(iconLabel("field-label with-icon", "seed", "SEED (OPTIONAL)"));
     const seedInput = el("input", "text-input");
     seedInput.type = "number";
+    // A fresh seed is generated every time the deployment screen opens, so
+    // each skirmish gets different terrain and a different AI opening.
+    seedInput.value = String(randomSeed());
     seedInput.placeholder = "random";
     seedField.appendChild(seedInput);
 
@@ -755,34 +798,79 @@ export class App {
 
   showManual(): void {
     const screen = this.mountScreen("manual");
-    screen.appendChild(this.pageHeader("FIELD MANUAL", "Doctrine and controls", () => this.showHome()));
+    screen.appendChild(this.pageHeader("FIELD MANUAL", "Doctrine and live demonstrations", () => this.showHome()));
     const layout = el("div", "manual-layout");
 
-    const sections: { title: string; icon: UiIconKey; body: string; list?: string[] }[] = [
+    const live = el("section", "panel manual-live");
+    const liveHead = el("div", "manual-live-head");
+    const liveTag = iconLabel("panel-tag with-icon", "crosshair", "LIVE FIELD SIMULATION");
+    const liveStatus = el("div", "manual-live-status", "REAL SIMULATION · 30 Hz");
+    liveHead.append(liveTag, liveStatus);
+
+    const stage = el("div", "manual-live-stage");
+    const canvasHost = el("div", "manual-live-canvas");
+    const stageCaption = el("div", "manual-live-caption");
+    const stageTitle = el("strong", "manual-live-title", MANUAL_SCENARIOS[0].title);
+    const stageCopy = el("span", "manual-live-copy", MANUAL_SCENARIOS[0].caption);
+    stageCaption.append(stageTitle, stageCopy);
+    stage.append(canvasHost, stageCaption);
+    live.append(liveHead, stage);
+
+    const tabs = el("div", "manual-live-tabs");
+    const tabButtons = new Map<ManualScenario, HTMLButtonElement>();
+    for (const info of MANUAL_SCENARIOS) {
+      const tab = el("button", `manual-live-tab${info.id === "objective" ? " active" : ""}`, info.title);
+      tab.type = "button";
+      tab.dataset.scenario = info.id;
+      tab.setAttribute("aria-pressed", String(info.id === "objective"));
+      tab.addEventListener("click", () => this.selectManualScenario(info, tabButtons, stageTitle, stageCopy));
+      tabButtons.set(info.id, tab);
+      tabs.appendChild(tab);
+    }
+    live.appendChild(tabs);
+    layout.appendChild(live);
+
+    const scenarios: Record<string, ManualScenario> = {
+      OBJECTIVE: "objective",
+      ECONOMY: "economy",
+      CONSTRUCTION: "construction",
+      "FIELD REPAIR": "repair",
+      COMBAT: "combat",
+      AIR: "air",
+      "FOG OF WAR": "fog",
+      "ONLINE PLAY": "online"
+    };
+
+    const sections: { title: string; icon: UiIconKey; body: string }[] = [
       {
         title: "OBJECTIVE",
         icon: "flag",
-        body: "Destroy every enemy structure. Losing all of your own structures eliminates you from the match, even if vehicles survive."
+        body: "Destroy every enemy structure. Losing all of your own structures eliminates you from the match, even if vehicles survive. The live example above sends a real combined-arms group against an enemy outpost."
       },
       {
         title: "ECONOMY",
         icon: "coin",
-        body: "Credits arrive continuously. The Command Center generates a base income; Extractors must sit on amber resource pools and can be upgraded twice; Fabricators can be built anywhere for a small trickle."
+        body: "Credits arrive continuously. The Command Center generates base income; Extractors must sit on amber resource pools and can be upgraded twice; Fabricators can be built anywhere for a small trickle. Every income source and price below is read from the same simulation table used in a match."
       },
       {
         title: "CONSTRUCTION",
         icon: "wrench",
-        body: "Select engineers (Builders or Combat Engineers), choose a structure from the command card, then place it. Multiple engineers speed construction, and Repair Bays project beams that heal nearby units and structures while accelerating unfinished sites. Right-click an unfinished site to assist; left-click a queued unit to refund it. Shift-place or Shift-click a site or damaged ally to queue the job after the current one; issuing a job without Shift abandons the current task and clears the queue."
+        body: "Select engineers (Builders or Combat Engineers), choose a structure from the command card, then place it. Multiple engineers speed construction. Right-click an unfinished site to assist; left-click a queued unit to refund it. Shift-place or Shift-click to queue the job after the current one. Three thin projection beams show each engineer working, and they always converge on the actual target."
+      },
+      {
+        title: "FIELD REPAIR",
+        icon: "shield",
+        body: "Builders and Combat Engineers repair friendly structures and units. Right-click a damaged friendly unit to send every selected engineer; Repair Bays project their own green aura over nearby allies. Engineer repair uses the same three beams as construction, but green and thinner, so the work reads instantly on a crowded battlefield."
       },
       {
         title: "COMBAT",
         icon: "crosshair",
-        body: "Weapons trade differently against light, heavy, building and air armour. Artillery out-ranges defences but must stop to reload. Anti-air cannot hit ground. Laser tanks ignore interception; laser defence shoots down shells and missiles."
+        body: "Weapons trade differently against light, heavy, building and air armour. Tanks keep firing while repositioning; artillery is the deliberate exception and must stop to reload. Laser tanks ignore interception, while laser defence shoots down shells and missiles. Line units acquire targets inside weapon range independently."
       },
       {
         title: "AIR",
         icon: "plane",
-        body: "Aircraft ignore terrain. Gunships strafe ground, interceptors hunt aircraft, bombers flatten structures. Flak and missile batteries are the answer to all three."
+        body: "Aircraft ignore terrain. Gunships strafe ground, interceptors hunt aircraft, bombers flatten structures, and missile vehicles are the dedicated answer to all three. Air units still respect weapon target classes: flak cannot hit ground, and an interceptor cannot attack a tank."
       },
       {
         title: "FOG OF WAR",
@@ -792,24 +880,64 @@ export class App {
       {
         title: "ONLINE PLAY",
         icon: "multiplayer",
-        body: "Quick match pairs you with another player. Private rooms share a six-character invite code. The server validates every order, broadcasts fog-filtered snapshots and holds your seat for 75 seconds after a disconnect."
+        body: "Quick match pairs you with another player. Private rooms share a six-character invite code. The server validates every order, broadcasts fog-filtered snapshots and holds your seat for 75 seconds after a disconnect. The live panel uses the same command, production and combat rules without a server."
       }
     ];
 
     const grid = el("div", "manual-grid");
     for (const section of sections) {
-      const card = el("section", "panel manual-card");
+      const scenario = scenarios[section.title];
+      const card = el("button", `panel manual-card manual-scenario${scenario === "objective" ? " active" : ""}`);
+      card.type = "button";
+      card.dataset.scenario = scenario;
+      card.setAttribute("aria-pressed", String(scenario === "objective"));
       card.append(iconLabel("panel-tag with-icon", section.icon, section.title), el("p", "manual-copy", section.body));
+      const liveBadge = el("span", "manual-live-badge", "▶ LIVE");
+      card.appendChild(liveBadge);
+      card.addEventListener("click", () => {
+        const info = MANUAL_SCENARIOS.find((entry) => entry.id === scenario) ?? MANUAL_SCENARIOS[0];
+        this.selectManualScenario(info, tabButtons, stageTitle, stageCopy);
+      });
       grid.appendChild(card);
     }
     layout.appendChild(grid);
+
+    const roster = el("section", "panel manual-roster");
+    roster.append(iconLabel("panel-tag with-icon", "chip", "COMPLETE ROSTER"));
+    const rosterColumns = el("div", "manual-roster-columns");
+    const unitColumn = el("div", "manual-roster-column");
+    unitColumn.append(el("h3", "manual-roster-title", "UNITS"));
+    for (const unit of Object.values(UNIT_DEFINITIONS)) {
+      const row = el("div", "manual-roster-row");
+      row.append(
+        el("span", "manual-roster-name", unit.name),
+        el("span", "manual-roster-cost", `$${unit.cost.toLocaleString("en-US")}`),
+        el("span", "manual-roster-copy", unit.description)
+      );
+      unitColumn.appendChild(row);
+    }
+    const buildingColumn = el("div", "manual-roster-column");
+    buildingColumn.append(el("h3", "manual-roster-title", "STRUCTURES"));
+    for (const kind of BUILDABLE_BUILDINGS) {
+      const building = BUILDING_DEFINITIONS[kind];
+      const row = el("div", "manual-roster-row");
+      row.append(
+        el("span", "manual-roster-name", building.name),
+        el("span", "manual-roster-cost", `$${building.cost.toLocaleString("en-US")}`),
+        el("span", "manual-roster-copy", building.description)
+      );
+      buildingColumn.appendChild(row);
+    }
+    rosterColumns.append(unitColumn, buildingColumn);
+    roster.appendChild(rosterColumns);
+    layout.appendChild(roster);
 
     const controls = el("section", "panel controls-panel");
     controls.append(iconLabel("panel-tag with-icon", "crosshair", "CONTROLS"));
     const rows: [string, string][] = [
       ["Left click / drag", "Select friendly assets · click an enemy to inspect · drag to box-select"],
       ["Double left click", "Select every on-screen unit of that kind"],
-      ["Left click (engineer)", "Assist construction · repair a friendly structure"],
+      ["Left click (engineer)", "Assist construction · repair a friendly structure or unit"],
       ["Shift + engineer job", "Queue build / assist / repair behind the current job"],
       ["Left click (factory)", "Set the destination for newly produced units"],
       ["Right click", "Move · attack · assist construction · repair · set rally"],
@@ -818,11 +946,12 @@ export class App {
       ["Ctrl/Alt + 1-9", "Assign control group"],
       ["1-9", "Recall group (double-tap to centre)"],
       ["Arrow keys / middle drag", "Pan camera"],
-      ["Screen-edge scroll", "Optional: enable under Settings on the home screen"],
+      ["Screen-edge scroll", "Optional: enable under Settings"],
       ["Mouse wheel", "Zoom"],
       ["F / Space", "Focus Command Center / last alert"],
+      ["Alt+Enter", "Toggle fullscreen"],
       ["Esc", "Cancel placement / attack-move, or clear the selection"],
-      ["P / M", "Pause menu / mute"]
+      ["P / M", "Pause menu / mute battle SFX"]
     ];
     const table = el("div", "controls-table");
     for (const [key, action] of rows) {
@@ -833,6 +962,36 @@ export class App {
     controls.appendChild(table);
     layout.appendChild(controls);
     screen.appendChild(layout);
+
+    this.manualDemo?.destroy();
+    this.manualDemo = new ManualDemo(canvasHost, (info) => {
+      stageTitle.textContent = info.title;
+      stageCopy.textContent = info.caption;
+      liveStatus.textContent = `LIVE · ${info.title} · REAL SIMULATION`;
+    });
+    stageTitle.textContent = MANUAL_SCENARIOS[0].title;
+    stageCopy.textContent = MANUAL_SCENARIOS[0].caption;
+  }
+
+  private selectManualScenario(
+    info: { id: ManualScenario; title: string; caption: string },
+    tabs: Map<ManualScenario, HTMLButtonElement>,
+    title: HTMLElement,
+    copy: HTMLElement
+  ): void {
+    this.manualDemo?.show(info.id);
+    for (const [id, button] of tabs) {
+      const active = id === info.id;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", String(active));
+    }
+    for (const card of this.screen?.querySelectorAll<HTMLElement>(".manual-scenario") ?? []) {
+      const active = card.dataset.scenario === info.id;
+      card.classList.toggle("active", active);
+      card.setAttribute("aria-pressed", String(active));
+    }
+    title.textContent = info.title;
+    copy.textContent = info.caption;
   }
 
   /* ---------------- shared bits ---------------- */
@@ -847,8 +1006,6 @@ export class App {
     const text = el("div", "page-title-block");
     text.append(el("h1", "page-title", title), el("div", "page-subtitle", subtitle));
     header.append(back, text);
-    const build = el("div", "page-build", "ALLOYMARCH · SLICE 01");
-    header.appendChild(build);
     return header;
   }
 

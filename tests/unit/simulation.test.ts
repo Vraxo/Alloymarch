@@ -124,6 +124,55 @@ describe("deterministic simulation", () => {
   });
 });
 
+describe("mobile fire and engineer repair", () => {
+  it("keeps a tank firing while it repositions", () => {
+    const match = twoPlayers(61);
+    const state = match.state;
+    const attacker = createUnitEntity(state, 0, "tank", 1200, 1200);
+    attacker.order.mode = "move";
+    attacker.order.goal = { x: 2200, y: 1200 };
+    const target = createUnitEntity(state, 1, "tank", 1330, 1200);
+    state.entities.push(attacker, target);
+
+    run(match, SIM_HZ * 3);
+    expect(attacker.order.mode).toBe("move");
+    expect(target.hp).toBeLessThan(target.maxHp);
+  });
+
+  it("respects requiresStop for artillery while moving", () => {
+    const match = twoPlayers(62);
+    const state = match.state;
+    const artillery = createUnitEntity(state, 0, "artillery", 1200, 1200);
+    artillery.order.mode = "move";
+    artillery.order.goal = { x: 2200, y: 1200 };
+    const target = createUnitEntity(state, 1, "tank", 1500, 1200);
+    state.entities.push(artillery, target);
+
+    run(match, SIM_HZ);
+    expect(target.hp).toBe(target.maxHp);
+  });
+
+  it("lets engineers repair a friendly unit and sends the repair order", () => {
+    const match = twoPlayers(63);
+    const state = match.state;
+    const builder = createUnitEntity(state, 0, "builder", 1200, 1200);
+    const wounded = createUnitEntity(state, 0, "tank", 1240, 1200);
+    wounded.hp = 100;
+    state.entities.push(builder, wounded);
+
+    const result = applyCommand(state, {
+      playerId: 0,
+      type: "repair",
+      builderIds: [builder.id],
+      targetId: wounded.id
+    });
+    expect(result.ok).toBe(true);
+    run(match, SIM_HZ * 2);
+    expect(wounded.hp).toBeGreaterThan(100);
+    expect(builder.order.mode).toBe("repair");
+  });
+});
+
 describe("repair bay aura", () => {
   it("heals nearby troops and accelerates unfinished structures", () => {
     const match = twoPlayers(31);
