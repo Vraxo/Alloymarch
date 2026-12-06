@@ -4,7 +4,7 @@ import { createMatch, stepMatch } from "../../src/game/match";
 import { buildingDefinition } from "../../src/content/buildings";
 import { unitDefinition } from "../../src/content/units";
 import { SIM_HZ } from "../../src/game/constants";
-import { TERRAIN_POOL, type BuildingState, type MatchState, type UnitState } from "../../src/game/types";
+import { type BuildingState, type MatchState, type UnitState } from "../../src/game/types";
 
 function match(): ReturnType<typeof createMatch> {
   return createMatch({
@@ -30,30 +30,14 @@ function commandCenterOf(state: MatchState, ownerId: number): BuildingState {
   return center;
 }
 
-/** Finds every 2x2 anchor made entirely of resource-pool tiles. */
+/** Every resource-pool tile doubles as a one-cell extractor anchor. */
 function poolAnchors(state: MatchState): { tileX: number; tileY: number }[] {
-  const { map } = state;
-  const anchors: { tileX: number; tileY: number }[] = [];
-  for (let tileY = 1; tileY < map.height - 2; tileY += 1) {
-    for (let tileX = 1; tileX < map.width - 2; tileX += 1) {
-      let allPool = true;
-      for (let dy = 0; dy < 2 && allPool; dy += 1) {
-        for (let dx = 0; dx < 2; dx += 1) {
-          if (map.terrain[(tileY + dy) * map.width + (tileX + dx)] !== TERRAIN_POOL) {
-            allPool = false;
-            break;
-          }
-        }
-      }
-      if (allPool) anchors.push({ tileX, tileY });
-    }
-  }
-  return anchors;
+  return state.map.pools.map((pool) => ({ tileX: pool.x, tileY: pool.y }));
 }
 
 function poolAnchor(state: MatchState): { tileX: number; tileY: number } {
   const [first] = poolAnchors(state);
-  if (!first) throw new Error("map has no 2x2 resource pool");
+  if (!first) throw new Error("map has no resource pool");
   return first;
 }
 

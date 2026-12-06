@@ -193,17 +193,18 @@ function tryBuildCommand(
 function poolAnchors(state: MatchState, player: PlayerState, bot: BotController, entities: EntityState[]): { tileX: number; tileY: number }[] {
   const base = state.map.spawns[player.team] ?? { x: 0, y: 0 };
   const taken = new Set<string>();
+  const tile = state.map.tileSize;
   for (const extractor of buildingsOfKind(entities, player.id, "extractor")) {
-    const key = `${Math.round(extractor.x / 64)},${Math.round(extractor.y / 64)}`;
+    const key = `${Math.floor(extractor.x / tile)},${Math.floor(extractor.y / tile)}`;
     taken.add(key);
   }
   return state.map.pools
     .filter((pool) => !bot.reservedPools.has(`${pool.x},${pool.y}`))
-    .filter((pool) => !taken.has(`${Math.round((pool.x + 1) * 64 / 64)},${Math.round((pool.y + 1) * 64 / 64)}`))
+    .filter((pool) => !taken.has(`${pool.x},${pool.y}`))
     .map((pool) => ({ tileX: pool.x, tileY: pool.y }))
     .sort((a, b) => {
-      const da = (a.tileX * 64 - base.x) ** 2 + (a.tileY * 64 - base.y) ** 2;
-      const db = (b.tileX * 64 - base.x) ** 2 + (b.tileY * 64 - base.y) ** 2;
+      const da = (a.tileX * tile - base.x) ** 2 + (a.tileY * tile - base.y) ** 2;
+      const db = (b.tileX * tile - base.x) ** 2 + (b.tileY * tile - base.y) ** 2;
       return da - db;
     });
 }

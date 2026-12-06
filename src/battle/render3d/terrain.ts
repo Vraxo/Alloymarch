@@ -27,10 +27,10 @@ export function createTerrain(map: MatchMap): TerrainView {
   const position = geometry.getAttribute("position");
   const verdant = map.theme === "verdant";
   const sand = new THREE.Color(verdant ? 0x4c7036 : 0x435a30);
-  const sandLight = new THREE.Color(verdant ? 0x5d8442 : 0x536b3a);
-  const sandDark = new THREE.Color(verdant ? 0x3a552b : 0x344626);
+  const sandLight = new THREE.Color(verdant ? 0x53783b : 0x4b6135);
+  const sandDark = new THREE.Color(verdant ? 0x466633 : 0x3d522b);
   const rock = new THREE.Color(0x6a635a);
-  const pool = new THREE.Color(0x8a6a33);
+  const pool = new THREE.Color(0x3d3a25);
   // Beds stay dark and neutral. Colouring the ground beneath water/lava teal
   // or orange bleeds through the shared shoreline vertices as a glowing halo.
   const waterBed = new THREE.Color(0x173029);
@@ -49,11 +49,10 @@ export function createTerrain(map: MatchMap): TerrainView {
     else if (terrain === TERRAIN_WATER) color.copy(waterBed).offsetHSL(0, 0, (noise - 0.5) * 0.03);
     else if (terrain === TERRAIN_LAVA) color.copy(lavaBed).offsetHSL(0, 0, (noise - 0.5) * 0.04);
     else {
-      color.copy(sand).lerp(noise > 0.5 ? sandLight : sandDark, Math.abs(noise - 0.5) * 1.4);
+      // Keep the grass field even. The old high-contrast patches and diagonal
+      // banding read as giant shadows cast across the terrain.
+      color.copy(sand).lerp(noise > 0.5 ? sandLight : sandDark, Math.abs(noise - 0.5) * 0.38);
     }
-    // Subtle banding reads as dry, cracked ground at this camera height.
-    const band = Math.sin((x + z) * 0.006 + noise * 3) * 0.018;
-    color.offsetHSL(0, 0, band);
     colors.push(color.r, color.g, color.b);
   }
   geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
@@ -144,6 +143,7 @@ export function createTerrain(map: MatchMap): TerrainView {
   const matrix = new THREE.Matrix4();
   const quaternion = new THREE.Quaternion();
   const scale = new THREE.Vector3();
+  const scaleVector = new THREE.Vector3();
   const positionVector = new THREE.Vector3();
   let instance = 0;
   for (const tile of rockTiles) {
@@ -171,34 +171,57 @@ export function createTerrain(map: MatchMap): TerrainView {
   /* ---------------- resource pools ---------------- */
 
   const poolGroup = new THREE.Group();
+  const poolTexture = createPoolTexture();
   const poolMaterial = new THREE.MeshStandardMaterial({
-    color: 0xd9a83f,
-    emissive: 0xb87a14,
-    emissiveIntensity: 0.9,
-    roughness: 0.4,
-    metalness: 0.2
+    color: poolTexture ? 0xffffff : 0xc99a3d,
+    ...(poolTexture ? { map: poolTexture } : {}),
+    emissive: 0x8f5415,
+    emissiveIntensity: 0.28,
+    roughness: 0.34,
+    metalness: 0.16,
+    transparent: true,
+    depthWrite: false
   });
-  const poolRingMaterial = new THREE.MeshBasicMaterial({ color: 0xffd27a, transparent: true, opacity: 0.55, side: THREE.DoubleSide });
+  const crystalMaterial = new THREE.MeshStandardMaterial({
+    color: 0xf6b84f,
+    emissive: 0xc67917,
+    emissiveIntensity: 1.05,
+    roughness: 0.3,
+    metalness: 0.24,
+    flatShading: true
+  });
+  const crystalGeometry = new THREE.ConeGeometry(1, 3, 5);
+  const crystals = new THREE.InstancedMesh(crystalGeometry, crystalMaterial, Math.max(1, map.pools.length * 6));
+  let crystalCount = 0;
   for (const anchor of map.pools) {
-    const size = map.tileSize * 2;
-    const pad = new THREE.Mesh(new THREE.PlaneGeometry(size * 0.94, size * 0.94), poolMaterial);
+    const size = map.tileSize;
+    const centerX = (anchor.x + 0.5) * size;
+    const centerZ = (anchor.y + 0.5) * size;
+    // An irregular mineral seep, not a bright square or a ring halo. The
+    // transparent texture feathers into the grass at its own ragged edge.
+    const pad = new THREE.Mesh(new THREE.PlaneGeometry(size * 1.28, size * 1.28), poolMaterial);
     pad.rotation.x = -Math.PI / 2;
-    pad.position.set((anchor.x + 1) * map.tileSize, 1.6, (anchor.y + 1) * map.tileSize);
+    pad.rotation.z = hash2(anchor.x, anchor.y) * Math.PI * 2;
+    pad.position.set(centerX, 1.35, centerZ);
+    pad.renderOrder = -1;
     poolGroup.add(pad);
 
-    const ring = new THREE.Mesh(new THREE.RingGeometry(size * 0.38, size * 0.5, 20), poolRingMaterial);
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.set((anchor.x + 1) * map.tileSize, 2.2, (anchor.y + 1) * map.tileSize);
-    poolGroup.add(ring);
-
-    const glow = new THREE.Mesh(
-      new THREE.CircleGeometry(size * 1.1, 20),
-      new THREE.MeshBasicMaterial({ color: 0xffb444, transparent: true, opacity: 0.12, depthWrite: false })
-    );
-    glow.rotation.x = -Math.PI / 2;
-    glow.position.set((anchor.x + 1) * map.tileSize, 1.2, (anchor.y + 1) * map.tileSize);
-    poolGroup.add(glow);
+    for (let shard = 0; shard < 6; shard += 1) {
+      const angle = (shard / 6) * Math.PI * 2 + hash2(anchor.x + shard, anchor.y) * 0.7;
+      const radius = size * (0.3 + hash2(anchor.y, anchor.x + shard) * 0.12);
+      const scale = 2.6 + hash2(anchor.x + 3, anchor.y + shard) * 3.2;
+      positionVector.set(centerX + Math.cos(angle) * radius, scale * 1.15, centerZ + Math.sin(angle) * radius);
+      quaternion.setFromEuler(new THREE.Euler(0.12 * Math.sin(angle), angle, 0.16 * Math.cos(angle)));
+      scaleVector.set(scale * 0.48, scale, scale * 0.48);
+      matrix.compose(positionVector, quaternion, scaleVector);
+      crystals.setMatrixAt(crystalCount++, matrix);
+    }
   }
+  crystals.count = crystalCount;
+  crystals.instanceMatrix.needsUpdate = true;
+  crystals.castShadow = true;
+  crystals.receiveShadow = true;
+  poolGroup.add(crystals);
   group.add(poolGroup);
 
   /* ---------------- scattered debris ---------------- */
@@ -224,9 +247,15 @@ export function createTerrain(map: MatchMap): TerrainView {
   debris.instanceMatrix.needsUpdate = true;
   group.add(debris);
 
+  let elapsed = 0;
   return {
     group,
-    update: (dt: number) => updateWater?.(dt),
+    update: (dt: number) => {
+      elapsed += dt;
+      updateWater?.(dt);
+      poolMaterial.emissiveIntensity = 0.28 + Math.sin(elapsed * 1.4) * 0.06;
+      crystalMaterial.emissiveIntensity = 1.05 + Math.sin(elapsed * 1.9 + 1.2) * 0.12;
+    },
     dispose: () => {
       group.traverse((object) => {
         const mesh = object as THREE.Mesh;
@@ -259,38 +288,17 @@ function createGroundDetail(ashen: boolean): THREE.Texture | null {
   canvas.height = size;
   const context = canvas.getContext("2d");
   if (!context) return null;
-  context.fillStyle = "#ffffff";
+  // Near-white so the map only modulates the vertex colours very slightly.
+  // The previous dark blade strokes and grit tiles tiled into a visible
+  // camouflage-like shadow pattern, which fought the clean grass field.
+  context.fillStyle = ashen ? "#f7f4ec" : "#f8f8f2";
   context.fillRect(0, 0, size, size);
-
-  for (let index = 0; index < 2400; index += 1) {
+  for (let index = 0; index < 3200; index += 1) {
     const x = hash2(index, 11) * size;
     const y = hash2(index, 29) * size;
-    const value = hash2(index, 47);
-    if (ashen) {
-      context.fillStyle = value > 0.6 ? "rgba(230, 220, 198, 0.24)" : "rgba(15, 24, 12, 0.2)";
-      context.fillRect(x, y, 1.5, 1.5);
-    } else {
-      context.fillStyle = value > 0.55 ? "rgba(163, 196, 112, 0.26)" : "rgba(10, 28, 12, 0.24)";
-      context.fillRect(x, y, 1.2, 1.2);
-    }
-  }
-
-  context.lineWidth = 0.9;
-  for (let index = 0; index < 900; index += 1) {
-    const x = hash2(index, 71) * size;
-    const y = hash2(index, 97) * size;
-    context.strokeStyle = ashen ? "rgba(235, 226, 200, 0.2)" : "rgba(132, 171, 88, 0.28)";
-    context.beginPath();
-    context.moveTo(x, y);
-    context.lineTo(x + (hash2(index, 131) - 0.5) * 3, y - 2 - hash2(index, 151) * 3);
-    context.stroke();
-  }
-
-  for (let index = 0; index < 70; index += 1) {
-    const x = hash2(index, 211) * size;
-    const y = hash2(index, 233) * size;
-    context.fillStyle = ashen ? "rgba(235, 226, 208, 0.32)" : "rgba(95, 103, 82, 0.3)";
-    context.fillRect(x, y, 1.8, 1.4);
+    const value = 238 + Math.floor(hash2(index, 47) * 16);
+    context.fillStyle = `rgb(${value}, ${value}, ${value})`;
+    context.fillRect(x, y, 1, 1);
   }
 
   const texture = new THREE.CanvasTexture(canvas);
@@ -490,6 +498,81 @@ function createShoreFoam(maskCanvas: HTMLCanvasElement, maskData: ImageData): TH
   texture.magFilter = THREE.LinearFilter;
   texture.generateMipmaps = false;
   texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+
+/**
+ * A mineral seep painted as an irregular, feathered blob. It deliberately has
+ * no circular glow or perfect ring: the extractor should sit on a natural
+ * outcrop, not a UI halo.
+ */
+function createPoolTexture(): THREE.CanvasTexture | null {
+  if (typeof document === "undefined") return null;
+  const size = 192;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const context = canvas.getContext("2d");
+  if (!context) return null;
+  context.clearRect(0, 0, size, size);
+  const center = size / 2;
+
+  const blob = (radius: number, fill: string | CanvasGradient, seed: number): void => {
+    context.beginPath();
+    for (let point = 0; point <= 24; point += 1) {
+      const angle = (point / 24) * Math.PI * 2;
+      const wobble = 0.82 + hash2(point + seed, seed * 3 + 7) * 0.28;
+      const r = radius * wobble;
+      const x = center + Math.cos(angle) * r;
+      const y = center + Math.sin(angle) * r;
+      if (point === 0) context.moveTo(x, y);
+      else context.lineTo(x, y);
+    }
+    context.closePath();
+    context.fillStyle = fill;
+    context.fill();
+  };
+
+  blob(88, "#2a2117", 3);
+  const glow = context.createRadialGradient(center, center, 4, center, center, 80);
+  glow.addColorStop(0, "#ffd36b");
+  glow.addColorStop(0.38, "#e7a53a");
+  glow.addColorStop(0.76, "#9a641f");
+  glow.addColorStop(1, "#4b351b");
+  blob(83, glow, 8);
+
+  // Dark fissures and a few brighter mineral veins keep the pool from reading
+  // as a flat orange sticker.
+  context.lineCap = "round";
+  for (let index = 0; index < 14; index += 1) {
+    const angle = hash2(index, 41) * Math.PI * 2;
+    const inner = 9 + hash2(index, 53) * 22;
+    const outer = 48 + hash2(index, 67) * 33;
+    context.strokeStyle = index % 3 === 0 ? "rgba(255, 224, 150, 0.34)" : "rgba(42, 30, 17, 0.58)";
+    context.lineWidth = index % 3 === 0 ? 1.1 : 1.8;
+    context.beginPath();
+    context.moveTo(center + Math.cos(angle) * inner, center + Math.sin(angle) * inner);
+    context.quadraticCurveTo(
+      center + Math.cos(angle + 0.28) * outer * 0.62,
+      center + Math.sin(angle + 0.28) * outer * 0.62,
+      center + Math.cos(angle + 0.1) * outer,
+      center + Math.sin(angle + 0.1) * outer
+    );
+    context.stroke();
+  }
+  for (let index = 0; index < 160; index += 1) {
+    const angle = hash2(index, 101) * Math.PI * 2;
+    const radius = Math.sqrt(hash2(index, 113)) * 78;
+    context.fillStyle = hash2(index, 127) > 0.55 ? "rgba(255, 227, 146, 0.62)" : "rgba(51, 34, 17, 0.62)";
+    context.fillRect(center + Math.cos(angle) * radius, center + Math.sin(angle) * radius, 1.6, 1.2);
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.anisotropy = 4;
   return texture;
 }
 

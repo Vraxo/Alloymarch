@@ -71,6 +71,9 @@ export class BattleHud {
   private readonly selectionTeam: HTMLElement;
   private readonly selectionTeamName: HTMLElement;
   private readonly selectionTitle: HTMLElement;
+  private readonly selectionHealth: HTMLElement;
+  private readonly selectionHealthFill: HTMLElement;
+  private readonly selectionHealthText: HTMLElement;
   private readonly selectionBody: HTMLElement;
   private readonly commandHead: HTMLElement;
   private readonly commandGrid: HTMLElement;
@@ -164,12 +167,22 @@ export class BattleHud {
     this.selectionTeamName = el("span", "selection-team-name", "");
     this.selectionTeam.append(teamDot, this.selectionTeamName);
     this.selectionTitle = el("div", "selection-title", "NO SELECTION");
+    this.selectionHealth = el("div", "selection-health hidden");
+    this.selectionHealthFill = el("span", "selection-health-fill");
+    this.selectionHealthText = el("span", "selection-health-text", "");
+    this.selectionHealth.append(this.selectionHealthFill, this.selectionHealthText);
     this.selectionBody = el(
       "div",
       "selection-body",
       "Drag to select. Right-click to move or attack. Click an enemy to inspect. Left-click empty ground to clear a unit selection or set a factory rally."
     );
-    selectionPanel.append(el("div", "panel-tag", "BATTALION"), this.selectionTeam, this.selectionTitle, this.selectionBody);
+    selectionPanel.append(
+      el("div", "panel-tag", "BATTALION"),
+      this.selectionTeam,
+      this.selectionTitle,
+      this.selectionHealth,
+      this.selectionBody
+    );
 
     const commandCard = el("div", "command-card");
     this.commandHead = el("div", "panel-tag", "COMMAND");
@@ -360,11 +373,23 @@ export class BattleHud {
 
     if (selected.length === 0) {
       this.selectionTeam.classList.add("hidden");
+      this.selectionHealth.classList.add("hidden");
       this.selectionTitle.style.color = "";
       this.selectionTitle.textContent = "NO SELECTION";
       this.selectionBody.textContent = "Drag to select units. Right-click to move, attack or set a rally point.";
       return;
     }
+
+    const totalHp = selected.reduce((sum, entity) => sum + entity.hp, 0);
+    const totalMaxHp = selected.reduce((sum, entity) => sum + entity.maxHp, 0);
+    const hpRatio = totalMaxHp > 0 ? Math.max(0, Math.min(1, totalHp / totalMaxHp)) : 0;
+    this.selectionHealth.classList.remove("hidden");
+    this.selectionHealth.style.setProperty("--health", `${(hpRatio * 100).toFixed(2)}%`);
+    this.selectionHealth.style.setProperty(
+      "--health-color",
+      hpRatio > 0.6 ? "linear-gradient(90deg, #65cf7d, #9fe38c)" : hpRatio > 0.3 ? "linear-gradient(90deg, #d3a93d, #e8c35a)" : "linear-gradient(90deg, #b83c32, #e25548)"
+    );
+    this.selectionHealthText.textContent = `${Math.ceil(totalHp)} / ${Math.ceil(totalMaxHp)} HP`;
 
     const first = selected[0];
     const foreign = first.team !== view.viewerTeam;
@@ -671,7 +696,11 @@ export class BattleHud {
 
     const entities = renderableEntities(view);
     for (const entity of entities) {
-      if (entity.team !== view.viewerTeam && !(view.visible[Math.floor(entity.y / 64) * view.map.width + Math.floor(entity.x / 64)] === 2)) {
+      const tile = view.map.tileSize;
+      if (
+        entity.team !== view.viewerTeam &&
+        !(view.visible[Math.floor(entity.y / tile) * view.map.width + Math.floor(entity.x / tile)] === 2)
+      ) {
         continue;
       }
       const selected = this.selection.has(entity.id);
@@ -680,21 +709,26 @@ export class BattleHud {
       const screen = this.scene.worldToScreen(
         entity.x,
         entity.y,
-        air ? AIR_VISUAL_HEIGHT + 30 : entity.category === "building" ? 80 : 34
+        air ? AIR_VISUAL_HEIGHT + 34 : entity.category === "building" ? 88 : 40
       );
-      const barWidth = entity.category === "building" ? 56 : 34;
+      const barWidth = entity.category === "building" ? 66 : 46;
+      const barHeight = selected ? 7 : 5;
       const ratio = Math.max(0, Math.min(1, entity.hp / entity.maxHp));
       const x = screen.x - barWidth / 2;
       const y = screen.y;
-      if (screen.x < -80 || screen.y < -40 || screen.x > width + 80 || screen.y > height + 40) continue;
-      context.fillStyle = "rgba(8, 9, 10, 0.82)";
-      context.fillRect(x - 1, y - 1, barWidth + 2, 6);
+      if (screen.x < -90 || screen.y < -50 || screen.x > width + 90 || screen.y > height + 50) continue;
+      context.fillStyle = "rgba(5, 7, 8, 0.9)";
+      context.fillRect(x - 2, y - 2, barWidth + 4, barHeight + 4);
       context.fillStyle = ratio > 0.6 ? "#7ee08a" : ratio > 0.3 ? "#e8c35a" : "#e25548";
-      context.fillRect(x, y, barWidth * ratio, 4);
+      context.fillRect(x, y, barWidth * ratio, barHeight);
+      context.strokeStyle = selected ? "rgba(255, 226, 176, 0.95)" : "rgba(255, 255, 255, 0.24)";
+      context.lineWidth = selected ? 1.5 : 1;
+      context.strokeRect(x - 2, y - 2, barWidth + 4, barHeight + 4);
       if (selected) {
-        context.strokeStyle = "rgba(255, 212, 150, 0.9)";
-        context.lineWidth = 1;
-        context.strokeRect(x - 1, y - 1, barWidth + 2, 6);
+        context.font = "600 10px 'Inter Variable', 'Segoe UI', sans-serif";
+        context.textAlign = "center";
+        context.fillStyle = "rgba(255, 245, 228, 0.94)";
+        context.fillText(`${Math.ceil(entity.hp)}`, screen.x, y - 6);
       }
     }
 

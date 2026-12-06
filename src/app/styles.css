@@ -1,7 +1,25 @@
-/* IBM Plex Sans — self-hosted variable family (weight and width axes) plus
-   IBM Plex Mono for instrument labels. Plex was drawn for interface legibility,
-   so it stays readable at 9–12 px while its engineered terminals and optional
-   82% display width keep the rust-front character. */
+/* Self-hosted Inter Variable for interface text and IBM Plex for display
+   headings and instrument numerals. Inter's tall x-height and open apertures
+   stay sharp at HUD sizes; Plex keeps the rust-front character for the
+   ALLOYMARCH wordmark and its 82% display width. */
+@font-face {
+  font-family: "Inter Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("../assets/inter/inter-latin-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Inter Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("../assets/inter/inter-latin-ext-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
 @font-face {
   font-family: "IBM Plex Sans Variable";
   font-style: normal;
@@ -68,7 +86,9 @@
   --amber: #efb64a;
   --ok: #7ee08a;
   --danger: #d94a3d;
-  --font-body: "IBM Plex Sans Variable", "IBM Plex Sans", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif;
+  --font-ui: "Inter Variable", "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif;
+  --font-display: "IBM Plex Sans Variable", "IBM Plex Sans", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif;
+  --font-body: var(--font-ui);
   --font-mono: "IBM Plex Mono", "SFMono-Regular", ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
   --shadow-hard: 0 18px 45px rgba(0, 0, 0, 0.55);
 }
@@ -84,8 +104,11 @@ body {
   overflow: hidden;
   background: var(--bg);
   color: var(--text);
-  font-family: var(--font-body);
+  font-family: var(--font-ui);
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  font-optical-sizing: auto;
 }
 
 body::after {
@@ -444,7 +467,7 @@ select:focus-visible {
 
 .hero-title {
   margin: 0;
-  font-family: var(--font-body);
+  font-family: var(--font-display);
   font-stretch: 82%;
   font-size: clamp(46px, 11vw, 116px);
   line-height: 0.88;
@@ -2121,6 +2144,264 @@ select.text-input {
 }
 
 /* ==========================================================================
+   Battle HUD legibility
+   Sizes are deliberately a notch larger than the original instrument panel:
+   at 100% browser zoom the HUD still reads from normal monitor distance, and
+   the UI sans carries more of the microcopy while Plex Mono is reserved for
+   values that benefit from tabular figures.
+   ========================================================================== */
+
+.battle-topbar {
+  height: 72px;
+  gap: 20px;
+  padding: 0 22px;
+}
+
+.faction-block {
+  min-width: 200px;
+  gap: 12px;
+}
+
+.faction-crest {
+  width: 32px;
+  height: 36px;
+}
+
+.faction-name {
+  font-size: 12.5px;
+  letter-spacing: 0.18em;
+}
+
+.faction-sub {
+  font-size: 10px;
+  letter-spacing: 0.16em;
+}
+
+.resource-block {
+  min-width: 200px;
+  gap: 12px;
+}
+
+.resource-label {
+  font-size: 10px;
+  letter-spacing: 0.18em;
+}
+
+.resource-value {
+  font-size: 23px;
+}
+
+.resource-income {
+  font-size: 11px;
+}
+
+.army-block {
+  font-size: 11px;
+  letter-spacing: 0.12em;
+}
+
+.clock-block {
+  min-width: 92px;
+}
+
+.clock-label,
+.opponent-label {
+  font-size: 10px;
+  letter-spacing: 0.18em;
+}
+
+.clock-value {
+  font-size: 19px;
+}
+
+.opponent-name {
+  font-size: 12px;
+}
+
+.opponent-meta {
+  font-size: 10px;
+}
+
+.top-actions .ghost-button {
+  padding: 9px 16px;
+  font-size: 11px;
+}
+
+.alert-list {
+  top: 84px;
+}
+
+.alert {
+  padding: 8px 12px;
+  font-size: 12px;
+}
+
+.minimap-wrap {
+  width: 244px;
+  bottom: 238px;
+}
+
+.minimap-label {
+  font-size: 10px;
+}
+
+.command-panel {
+  height: 204px;
+  grid-template-columns: 360px minmax(0, 1fr);
+  gap: 14px;
+  padding: 14px 18px 16px;
+}
+
+.selection-panel,
+.command-card {
+  padding: 14px 16px;
+}
+
+.selection-team {
+  font-size: 10px;
+}
+
+.selection-title {
+  margin-bottom: 6px;
+  font-size: 13px;
+  letter-spacing: 0.14em;
+}
+
+.selection-body {
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.selection-health {
+  position: relative;
+  height: 18px;
+  margin: 2px 0 9px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(4, 6, 7, 0.9);
+}
+
+.selection-health.hidden {
+  display: none;
+}
+
+.selection-health-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: var(--health, 100%);
+  background: var(--health-color, linear-gradient(90deg, #65cf7d, #9fe38c));
+  box-shadow: 0 0 10px rgba(126, 224, 138, 0.2);
+  transition: width 0.14s linear, background 0.14s linear;
+}
+
+.selection-health-text {
+  position: absolute;
+  inset: 0 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #f7f1e5;
+  text-shadow: 0 1px 3px #000;
+}
+
+.panel-tag {
+  font-size: 11px;
+  letter-spacing: 0.22em;
+  margin-bottom: 10px;
+}
+
+.command-grid {
+  grid-template-columns: repeat(auto-fill, minmax(138px, 1fr));
+  gap: 7px;
+}
+
+.cmd-btn {
+  grid-template-columns: 42px minmax(0, 1fr);
+  column-gap: 9px;
+  height: 58px;
+  padding: 7px 9px;
+}
+
+.cmd-icon {
+  width: 42px;
+  height: 42px;
+}
+
+.cmd-name {
+  font-size: 12px;
+}
+
+.cmd-cost {
+  font-size: 10px;
+}
+
+.cmd-btn.short {
+  grid-template-columns: 30px minmax(0, 1fr);
+  height: 46px;
+}
+
+.cmd-btn.short .cmd-icon {
+  width: 30px;
+  height: 30px;
+}
+
+.command-footer {
+  font-size: 10px;
+}
+
+.inspection-title {
+  font-size: 12px;
+}
+
+.inspection-copy {
+  font-size: 12px;
+}
+
+.placement-title {
+  font-size: 11.5px;
+}
+
+.placement-copy {
+  font-size: 12px;
+}
+
+.modal-tag {
+  font-size: 10px;
+}
+
+.queue-item {
+  width: 42px;
+  height: 42px;
+}
+
+.queue-icon {
+  width: 30px;
+  height: 30px;
+}
+
+.status-bar {
+  height: 24px;
+}
+
+.status-pill {
+  font-size: 10px;
+  letter-spacing: 0.16em;
+}
+
+.toast {
+  bottom: 258px;
+  padding: 10px 18px;
+  font-size: 12px;
+}
+
+/* ==========================================================================
    Responsive
    ========================================================================== */
 
@@ -2136,12 +2417,22 @@ select.text-input {
 
   .command-panel {
     grid-template-columns: 250px minmax(0, 1fr);
-    height: 176px;
+    height: 198px;
+  }
+
+  .cmd-btn {
+    grid-template-columns: 40px minmax(0, 1fr);
+    height: 56px;
+  }
+
+  .cmd-icon {
+    width: 40px;
+    height: 40px;
   }
 
   .minimap-wrap {
     width: 186px;
-    bottom: 208px;
+    bottom: 232px;
   }
 }
 
@@ -2203,14 +2494,24 @@ select.text-input {
 
   .minimap-wrap {
     width: 144px;
-    bottom: 196px;
+    bottom: 208px;
     left: 10px;
   }
 
   .command-panel {
     grid-template-columns: 1fr;
-    height: 168px;
+    height: 180px;
     padding: 8px 10px;
+  }
+
+  .cmd-btn {
+    grid-template-columns: 34px minmax(0, 1fr);
+    height: 52px;
+  }
+
+  .cmd-icon {
+    width: 34px;
+    height: 34px;
   }
 
   .selection-panel {

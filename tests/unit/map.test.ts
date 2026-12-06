@@ -28,7 +28,8 @@ describe("map generation", () => {
     for (const preset of MAP_PRESETS) {
       const map = createMap(1234, preset.id);
       const poolTiles = map.terrain.filter((tile) => tile === TERRAIN_POOL).length;
-      expect(poolTiles).toBeGreaterThan(20);
+      // Pools are one extractor cell each.
+      expect(poolTiles).toBe(map.pools.length);
       const leftPools = map.pools.filter((pool) => pool.x < map.width / 2);
       const rightPools = map.pools.filter((pool) => pool.x >= map.width / 2);
       expect(leftPools.length).toBeGreaterThan(0);
@@ -82,6 +83,20 @@ describe("map generation", () => {
           }
           expect(isPassableTile(map, x, y)).toBe(false);
         }
+      }
+    }
+  });
+
+  it("uses the map edge as the only boundary, without a literal rock wall", () => {
+    for (const preset of MAP_PRESETS) {
+      const map = createMap(77, preset.id);
+      for (let x = 0; x < map.width; x += 1) {
+        expect(map.terrain[x]).not.toBe(TERRAIN_ROCK);
+        expect(map.terrain[(map.height - 1) * map.width + x]).not.toBe(TERRAIN_ROCK);
+      }
+      for (let y = 1; y < map.height - 1; y += 1) {
+        expect(map.terrain[y * map.width]).not.toBe(TERRAIN_ROCK);
+        expect(map.terrain[y * map.width + map.width - 1]).not.toBe(TERRAIN_ROCK);
       }
     }
   });

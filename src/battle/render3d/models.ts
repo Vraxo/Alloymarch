@@ -361,23 +361,29 @@ export function createBuildingModel(kind: BuildingKind, palette: TeamPalette): T
       break;
     }
     case "extractor": {
-      parts(group, box(116, 10, 116), dark, 0, 5, 0);
-      parts(group, box(90, 8, 90), metal, 0, 14, 0);
-      for (const [x, z] of [[-38, -38], [38, -38], [-38, 38], [38, 38]]) {
-        parts(group, box(9, 52, 9), rust, x, 40, z);
+      // Extractors occupy one cell now. Build the old rig at a smaller scale
+      // so the silhouette still reads as machinery without overflowing the
+      // pool tile onto neighbouring ground.
+      const rig = new THREE.Group();
+      rig.scale.setScalar(0.49);
+      parts(rig, box(106, 10, 106), dark, 0, 5, 0);
+      parts(rig, box(82, 8, 82), metal, 0, 14, 0);
+      for (const [x, z] of [[-34, -34], [34, -34], [-34, 34], [34, 34]]) {
+        parts(rig, box(8, 48, 8), rust, x, 38, z);
       }
-      parts(group, box(86, 10, 12), metal, 0, 66, 0);
-      parts(group, cylinder(8, 12, 16, 8), team, 0, 30, 0);
+      parts(rig, box(78, 9, 11), metal, 0, 62, 0);
+      parts(rig, cylinder(8, 12, 16, 8), team, 0, 30, 0);
       const pump = new THREE.Group();
       pump.name = "rotor";
-      parts(pump, box(10, 34, 10), metal, 0, 0, 0);
-      parts(pump, box(10, 10, 34), metal, 0, 0, 0);
-      pump.position.set(0, 52, 0);
-      group.add(pump);
-      parts(group, cylinder(10, 10, 7, 10), glow, 0, 20, 0);
-      parts(group, cylinder(30, 34, 6, 10), dark, 0, 7, 0, { x: Math.PI / 2 });
-      addTeamStripe(group, palette, 40, 55, 14);
-      addShadow(group, 70);
+      parts(pump, box(9, 32, 9), metal, 0, 0, 0);
+      parts(pump, box(9, 9, 32), metal, 0, 0, 0);
+      pump.position.set(0, 48, 0);
+      rig.add(pump);
+      parts(rig, cylinder(9, 9, 7, 10), glow, 0, 20, 0);
+      parts(rig, cylinder(27, 31, 6, 10), dark, 0, 7, 0, { x: Math.PI / 2 });
+      addTeamStripe(rig, palette, 36, 49, 14);
+      group.add(rig);
+      addShadow(group, 30);
       break;
     }
     case "fabricator": {

@@ -97,9 +97,11 @@ const POOL_ANCHORS: Vec2[] = [
 ];
 
 const BASE_RADIUS_TILES = 7;
-const POOL_RADIUS_TILES = 2;
+const POOL_RADIUS_TILES = 1.6;
+/** A resource pool is exactly one extractor cell. */
+const POOL_SIZE_TILES = 1;
 
-function mirrorAnchor(anchor: Vec2, size = 2): Vec2 {
+function mirrorAnchor(anchor: Vec2, size = POOL_SIZE_TILES): Vec2 {
   return { x: MAP_WIDTH - size - anchor.x, y: MAP_HEIGHT - size - anchor.y };
 }
 
@@ -114,12 +116,8 @@ export function createMap(seed: number, presetId = "dust-basin"): MatchMap {
     terrain[y * MAP_WIDTH + x] = value;
   };
 
-  // Outer rock rim keeps units inside the playfield.
-  for (let x = 0; x < MAP_WIDTH; x += 1) {
-    for (let y = 0; y < MAP_HEIGHT; y += 1) {
-      if (x < 2 || y < 2 || x >= MAP_WIDTH - 2 || y >= MAP_HEIGHT - 2) set(x, y, TERRAIN_ROCK);
-    }
-  }
+  // No literal rock wall around the playfield: the edge of the map is simply
+  // out of bounds. Interior rock blobs still shape lanes and cover.
 
   const allPools: Vec2[] = [];
   for (const pool of POOL_ANCHORS) {
@@ -227,13 +225,19 @@ export function createMap(seed: number, presetId = "dust-basin"): MatchMap {
     paintCaldera(27, 7, 4.6, 3.4);
   }
 
-  // Resource pools are exactly the extractor footprint (2x2) and always flat.
+  // Resource pools are exactly the extractor footprint (1x1) and always flat.
+  // Paint every pool first, then clear a one-tile apron without erasing a
+  // neighbouring pool (two mirrored anchors can sit diagonally adjacent).
+  for (const pool of allPools) set(pool.x, pool.y, TERRAIN_POOL);
   for (const pool of allPools) {
-    for (let y = 0; y < 2; y += 1) {
-      for (let x = 0; x < 2; x += 1) {
-        set(pool.x + x, pool.y + y, TERRAIN_POOL);
-        set(pool.x - 2 + x, pool.y - 1 + y, TERRAIN_GROUND);
-        set(pool.x + 2 + x, pool.y + 2 + y, TERRAIN_GROUND);
+    for (let y = -1; y <= 1; y += 1) {
+      for (let x = -1; x <= 1; x += 1) {
+        if (x === 0 && y === 0) continue;
+        const tx = pool.x + x;
+        const ty = pool.y + y;
+        if (tx < 0 || ty < 0 || tx >= MAP_WIDTH || ty >= MAP_HEIGHT) continue;
+        if (terrain[ty * MAP_WIDTH + tx] === TERRAIN_POOL) continue;
+        set(tx, ty, TERRAIN_GROUND);
       }
     }
   }
