@@ -52,17 +52,23 @@ function assetUrl(file: string): string {
 export class UiAudio {
   private readonly cache = new Map<UiSound, HTMLAudioElement>();
   private muted: boolean;
+  private volume: number;
 
-  constructor(muted = false) {
+  constructor(muted = false, volume = 1) {
     this.muted = muted;
+    this.volume = clampVolume(volume);
   }
 
   setMuted(muted: boolean): void {
     this.muted = muted;
   }
 
+  setVolume(volume: number): void {
+    this.volume = clampVolume(volume);
+  }
+
   play(name: UiSound): void {
-    if (this.muted || !canPlayAudio()) return;
+    if (this.muted || this.volume <= 0 || !canPlayAudio()) return;
     let audio = this.cache.get(name);
     if (!audio) {
       audio = new Audio(assetUrl(SOUND_FILES[name]));
@@ -71,7 +77,7 @@ export class UiAudio {
     }
     try {
       audio.currentTime = 0;
-      audio.volume = SOUND_VOLUME[name];
+      audio.volume = SOUND_VOLUME[name] * this.volume;
       const result = audio.play() as Promise<void> | undefined;
       if (result && typeof result.catch === "function") result.catch(() => undefined);
     } catch {
@@ -85,10 +91,12 @@ export class MenuMusic {
   private audio: HTMLAudioElement | null = null;
   private wanted = false;
   private muted: boolean;
+  private volume: number;
   private unavailable = false;
 
-  constructor(muted = false) {
+  constructor(muted = false, volume = 1) {
     this.muted = muted;
+    this.volume = clampVolume(volume);
     // Autoplay is normally blocked until a gesture. Any pointer or key press
     // attempts to resume the loop.
     window.addEventListener("pointerdown", this.retry, { capture: true });
@@ -96,12 +104,12 @@ export class MenuMusic {
   }
 
   get isPlaying(): boolean {
-    return Boolean(this.audio && !this.audio.paused && this.wanted && !this.muted);
+    return Boolean(this.audio && !this.audio.paused && this.wanted && !this.muted && this.volume > 0);
   }
 
   start(): void {
     this.wanted = true;
-    if (this.muted || !canPlayAudio()) return;
+    if (this.muted || this.volume <= 0 || !canPlayAudio()) return;
     this.ensure();
     this.tryPlay();
   }
@@ -117,6 +125,17 @@ export class MenuMusic {
       this.audio?.pause();
     } else if (this.wanted) {
       this.ensure();
+      this.applyVolume();
+      this.tryPlay();
+    }
+  }
+
+  setVolume(volume: number): void {
+    this.volume = clampVolume(volume);
+    this.applyVolume();
+    if (!this.muted && this.wanted && this.volume > 0) {
+      this.ensure();
+      this.applyVolume();
       this.tryPlay();
     }
   }
@@ -129,7 +148,7 @@ export class MenuMusic {
   }
 
   private retry = (): void => {
-    if (!this.wanted || this.muted) return;
+    if (!this.wanted || this.muted || this.volume <= 0) return;
     this.ensure();
     this.tryPlay();
   };
@@ -139,15 +158,19 @@ export class MenuMusic {
     const audio = new Audio(assetUrl("menu-theme.mp3"));
     audio.loop = true;
     audio.preload = "auto";
-    audio.volume = 0.2;
+    audio.volume = 0.2 * this.volume;
     audio.addEventListener("error", () => {
       this.unavailable = true;
     });
     this.audio = audio;
   }
 
+  private applyVolume(): void {
+    if (this.audio) this.audio.volume = 0.2 * this.volume;
+  }
+
   private tryPlay(): void {
-    if (!this.audio || this.muted || !this.wanted) return;
+    if (!this.audio || this.muted || this.volume <= 0 || !this.wanted) return;
     try {
       const result = this.audio.play() as Promise<void> | undefined;
       if (result && typeof result.catch === "function") result.catch(() => undefined);
@@ -155,4 +178,9 @@ export class MenuMusic {
       // Retried on the next gesture.
     }
   }
+}
+
+function clampVolume(volume: number): number {
+  if (!Number.isFinite(volume)) return 1;
+  return Math.max(0, Math.min(1, volume));
 }

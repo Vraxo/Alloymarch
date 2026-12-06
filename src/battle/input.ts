@@ -460,6 +460,19 @@ export class BattleInput {
           });
           return;
         }
+        // Engineers can repair friendly vehicles and infantry too, not just
+        // structures. Without this, a damaged tank could only be healed by a
+        // Repair Bay.
+        if (target.category === "unit" && builders.length > 0 && target.hp < target.maxHp) {
+          this.options.issue({
+            playerId: view.viewerPlayerId,
+            type: "repair",
+            builderIds: builders.map((builder) => builder.id),
+            targetId: target.id,
+            ...(event.shiftKey ? { queue: true } : {})
+          });
+          return;
+        }
         return;
       }
 

@@ -18,6 +18,7 @@ import { clear, el, formatNumber } from "../app/dom";
 import { formatClock } from "../game/util";
 import { iconMarkup, type IconKey } from "./icons";
 import { buildingPreviewMarkup } from "./render3d/buildingPreview";
+import { isFullscreen, toggleFullscreen } from "../app/fullscreen";
 
 /**
  * Battlefield HUD.
@@ -88,6 +89,7 @@ export class BattleHud {
   private selection: Set<number> = new Set();
   private toastTimer: number | null = null;
   private readonly toast: HTMLElement;
+  private readonly fullscreenButton: HTMLButtonElement;
 
   constructor(host: HTMLElement, scene: BattleScene, callbacks: HudCallbacks) {
     this.host = host;
@@ -132,10 +134,14 @@ export class BattleHud {
     opponent.append(el("div", "opponent-label", "OPPOSITION"), this.opponentName, this.opponentMeta);
 
     const actions = el("div", "top-actions");
+    this.fullscreenButton = el("button", "ghost-button fullscreen-button", "FULLSCREEN");
+    this.fullscreenButton.type = "button";
+    this.fullscreenButton.title = "Toggle fullscreen (Alt+Enter)";
+    this.fullscreenButton.addEventListener("click", () => void this.toggleFullscreen());
     const pauseButton = el("button", "ghost-button", "MENU");
     pauseButton.type = "button";
     pauseButton.addEventListener("click", () => this.callbacks.onTogglePause());
-    actions.append(pauseButton);
+    actions.append(this.fullscreenButton, pauseButton);
 
     this.topbar.append(faction, resources, this.armyValue, clockBlock, opponent, actions);
 
@@ -187,6 +193,9 @@ export class BattleHud {
 
     this.layout();
     window.addEventListener("resize", this.layout);
+    document.addEventListener("fullscreenchange", this.syncFullscreenLabel);
+    window.addEventListener("keydown", this.onFullscreenKey);
+    this.syncFullscreenLabel();
     this.paintMinimapTerrain();
   }
 
@@ -203,8 +212,24 @@ export class BattleHud {
 
   destroy(): void {
     window.removeEventListener("resize", this.layout);
+    document.removeEventListener("fullscreenchange", this.syncFullscreenLabel);
+    window.removeEventListener("keydown", this.onFullscreenKey);
     this.root.remove();
   }
+
+  private toggleFullscreen(): Promise<void> {
+    return toggleFullscreen(this.host).then(() => this.syncFullscreenLabel());
+  }
+
+  private syncFullscreenLabel = (): void => {
+    this.fullscreenButton.textContent = isFullscreen() ? "EXIT FULL" : "FULLSCREEN";
+  };
+
+  private onFullscreenKey = (event: KeyboardEvent): void => {
+    if (event.key !== "Enter" || !event.altKey) return;
+    event.preventDefault();
+    void this.toggleFullscreen();
+  };
 
   /* ---------------- updates ---------------- */
 

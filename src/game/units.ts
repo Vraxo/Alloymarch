@@ -40,6 +40,9 @@ function updateUnit(ctx: SimContext, unit: UnitState, dt: number): void {
       handleAttackOrder(ctx, unit, weapon, dt);
       return;
     case "move":
+      // Mobile formations keep shooting while they reposition. Weapons with
+      // `requiresStop` (artillery) are the deliberate exception.
+      if (weapon && !weapon.requiresStop) fireAtAcquiredTarget(ctx, unit, weapon);
       if (advanceUnit(ctx, unit, dt) === "arrived") stopUnit(unit);
       return;
     case "attack-move":

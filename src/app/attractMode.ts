@@ -9,9 +9,13 @@ import type { EntityState, Vec2 } from "../game/types";
 import {
   clampSpectatorFocus,
   fitSpectatorZoom,
+  spectatorBounds,
   stepSpectatorCamera,
   type SpectatorViewport
 } from "./spectatorCamera";
+import { createSimContext } from "../game/context";
+import { nearestOpenWorldPoint } from "../game/pathfinding";
+import { spawnUnit } from "../game/structures";
 
 /**
  * Menu attract mode.
@@ -22,10 +26,12 @@ import {
  * the normal command queue, while a spectator camera glides between engagements.
  */
 
-const PREROLL_SECONDS = 45;
-const MAX_PREVIEW_MATCH_SECONDS = 210;
+const PREROLL_SECONDS = 52;
+const MAX_PREVIEW_MATCH_SECONDS = 300;
 const POST_MATCH_SECONDS = 5;
-const ATTRACT_ZOOM = 0.84;
+const ATTRACT_ZOOM = 0.64;
+/** Continuous establishing drift, independent of the action cut. */
+const DRIFT_SPEED = 115;
 /** How often the spectator chooses a new area to watch. */
 const FOCUS_INTERVAL = 8;
 /** Keep short refinements from feeling twitchy. */
@@ -59,6 +65,9 @@ export class AttractMode {
   private camera: Vec2 = { x: 0, y: 0 };
   /** Where the camera is heading; sampled so it never chases every stray shot. */
   private focus: Vec2 = { x: 0, y: 0 };
+  /** DVD-style establishing drift across the whole battlefield. */
+  private drift: Vec2 = { x: 0, y: 0 };
+  private driftDirection: Vec2 = { x: 1, y: 0 };
   private nextFocusAt = 0;
   private accumulator = 0;
   private postMatch = 0;
@@ -74,10 +83,9 @@ export class AttractMode {
     if (!webglAvailable()) return;
     if (!this.startMatch()) return;
 
-    if (this.reducedMotion) {
-      window.addEventListener("resize", this.renderStill);
-      return;
-    }
+    // Reduced-motion users still get a live battlefield, but the establishing
+    // drift runs at a much lower speed instead of freezing the camera.
+    window.addEventListener("resize", this.renderStill);
     this.lastFrame = performance.now();
     this.frameHandle = requestAnimationFrame(this.frame);
   }
@@ -108,7 +116,7 @@ export class AttractMode {
         { name: "Vanguard", team: 0, isBot: true, difficulty: "hard" },
         { name: "Crimson", team: 1, isBot: true, difficulty: "hard" }
       ],
-      startingCredits: 3200,
+      startingCredits: 6500,
       fogMode: "none"
     });
 
@@ -131,6 +139,7 @@ export class AttractMode {
     // Skip the quiet opening so the menu shows established bases and moving
     // armies rather than two empty spawns.
     this.simulate(PREROLL_SECONDS);
+    this.reinforce();
     this.publishState();
 
     const fitZoom = fitSpectatorZoom(this.spectatorViewport(scene, ATTRACT_ZOOM), ATTRACT_ZOOM);
@@ -138,11 +147,45 @@ export class AttractMode {
     const opening = this.clampToMap(this.actionPoint(), scene);
     this.camera = { ...opening };
     this.focus = { ...opening };
+    this.drift = { ...opening };
+    const angle = Math.random() * Math.PI * 2;
+    this.driftDirection = { x: Math.cos(angle), y: Math.sin(angle) };
     scene.focus(this.camera);
     scene.sync(this.view, 0);
     scene.render();
     this.onScene?.(match.state.map.name);
     return true;
+  }
+
+  /**
+   * Seed the preview with a crowded battlefield. The AI still owns every
+   * decision; these are ordinary simulated units with ordinary orders, not
+   * decorative props.
+   */
+  private reinforce(): void {
+    const match = this.match;
+    if (!match) return;
+    const ctx = createSimContext(match.state, match.nav);
+    const map = match.state.map;
+    for (const team of [0, 1] as const) {
+      const spawn = map.spawns[team];
+      const enemy = map.spawns[team === 0 ? 1 : 0];
+      const kinds = ["tank", "hover-tank", "heavy-tank", "laser-tank", "artillery", "gunship", "interceptor"] as const;
+      for (let index = 0; index < 14; index += 1) {
+        const angle = (index / 14) * Math.PI * 2 + team * 0.4;
+        const radius = 320 + (index % 5) * 110;
+        const point = nearestOpenWorldPoint(ctx.nav, {
+          x: spawn.x + Math.cos(angle) * radius,
+          y: spawn.y + Math.sin(angle) * radius
+        });
+        if (!point) continue;
+        const kind = kinds[index % kinds.length];
+        const unit = spawnUnit(ctx, team, kind, point.x, point.y);
+        unit.order.mode = "attack-move";
+        unit.order.goal = { x: enemy.x, y: enemy.y };
+        unit.order.nextRepathAt = 0;
+      }
+    }
   }
 
   private simulate(seconds: number): void {
@@ -230,10 +273,36 @@ export class AttractMode {
       this.nextFocusAt = this.elapsed + FOCUS_INTERVAL;
     }
 
-    const target = this.clampToMap(this.focus, scene);
-    this.focus = target;
-    // Ease in and out by speed rather than snapping: long journeys move at a
-    // steady cinematic pace, small corrections settle gently.
+    // The camera never sits still: a slow establishing drift crosses the map
+    // and bounces off the same clamped bounds as the action framing. The
+    // sampled action point pulls the framing toward the current engagement.
+    const viewport = this.spectatorViewport(scene, scene.zoom);
+    const bounds = spectatorBounds(viewport);
+    const driftSpeed = DRIFT_SPEED * (this.reducedMotion ? 0.32 : 1);
+    this.drift.x += this.driftDirection.x * driftSpeed * dt;
+    this.drift.y += this.driftDirection.y * driftSpeed * dt;
+    if (this.drift.x <= bounds.minX) {
+      this.drift.x = bounds.minX;
+      this.driftDirection.x = Math.abs(this.driftDirection.x);
+    } else if (this.drift.x >= bounds.maxX) {
+      this.drift.x = bounds.maxX;
+      this.driftDirection.x = -Math.abs(this.driftDirection.x);
+    }
+    if (this.drift.y <= bounds.minY) {
+      this.drift.y = bounds.minY;
+      this.driftDirection.y = Math.abs(this.driftDirection.y);
+    } else if (this.drift.y >= bounds.maxY) {
+      this.drift.y = bounds.maxY;
+      this.driftDirection.y = -Math.abs(this.driftDirection.y);
+    }
+
+    const target = this.clampToMap(
+      {
+        x: this.drift.x * 0.72 + this.focus.x * 0.28,
+        y: this.drift.y * 0.72 + this.focus.y * 0.28
+      },
+      scene
+    );
     this.camera = stepSpectatorCamera(this.camera, target, dt);
     this.camera = this.clampToMap(this.camera, scene);
     scene.focus(this.camera);

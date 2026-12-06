@@ -7,8 +7,11 @@ export type UiIconKey =
   | "menu-skirmish"
   | "menu-multiplayer"
   | "menu-manual"
+  | "menu-settings"
   | "back"
   | "audio"
+  | "music"
+  | "expand"
   | "edge-scroll"
   | "map"
   | "rank-1"
@@ -131,6 +134,21 @@ export const UI_ICONS: Record<UiIconKey, string> = {
     <circle cx="16" cy="16" r="4"/>
     <path d="M16 3v3M16 26v3M3 16h3M26 16h3M6.8 6.8l2.1 2.1M23.1 23.1l2.1 2.1M25.2 6.8l-2.1 2.1M8.9 23.1l-2.1 2.1"/>
     <circle cx="16" cy="16" r="9" stroke-dasharray="3 5"/>
+  `,
+  "menu-settings": `
+    <circle cx="16" cy="16" r="4"/>
+    <path d="M16 3v3M16 26v3M3 16h3M26 16h3M6.8 6.8l2.1 2.1M23.1 23.1l2.1 2.1M25.2 6.8l-2.1 2.1M8.9 23.1l-2.1 2.1"/>
+    <circle cx="16" cy="16" r="9" stroke-dasharray="3 5"/>
+  `,
+  music: `
+    <path d="M12 24V8l13-3v16"/>
+    <ellipse cx="8.5" cy="24" rx="3.5" ry="2.6"/>
+    <ellipse cx="21.5" cy="21" rx="3.5" ry="2.6"/>
+    <path d="M12 12l13-3"/>
+  `,
+  expand: `
+    <path d="M12 5H5v7M20 5h7v7M27 20v7h-7M5 20v7h7"/>
+    <path d="M5 5l7 7M27 5l-7 7M27 27l-7-7M5 27l7-7"/>
   `
 };
 

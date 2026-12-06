@@ -8,6 +8,7 @@ import type { BuildingKind, Command, MatchMap, MatchResult, MatchSnapshot, SimEv
 import type { MatchStartInfo } from "../multiplayer/protocol";
 import type { OnlineClient } from "../multiplayer/onlineClient";
 import { GameAudio } from "../audio/gameAudio";
+import { loadAudioSettings, saveAudioSettings } from "../audio/audioSettings";
 import { BattleHud } from "./hud";
 import { BattleInput } from "./input";
 import { BattleScene } from "./render3d/battleScene";
@@ -51,6 +52,7 @@ export class BattleController {
   private readonly hud: BattleHud;
   private readonly input: BattleInput;
   private readonly audio = new GameAudio();
+  private audioSettings = loadAudioSettings();
   private readonly selection = new Set<number>();
   private readonly localBots: BotController[] = [];
   private readonly localMatch: Match | null;
@@ -203,12 +205,16 @@ export class BattleController {
 
   private toggleMute(): void {
     const muted = !this.audio.isMuted;
+    this.audioSettings = { ...this.audioSettings, sfxMuted: muted };
+    saveAudioSettings(this.audioSettings);
     this.audio.setMuted(muted);
-    window.localStorage.setItem("alloymarch.muted", muted ? "1" : "0");
-    this.hud.showToast(muted ? "Audio muted" : "Audio enabled");
+    this.hud.showToast(muted ? "Battle audio muted" : "Battle audio enabled");
   }
 
   private resumeAudio(): void {
+    this.audioSettings = loadAudioSettings();
+    this.audio.setVolume(this.audioSettings.sfxVolume);
+    this.audio.setMuted(this.audioSettings.sfxMuted);
     const onGesture = (): void => {
       void this.audio.resume();
       window.removeEventListener("pointerdown", onGesture);
@@ -216,7 +222,6 @@ export class BattleController {
     };
     window.addEventListener("pointerdown", onGesture);
     window.addEventListener("keydown", onGesture);
-    if (window.localStorage.getItem("alloymarch.muted") === "1") this.audio.setMuted(true);
   }
 
   /* ---------------- loop ---------------- */
@@ -314,6 +319,7 @@ export class BattleController {
     if (this.view.phase !== "playing") return;
     if (this.config.mode === "online") {
       this.config.client.sendCommand(command);
+      this.playOrderSound(command);
       return;
     }
     if (!this.localMatch) return;
@@ -324,6 +330,14 @@ export class BattleController {
       return;
     }
     this.localMatch.state.commandQueue.push({ ...command, tick: this.localMatch.state.tick + 1 });
+    this.playOrderSound(command);
+  }
+
+  /** A short field-comm chirp for commands that commit a destination. */
+  private playOrderSound(command: Command): void {
+    if (command.type === "move" || command.type === "attack" || command.type === "set-rally") {
+      this.audio.play("order");
+    }
   }
 
   private issueToSelected(builder: (unitIds: number[]) => Command): void {

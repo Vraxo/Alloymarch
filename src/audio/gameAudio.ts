@@ -5,7 +5,7 @@ import type { Effect, SimEvent } from "../game/types";
  * synthesised, which keeps the slice self-contained and fast to load.
  */
 
-type SoundName = "cannon" | "laser" | "explosion" | "blast" | "ui" | "chime" | "alarm" | "ready";
+type SoundName = "cannon" | "laser" | "explosion" | "blast" | "ui" | "order" | "chime" | "alarm" | "ready";
 
 const MIN_INTERVAL: Record<SoundName, number> = {
   cannon: 55,
@@ -13,6 +13,7 @@ const MIN_INTERVAL: Record<SoundName, number> = {
   explosion: 90,
   blast: 160,
   ui: 40,
+  order: 90,
   chime: 400,
   alarm: 1400,
   ready: 120
@@ -24,6 +25,7 @@ export class GameAudio {
   private noiseBuffer: AudioBuffer | null = null;
   private lastPlayed = new Map<SoundName, number>();
   private muted = false;
+  private volume = 1;
   private ambientNodes: AudioNode[] = [];
 
   get isMuted(): boolean {
@@ -32,11 +34,25 @@ export class GameAudio {
 
   setMuted(muted: boolean): void {
     this.muted = muted;
-    if (this.master && this.context) {
-      this.master.gain.setTargetAtTime(muted ? 0 : 0.32, this.context.currentTime, 0.05);
-    }
+    this.applyMasterGain();
     if (muted) this.stopAmbient();
     else this.startAmbient();
+  }
+
+  setVolume(volume: number): void {
+    this.volume = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 1));
+    this.applyMasterGain();
+    if (this.volume <= 0) this.stopAmbient();
+    else this.startAmbient();
+  }
+
+  private masterLevel(): number {
+    return this.muted ? 0 : 0.32 * this.volume;
+  }
+
+  private applyMasterGain(): void {
+    if (!this.master || !this.context) return;
+    this.master.gain.setTargetAtTime(this.masterLevel(), this.context.currentTime, 0.05);
   }
 
   async resume(): Promise<void> {
@@ -45,7 +61,7 @@ export class GameAudio {
       if (!Ctor) return;
       this.context = new Ctor();
       const master = this.context.createGain();
-      master.gain.value = this.muted ? 0 : 0.32;
+      master.gain.value = this.masterLevel();
       master.connect(this.context.destination);
       this.master = master;
 
@@ -121,7 +137,7 @@ export class GameAudio {
   }
 
   play(name: SoundName, pan = 0): void {
-    if (!this.context || !this.master || this.muted) return;
+    if (!this.context || !this.master || this.muted || this.volume <= 0) return;
     const now = performance.now();
     const last = this.lastPlayed.get(name) ?? -Infinity;
     if (now - last < MIN_INTERVAL[name]) return;
@@ -194,6 +210,13 @@ export class GameAudio {
         // A quiet helmet-comm click rather than a musical UI tick.
         this.squelch(0.025, 0.035, panner);
         this.tone("triangle", 260, 190, 0.06, 0.055, panner);
+        break;
+      case "order":
+        // Compact field-comm acknowledgement when a destination or rally
+        // point is committed. Short enough to sit under the battle mix.
+        this.squelch(0.022, 0.028, panner);
+        this.tone("triangle", 520, 700, 0.055, 0.085, panner);
+        this.tone("sine", 260, 320, 0.07, 0.05, panner, 0.04);
         break;
       case "chime":
         // Field-radio acknowledgement for a completed structure.
