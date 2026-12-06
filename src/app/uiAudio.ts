@@ -1,0 +1,158 @@
+/**
+ * Small, self-contained UI audio layer.
+ *
+ * The click, hover, confirm, back and error sounds are real WAV assets in
+ * `public/audio`. The menu theme is optional: if `menu-theme.mp3` is missing,
+ * the menu simply stays silent until the track is added.
+ *
+ * Media elements are created lazily so the menu works in headless tests and in
+ * browsers that block autoplay until the first pointer gesture.
+ */
+
+export type UiSound = "hover" | "click" | "confirm" | "back" | "error";
+
+const SOUND_FILES: Record<UiSound, string> = {
+  hover: "ui-hover.wav",
+  click: "ui-click.wav",
+  confirm: "ui-confirm.wav",
+  back: "ui-back.wav",
+  error: "ui-error.wav"
+};
+
+const SOUND_VOLUME: Record<UiSound, number> = {
+  hover: 0.16,
+  click: 0.34,
+  confirm: 0.32,
+  back: 0.28,
+  error: 0.32
+};
+
+let audioSupport: boolean | null = null;
+
+function canPlayAudio(): boolean {
+  if (audioSupport !== null) return audioSupport;
+  if (typeof Audio === "undefined") {
+    audioSupport = false;
+    return audioSupport;
+  }
+  try {
+    const probe = new Audio();
+    audioSupport = probe.canPlayType("audio/wav") !== "";
+  } catch {
+    audioSupport = false;
+  }
+  return audioSupport;
+}
+
+function assetUrl(file: string): string {
+  const base = import.meta.env.BASE_URL || "./";
+  return `${base}audio/${file}`;
+}
+
+export class UiAudio {
+  private readonly cache = new Map<UiSound, HTMLAudioElement>();
+  private muted: boolean;
+
+  constructor(muted = false) {
+    this.muted = muted;
+  }
+
+  setMuted(muted: boolean): void {
+    this.muted = muted;
+  }
+
+  play(name: UiSound): void {
+    if (this.muted || !canPlayAudio()) return;
+    let audio = this.cache.get(name);
+    if (!audio) {
+      audio = new Audio(assetUrl(SOUND_FILES[name]));
+      audio.preload = "auto";
+      this.cache.set(name, audio);
+    }
+    try {
+      audio.currentTime = 0;
+      audio.volume = SOUND_VOLUME[name];
+      const result = audio.play() as Promise<void> | undefined;
+      if (result && typeof result.catch === "function") result.catch(() => undefined);
+    } catch {
+      // Media playback is best-effort: a blocked or unsupported clip must never
+      // interrupt the interface.
+    }
+  }
+}
+
+export class MenuMusic {
+  private audio: HTMLAudioElement | null = null;
+  private wanted = false;
+  private muted: boolean;
+  private unavailable = false;
+
+  constructor(muted = false) {
+    this.muted = muted;
+    // Autoplay is normally blocked until a gesture. Any pointer or key press
+    // attempts to resume the loop.
+    window.addEventListener("pointerdown", this.retry, { capture: true });
+    window.addEventListener("keydown", this.retry, { capture: true });
+  }
+
+  get isPlaying(): boolean {
+    return Boolean(this.audio && !this.audio.paused && this.wanted && !this.muted);
+  }
+
+  start(): void {
+    this.wanted = true;
+    if (this.muted || !canPlayAudio()) return;
+    this.ensure();
+    this.tryPlay();
+  }
+
+  stop(): void {
+    this.wanted = false;
+    this.audio?.pause();
+  }
+
+  setMuted(muted: boolean): void {
+    this.muted = muted;
+    if (muted) {
+      this.audio?.pause();
+    } else if (this.wanted) {
+      this.ensure();
+      this.tryPlay();
+    }
+  }
+
+  destroy(): void {
+    this.stop();
+    window.removeEventListener("pointerdown", this.retry, { capture: true });
+    window.removeEventListener("keydown", this.retry, { capture: true });
+    this.audio = null;
+  }
+
+  private retry = (): void => {
+    if (!this.wanted || this.muted) return;
+    this.ensure();
+    this.tryPlay();
+  };
+
+  private ensure(): void {
+    if (this.audio || this.unavailable || !canPlayAudio()) return;
+    const audio = new Audio(assetUrl("menu-theme.mp3"));
+    audio.loop = true;
+    audio.preload = "auto";
+    audio.volume = 0.2;
+    audio.addEventListener("error", () => {
+      this.unavailable = true;
+    });
+    this.audio = audio;
+  }
+
+  private tryPlay(): void {
+    if (!this.audio || this.muted || !this.wanted) return;
+    try {
+      const result = this.audio.play() as Promise<void> | undefined;
+      if (result && typeof result.catch === "function") result.catch(() => undefined);
+    } catch {
+      // Retried on the next gesture.
+    }
+  }
+}

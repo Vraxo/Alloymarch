@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../src/app/app";
 import { MAP_PRESETS } from "../../src/game/map";
 
@@ -14,6 +14,12 @@ function mount(): { app: App; root: HTMLElement } {
 describe("application shell", () => {
   beforeEach(() => {
     window.localStorage.clear();
+    // jsdom has no 2D canvas; the attract diorama must degrade to a blank feed.
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it("renders the title screen with primary navigation", () => {
@@ -23,8 +29,10 @@ describe("application shell", () => {
     const labels = [...root.querySelectorAll(".home-actions .action-title")].map((node) => node.textContent);
     expect(labels).toEqual(["SKIRMISH", "MULTIPLAYER", "FIELD MANUAL"]);
     expect(root.querySelectorAll(".home-actions .action-icon svg")).toHaveLength(3);
+    expect(root.querySelectorAll(".home-actions .action-copy")).toHaveLength(3);
     expect(root.querySelector(".home-dossier")).toBeNull();
-    expect(root.querySelectorAll(".home-preferences .toggle")).toHaveLength(2);
+    expect(root.querySelector(".home-feed")).toBeTruthy();
+    expect(root.querySelector(".settings-button")).toBeTruthy();
   });
 
   it("opens skirmish setup with every map and difficulty", () => {
@@ -81,9 +89,11 @@ describe("application shell", () => {
     expect(app.currentScreen).toBe("home");
   });
 
-  it("persists the callsign and audio preference", () => {
+  it("persists audio and camera preferences in one settings tray", () => {
     const { root } = mount();
-    const toggles = root.querySelectorAll(".toggle");
+    (root.querySelector(".settings-button") as HTMLButtonElement).click();
+    expect(root.querySelector(".settings-overlay")).toBeTruthy();
+    const toggles = root.querySelectorAll(".settings-overlay .toggle");
     expect(toggles).toHaveLength(2);
     (toggles[0] as HTMLButtonElement).click();
     expect(window.localStorage.getItem("alloymarch.muted")).toBe("1");
@@ -95,5 +105,8 @@ describe("application shell", () => {
     expect(window.localStorage.getItem("alloymarch.edgeScroll")).toBe("on");
     (toggles[1] as HTMLButtonElement).click();
     expect(window.localStorage.getItem("alloymarch.edgeScroll")).toBe("off");
+
+    (root.querySelector(".settings-close") as HTMLButtonElement).click();
+    expect(root.querySelector(".settings-overlay.closing")).toBeTruthy();
   });
 });

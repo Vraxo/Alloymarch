@@ -141,8 +141,11 @@ function harness(units: EntityState[]) {
   };
 
   const input = new BattleInput(options);
+  const clickButton = (type: "pointerdown" | "pointerup", x: number, y: number, button: number): void => {
+    canvas.dispatchEvent(new MouseEvent(type, { button, clientX: x, clientY: y, bubbles: true }));
+  };
   const click = (type: "pointerdown" | "pointerup", x: number, y: number): void => {
-    canvas.dispatchEvent(new MouseEvent(type, { button: 0, clientX: x, clientY: y, bubbles: true }));
+    clickButton(type, x, y, 0);
   };
   return {
     input,
@@ -153,6 +156,9 @@ function harness(units: EntityState[]) {
       pickedId = id;
     },
     click,
+    rightClick(x: number, y: number) {
+      clickButton("pointerdown", x, y, 2);
+    },
     cleanup() {
       input.dispose();
       host.remove();
@@ -161,7 +167,7 @@ function harness(units: EntityState[]) {
 }
 
 describe("battle input", () => {
-  it("left-click selects a builder, then left-click on the ground moves it", () => {
+  it("left-click selects a builder, then left-click on empty ground clears it", () => {
     const unit = builder(7, 0);
     const game = harness([unit]);
     try {
@@ -174,9 +180,45 @@ describe("battle input", () => {
       game.pick(null);
       game.click("pointerdown", 640, 420);
       game.click("pointerup", 640, 420);
-      expect(game.issued).toHaveLength(1);
-      expect(game.issued[0]).toMatchObject({ type: "move", playerId: 0, unitIds: [7], x: 640, y: 420 });
-      expect(game.selection.has(7)).toBe(true);
+      expect(game.issued).toHaveLength(0);
+      expect(game.selection.size).toBe(0);
+    } finally {
+      game.cleanup();
+    }
+  });
+
+  it("clears the selection with Escape", () => {
+    const unit = builder(9, 0);
+    const game = harness([unit]);
+    try {
+      game.pick(9);
+      game.click("pointerdown", 400, 300);
+      game.click("pointerup", 400, 300);
+      expect(game.selection.has(9)).toBe(true);
+
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      expect(game.selection.size).toBe(0);
+      expect(game.issued).toHaveLength(0);
+    } finally {
+      game.cleanup();
+    }
+  });
+
+  it("keeps movement on the right mouse button", () => {
+    const unit = builder(8, 0);
+    const game = harness([unit]);
+    try {
+      game.pick(8);
+      game.click("pointerdown", 400, 300);
+      game.click("pointerup", 400, 300);
+      expect(game.selection.has(8)).toBe(true);
+
+      game.pick(null);
+      game.rightClick(640, 420);
+      expect(game.issued).toEqual([
+        { playerId: 0, type: "move", unitIds: [8], x: 640, y: 420, attackMove: false }
+      ]);
+      expect(game.selection.has(8)).toBe(true);
     } finally {
       game.cleanup();
     }

@@ -4,6 +4,9 @@ export type UiIconKey =
   | "skirmish"
   | "multiplayer"
   | "manual"
+  | "menu-skirmish"
+  | "menu-multiplayer"
+  | "menu-manual"
   | "back"
   | "audio"
   | "edge-scroll"
@@ -44,6 +47,24 @@ export const UI_ICONS: Record<UiIconKey, string> = {
   manual: `
     <path d="M5 8h8a3 3 0 013 3v15a3 3 0 00-3-3H5zM27 8h-8a3 3 0 00-3 3v15a3 3 0 013-3h8z"/>
     <path d="M9 12h4M19 12h4M9 16h4M19 16h4"/>
+  `,
+  "menu-skirmish": `
+    <circle cx="16" cy="16" r="11" stroke-dasharray="2.5 4"/>
+    <path d="M7 21h18l-2.5-5H9.5zM12 16v-3h8v3M21 15h5"/>
+    <circle cx="16" cy="21" r="1.2" fill="currentColor"/>
+  `,
+  "menu-multiplayer": `
+    <circle cx="10" cy="10.5" r="4"/>
+    <path d="M3 26v-3c0-3.6 3.2-5.6 7-5.6s7 2 7 5.6v3"/>
+    <circle cx="23.5" cy="12.5" r="3"/>
+    <path d="M21 19.5c3.8 0 6 1.9 6 4.7V26"/>
+    <path d="M18 7l3-2 2 3" stroke-width="1.3"/>
+  `,
+  "menu-manual": `
+    <path d="M5 9l7-3 8 3 7-3v17l-7 3-8-3-7 3z"/>
+    <path d="M12 6v17M20 9v17"/>
+    <path d="M15 13l2.6 1.7L15 17z" fill="currentColor" stroke="none"/>
+    <path d="M23 13.5l2 1.2-2 1.2" stroke-width="1.3"/>
   `,
   back: `<path d="M25 16H7M14 9l-7 7 7 7"/>`,
   audio: `

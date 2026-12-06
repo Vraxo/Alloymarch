@@ -7,6 +7,8 @@ import type { MatchStartInfo } from "../multiplayer/protocol";
 import { clear, el } from "./dom";
 import { uiIcon, type UiIconKey } from "./uiIcons";
 import { mapPreviewMarkup } from "./mapPreview";
+import { AttractMode } from "./attractMode";
+import { MenuMusic, UiAudio, type UiSound } from "./uiAudio";
 
 /**
  * Application shell: title screen, skirmish setup, multiplayer lobby, field
@@ -35,6 +37,11 @@ export class App {
   private screen: HTMLElement | null = null;
   private screenName: ScreenName = "home";
   private battle: BattleController | null = null;
+  private attract: AttractMode | null = null;
+  private readonly uiAudio: UiAudio;
+  private readonly menuMusic: MenuMusic;
+  private hoverTarget: Element | null = null;
+  private lastHoverAt = 0;
   private online: OnlineClient | null = null;
   private onlineUnsubscribe: (() => void) | null = null;
   private lobbyUnsubscribe: (() => void) | null = null;
@@ -46,11 +53,53 @@ export class App {
     this.root = root;
     this.root.classList.add("app-root");
     this.callsign = window.localStorage.getItem(PLAYER_KEY) ?? "Commander";
+    const muted = window.localStorage.getItem("alloymarch.muted") === "1";
+    this.uiAudio = new UiAudio(muted);
+    this.menuMusic = new MenuMusic(muted);
+    this.root.addEventListener("pointerdown", this.handleUiPress);
+    this.root.addEventListener("pointerover", this.handleUiHover);
+  }
+
+  private syncAudioMute(): void {
+    const muted = window.localStorage.getItem("alloymarch.muted") === "1";
+    this.uiAudio.setMuted(muted);
+    this.menuMusic.setMuted(muted);
+  }
+
+  private handleUiPress = (event: PointerEvent): void => {
+    const target = event.target instanceof Element ? event.target.closest<HTMLElement>("button, .toggle") : null;
+    if (!target || target.matches(":disabled")) return;
+    this.syncAudioMute();
+    const sound: UiSound = target.classList.contains("back-button")
+      ? "back"
+      : target.classList.contains("action-card") || target.classList.contains("primary-button")
+        ? "confirm"
+        : "click";
+    this.uiAudio.play(sound);
+  };
+
+  private handleUiHover = (event: PointerEvent): void => {
+    const target = event.target instanceof Element ? event.target.closest<HTMLElement>("button, .toggle") : null;
+    if (!target || target === this.hoverTarget) return;
+    this.syncAudioMute();
+    this.hoverTarget = target;
+    const now = performance.now();
+    if (now - this.lastHoverAt < 55) return;
+    this.lastHoverAt = now;
+    this.uiAudio.play("hover");
+  };
+
+  private teardownAttract(): void {
+    this.attract?.destroy();
+    this.attract = null;
   }
 
   /* ---------------- screen plumbing ---------------- */
 
   private mountScreen(name: ScreenName): HTMLElement {
+    this.teardownAttract();
+    this.menuMusic.stop();
+    this.syncAudioMute();
     if (this.battle) {
       this.battle.stop();
       this.battle = null;
@@ -79,8 +128,18 @@ export class App {
     const screen = this.mountScreen("home");
 
     const background = el("div", "home-background");
-    background.append(el("div", "home-grid"), el("div", "home-horizon"), el("div", "home-scan"));
+    const attractCanvas = document.createElement("canvas");
+    attractCanvas.className = "home-attract-canvas";
+    const feed = el("div", "home-feed");
+    const feedDot = el("span", "feed-dot");
+    const feedText = el("span", "feed-text", "LIVE FEED · VERDANT BASIN");
+    feed.append(feedDot, feedText);
+    background.append(attractCanvas, el("div", "home-attract-shade"), el("div", "home-scan"), feed);
     screen.appendChild(background);
+    this.attract = new AttractMode(attractCanvas, (name) => {
+      feedText.textContent = `LIVE FEED · ${name.toUpperCase()}`;
+    });
+    this.menuMusic.start();
 
     const top = el("header", "home-top");
     const brand = el("div", "brand");
@@ -102,22 +161,15 @@ export class App {
 
     const actions = el("div", "home-actions");
     actions.append(
-      actionCard("primary-button", "skirmish", "SKIRMISH", () => this.showSkirmish()),
-      actionCard("secondary-button", "multiplayer", "MULTIPLAYER", () => this.showLobby()),
-      actionCard("ghost-button", "manual", "FIELD MANUAL", () => this.showManual())
+      actionCard("secondary-button", "menu-skirmish", "SKIRMISH", "Deploy against the AI", () => this.showSkirmish()),
+      actionCard("secondary-button", "menu-multiplayer", "MULTIPLAYER", "Fight a human commander", () => this.showLobby()),
+      actionCard("secondary-button", "menu-manual", "FIELD MANUAL", "Doctrine and controls", () => this.showManual())
     );
     hero.appendChild(actions);
 
-    const preferences = el("div", "home-preferences");
-    preferences.append(
-      this.toggleRow("audio", "Audio", window.localStorage.getItem("alloymarch.muted") !== "1", (value) => {
-        window.localStorage.setItem("alloymarch.muted", value ? "0" : "1");
-      }),
-      this.toggleRow("edge-scroll", "Edge scroll", window.localStorage.getItem("alloymarch.edgeScroll") === "on", (value) => {
-        window.localStorage.setItem("alloymarch.edgeScroll", value ? "on" : "off");
-      })
-    );
-    hero.appendChild(preferences);
+    const utility = el("div", "home-utility");
+    utility.appendChild(iconButton("ghost-button settings-button", "gear", "SETTINGS", () => this.openSettings(screen)));
+    hero.appendChild(utility);
 
     main.appendChild(hero);
     screen.appendChild(main);
@@ -139,6 +191,64 @@ export class App {
     });
     row.appendChild(toggle);
     return row;
+  }
+
+  private openSettings(screen: HTMLElement): void {
+    if (screen.querySelector(".settings-overlay")) return;
+    const overlay = el("div", "settings-overlay");
+    overlay.setAttribute("role", "dialog");
+    overlay.setAttribute("aria-modal", "true");
+    overlay.setAttribute("aria-label", "Settings");
+
+    const panel = el("section", "settings-panel panel");
+    const head = el("div", "settings-head");
+    const close = el("button", "settings-close");
+    close.type = "button";
+    close.setAttribute("aria-label", "Close settings");
+    close.append(uiIcon("close", "btn-icon"));
+    head.append(iconLabel("panel-tag with-icon", "gear", "SETTINGS"), close);
+
+    const rows = el("div", "settings-rows");
+    rows.append(
+      this.toggleRow("audio", "Audio", window.localStorage.getItem("alloymarch.muted") !== "1", (value) => {
+        window.localStorage.setItem("alloymarch.muted", value ? "0" : "1");
+        this.uiAudio.setMuted(!value);
+        this.menuMusic.setMuted(!value);
+      }),
+      this.toggleRow(
+        "edge-scroll",
+        "Edge scroll",
+        window.localStorage.getItem("alloymarch.edgeScroll") === "on",
+        (value) => {
+          window.localStorage.setItem("alloymarch.edgeScroll", value ? "on" : "off");
+        }
+      )
+    );
+
+    panel.append(
+      head,
+      el("p", "settings-copy", "Audio and camera preferences for this commander."),
+      rows,
+      el("p", "settings-note", "More display, audio and control options will move here when a full settings page lands.")
+    );
+    overlay.appendChild(panel);
+
+    const closePanel = (): void => {
+      window.removeEventListener("keydown", onKey);
+      overlay.classList.add("closing");
+      window.setTimeout(() => overlay.remove(), 160);
+    };
+    const onKey = (event: KeyboardEvent): void => {
+      if (!screen.isConnected) closePanel();
+      else if (event.key === "Escape") closePanel();
+    };
+    close.addEventListener("click", closePanel);
+    overlay.addEventListener("click", (event) => {
+      if (event.target === overlay) closePanel();
+    });
+    window.addEventListener("keydown", onKey);
+    screen.appendChild(overlay);
+    close.focus();
   }
 
   private fogField(
@@ -563,6 +673,7 @@ export class App {
       },
       matchStart: (info) => this.startOnlineMatch(info),
       error: (message) => {
+        this.uiAudio.play("error");
         if (this.lobbyContext) {
           this.lobbyContext.statusTitle.textContent = "UNAVAILABLE";
           this.lobbyContext.statusCopy.textContent = message;
@@ -577,6 +688,7 @@ export class App {
       this.refreshLobbyContext();
       return client;
     } catch (error) {
+      this.uiAudio.play("error");
       if (this.lobbyContext) {
         this.lobbyContext.statusTitle.textContent = "NO SERVER";
         this.lobbyContext.statusCopy.textContent =
@@ -600,6 +712,8 @@ export class App {
   }
 
   private mountBattle(config: BattleConfig): void {
+    this.teardownAttract();
+    this.menuMusic.stop();
     if (this.battle) {
       this.battle.stop();
       this.battle = null;
@@ -687,11 +801,11 @@ export class App {
     const controls = el("section", "panel controls-panel");
     controls.append(iconLabel("panel-tag with-icon", "crosshair", "CONTROLS"));
     const rows: [string, string][] = [
-      ["Left click / drag", "Select · click ground to move · drag to box-select"],
+      ["Left click / drag", "Select · drag to box-select · empty ground clears units"],
       ["Double left click", "Select every on-screen unit of that kind"],
       ["Left click (engineer)", "Assist construction · repair a friendly structure"],
       ["Left click (factory)", "Set the destination for newly produced units"],
-      ["Right click", "Attack · assist construction · repair · set rally"],
+      ["Right click", "Move · attack · assist construction · repair · set rally"],
       ["Double right click / A", "Attack-move"],
       ["S / H", "Stop / hold position"],
       ["Ctrl/Alt + 1-9", "Assign control group"],
@@ -700,7 +814,8 @@ export class App {
       ["Screen-edge scroll", "Optional: enable under Settings on the home screen"],
       ["Mouse wheel", "Zoom"],
       ["F / Space", "Focus Command Center / last alert"],
-      ["P / M / Esc", "Pause menu / mute / cancel"]
+      ["Esc", "Cancel placement / attack-move, or clear the selection"],
+      ["P / M", "Pause menu / mute"]
     ];
     const table = el("div", "controls-table");
     for (const [key, action] of rows) {
@@ -739,12 +854,18 @@ export class App {
   }
 }
 
-function actionCard(variant: string, icon: UiIconKey, title: string, onClick: () => void): HTMLButtonElement {
+function actionCard(
+  variant: string,
+  icon: UiIconKey,
+  title: string,
+  copy: string,
+  onClick: () => void
+): HTMLButtonElement {
   const card = el("button", `${variant} action-card`);
   card.type = "button";
   const text = el("span", "action-text");
-  text.append(el("strong", "action-title", title));
-  card.append(uiIcon(icon, "action-icon"), text);
+  text.append(el("strong", "action-title", title), el("span", "action-copy", copy));
+  card.append(uiIcon(icon, "action-icon"), text, el("span", "action-chevron", "›"));
   card.addEventListener("click", onClick);
   return card;
 }

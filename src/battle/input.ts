@@ -281,39 +281,15 @@ export class BattleInput {
       return;
     }
 
-    // Left-clicking the ground with a selection is a move order, matching the
-    // classic RTS "select, then click where you want them" flow.
+    // Left-clicking empty ground clears a unit selection. Movement and attacks
+    // stay on the right mouse button, so the two clicks never do the same job.
     if (!additive) {
-      const world = this.options.scene.screenToWorld(event.clientX, event.clientY);
-      const units = this.selectedUnits();
-      if (units.length > 0) {
-        if (world) {
-          const candidates = this.viewEntities();
-          const targetId = this.options.scene.pickEntity(event.clientX, event.clientY, candidates);
-          const target = targetId !== null ? candidates.find((entity) => entity.id === targetId) : undefined;
-          if (target && target.team !== view.viewerTeam) {
-            const combat = units.filter((unit) => Boolean(unitDefinition(unit.kind).weapon));
-            if (combat.length > 0) {
-              this.options.issue({
-                playerId: view.viewerPlayerId,
-                type: "attack",
-                unitIds: combat.map((unit) => unit.id),
-                targetId: target.id
-              });
-              return;
-            }
-          }
-          this.options.issue({
-            playerId: view.viewerPlayerId,
-            type: "move",
-            unitIds: units.map((unit) => unit.id),
-            x: world.x,
-            y: world.y
-          });
-          return;
-        }
+      if (this.selectedUnits().length > 0) {
+        this.applySelection(new Set());
+        return;
       }
-      // Production structures accept a destination the same way units do.
+      // Production structures still accept a destination from the left click.
+      const world = this.options.scene.screenToWorld(event.clientX, event.clientY);
       const factories = this.selectedProductionBuildings();
       if (factories.length > 0 && world) {
         for (const factory of factories) {

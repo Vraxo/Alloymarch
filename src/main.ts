@@ -1,3 +1,4 @@
+import "@fontsource-variable/space-grotesk";
 import "./app/styles.css";
 import { App } from "./app/app";
 
