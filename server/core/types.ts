@@ -1,5 +1,6 @@
 import type { WebSocket } from "ws";
 import type { BotController } from "../../src/game/ai";
+import type { FogMode } from "../../src/game/fog";
 import type { Match } from "../../src/game/match";
 import type { BotDifficulty, MatchPhase, SimEvent, TeamId } from "../../src/game/types";
 
@@ -30,6 +31,8 @@ export interface Room {
   id: string;
   code: string;
   practice: boolean;
+  /** Game options chosen by the host when the room was created. */
+  fogMode: FogMode;
   players: RoomPlayer[];
   match: Match | null;
   status: MatchPhase | "lobby";

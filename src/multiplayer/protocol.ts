@@ -1,3 +1,4 @@
+import type { FogMode } from "../game/fog";
 import type { BotDifficulty, Command, MatchMap, MatchResult, MatchSnapshot, TeamId } from "../game/types";
 
 /** Wire protocol shared by the browser client and the match server. */
@@ -13,6 +14,7 @@ export interface MatchStartInfo {
   matchId: string;
   seed: number;
   mapId: string;
+  fogMode: FogMode;
   map: MatchMap;
   players: { id: number; name: string; team: TeamId; isBot: boolean }[];
   viewerPlayerId: number;
@@ -22,9 +24,9 @@ export interface MatchStartInfo {
 
 export type ClientMessage =
   | { type: "hello"; name: string; resumeToken?: string }
-  | { type: "find-match"; practice?: boolean; difficulty?: BotDifficulty }
+  | { type: "find-match"; practice?: boolean; difficulty?: BotDifficulty; fogMode?: FogMode }
   | { type: "cancel-queue" }
-  | { type: "create-room"; practice?: boolean; difficulty?: BotDifficulty }
+  | { type: "create-room"; practice?: boolean; difficulty?: BotDifficulty; fogMode?: FogMode }
   | { type: "join-room"; code: string }
   | { type: "leave-room" }
   | { type: "command"; command: Command }
@@ -35,7 +37,14 @@ export type ClientMessage =
 export type ServerMessage =
   | { type: "welcome"; clientId: string; name: string; resumeToken: string; serverTime: number }
   | { type: "queue-status"; position: number; size: number }
-  | { type: "room"; code: string; players: LobbyPlayerInfo[]; hostPlayerId: number | null; practice: boolean }
+  | {
+      type: "room";
+      code: string;
+      players: LobbyPlayerInfo[];
+      hostPlayerId: number | null;
+      practice: boolean;
+      fogMode: FogMode;
+    }
   | { type: "room-closed"; reason: string }
   | { type: "match-start"; info: MatchStartInfo }
   | { type: "snapshot"; snapshot: MatchSnapshot }

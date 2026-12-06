@@ -109,6 +109,7 @@ function harness(units: EntityState[]) {
       map: fakeMap(),
       viewerTeam: 0,
       viewerPlayerId: 0,
+      fogMode: "los",
       tick: 0,
       time: 0,
       phase: "playing" as const,

@@ -95,6 +95,8 @@ async function main(): Promise<void> {
 
     a.send({ type: "hello", name: "Havoc" });
     b.send({ type: "hello", name: "Vesper" });
+    a.send({ type: "find-match", fogMode: "bogus" } as unknown as ClientMessage);
+    await a.waitFor((message) => message.type === "error" && message.message === "Unknown fog mode.");
     a.send({ type: "find-match" });
     b.send({ type: "find-match" });
 
@@ -106,6 +108,7 @@ async function main(): Promise<void> {
     assert(infoA.matchId === infoB.matchId, "same match id");
     assert(infoA.players.length === 2, "two players in match");
     assert(infoA.snapshot.tick >= 0 && infoA.snapshot.entities.length > 0, "initial snapshot has entities");
+    assert(infoA.snapshot.fogMode === "los" && infoB.snapshot.fogMode === "los", "quick matches default to line-of-sight fog");
     console.log(`match ${infoA.matchId} seed ${infoA.seed} players ${infoA.players.map((p) => p.name).join(" vs ")}`);
 
     // Issue a real move command for the viewer's own units.
@@ -184,10 +187,11 @@ async function main(): Promise<void> {
     const host = await connect(server.port, "Hostile");
     await host.waitFor((message) => message.type === "welcome");
     host.send({ type: "hello", name: "Hostile" });
-    host.send({ type: "create-room" });
-    const room = await host.waitFor<{ type: "room"; code: string } & ServerMessage>((message) => message.type === "room");
+    host.send({ type: "create-room", fogMode: "basic" });
+    const room = await host.waitFor<{ type: "room"; code: string; fogMode: string } & ServerMessage>((message) => message.type === "room");
     const code = (room as { code: string }).code;
     assert(code.length === 6, "room code issued");
+    assert((room as { fogMode: string }).fogMode === "basic", "host fog option is stored on the room");
 
     const guest = await connect(server.port, "Guest");
     await guest.waitFor((message) => message.type === "welcome");
@@ -195,7 +199,11 @@ async function main(): Promise<void> {
     guest.send({ type: "join-room", code });
     const hostStart = await host.waitFor<{ type: "match-start" } & ServerMessage>((message) => message.type === "match-start");
     const guestStart = await guest.waitFor<{ type: "match-start" } & ServerMessage>((message) => message.type === "match-start");
-    assert((hostStart as { info: MatchStartInfo }).info.matchId === (guestStart as { info: MatchStartInfo }).info.matchId, "private room starts one shared match");
+    const hostInfo = (hostStart as { info: MatchStartInfo }).info;
+    const guestInfo = (guestStart as { info: MatchStartInfo }).info;
+    assert(hostInfo.matchId === guestInfo.matchId, "private room starts one shared match");
+    assert(hostInfo.fogMode === "basic" && guestInfo.fogMode === "basic", "guests inherit the host fog option");
+    assert(hostInfo.snapshot.fogMode === "basic", "snapshots carry the per-match fog option");
     console.log(`private room ${code} started`);
     host.close();
     guest.close();
@@ -204,10 +212,15 @@ async function main(): Promise<void> {
     const solo = await connect(server.port, "Solo");
     await solo.waitFor((message) => message.type === "welcome");
     solo.send({ type: "hello", name: "Solo" });
-    solo.send({ type: "find-match", practice: true, difficulty: "normal" });
+    solo.send({ type: "find-match", practice: true, difficulty: "normal", fogMode: "none" });
     const practiceStart = await solo.waitFor<{ type: "match-start" } & ServerMessage>((message) => message.type === "match-start");
     const practiceInfo = (practiceStart as { info: MatchStartInfo }).info;
     assert(practiceInfo.players.some((player) => player.isBot), "practice match includes a bot");
+    assert(practiceInfo.fogMode === "none" && practiceInfo.snapshot.fogMode === "none", "practice match uses the selected fog mode");
+    assert(
+      practiceInfo.snapshot.entities.some((entity) => entity.team !== practiceInfo.players.find((player) => player.id === practiceInfo.viewerPlayerId)?.team),
+      "no-fog snapshots include the enemy from the start"
+    );
     const bot = practiceInfo.players.find((player) => player.isBot);
     assert(bot !== undefined, "practice opponent is a bot");
     const tickDeadline = Date.now() + 5000;

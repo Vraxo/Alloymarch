@@ -991,6 +991,12 @@ export class BattleScene {
   }
 
   private syncFog(view: MatchView): void {
+    this.fogMesh.visible = view.fogMode !== "none";
+    if (view.fogMode === "none") {
+      view.fogDirty = false;
+      this.fogDirty = false;
+      return;
+    }
     if (!view.fogDirty && !this.fogDirty) return;
     view.fogDirty = false;
     this.fogDirty = false;

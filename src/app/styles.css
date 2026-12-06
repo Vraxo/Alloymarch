@@ -876,8 +876,24 @@ select.text-input {
 
 .setup-bottom {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   gap: 12px;
+  align-items: start;
+}
+
+.field-hint {
+  font-size: 10.5px;
+  line-height: 1.5;
+  letter-spacing: 0.01em;
+  color: var(--muted-2);
+}
+
+.fog-field .field-hint {
+  min-height: 30px;
+}
+
+.lobby-panel .fog-field {
+  margin-top: -2px;
 }
 
 .deploy {

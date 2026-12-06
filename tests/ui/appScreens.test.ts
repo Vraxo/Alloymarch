@@ -36,6 +36,14 @@ describe("application shell", () => {
     expect(root.querySelectorAll(".map-card .map-preview svg")).toHaveLength(MAP_PRESETS.length);
     expect(root.querySelectorAll(".difficulty-card .rank-icon svg")).toHaveLength(3);
     expect(root.querySelector(".setup-panel")?.textContent).toContain("DEPLOY FORCES");
+
+    const fogSelect = root.querySelector(".fog-field .fog-select") as HTMLSelectElement;
+    expect(fogSelect).toBeTruthy();
+    expect([...fogSelect.options].map((option) => option.value)).toEqual(["los", "basic", "none"]);
+    expect(fogSelect.value).toBe("los");
+    fogSelect.value = "none";
+    fogSelect.dispatchEvent(new Event("change"));
+    expect(root.querySelector(".fog-field .field-hint")?.textContent).toContain("whole battlefield");
   });
 
   it("remembers the selected map and difficulty", () => {
@@ -62,6 +70,7 @@ describe("application shell", () => {
     expect(root.querySelectorAll(".lobby-actions .btn-icon svg")).toHaveLength(2);
     expect(root.querySelector(".status-icon svg")).toBeTruthy();
     expect(root.querySelector(".code-input")).toBeTruthy();
+    expect(root.querySelector(".fog-field .fog-select")).toBeTruthy();
 
     app.showManual();
     expect(app.currentScreen).toBe("manual");

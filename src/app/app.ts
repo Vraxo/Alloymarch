@@ -1,3 +1,4 @@
+import { DEFAULT_FOG_MODE, FOG_MODES, normalizeFogMode, type FogMode } from "../game/fog";
 import { MAP_PRESETS } from "../game/map";
 import type { BotDifficulty } from "../game/types";
 import { BattleController, type BattleConfig, type LocalBattleConfig } from "../battle/battleController";
@@ -21,6 +22,12 @@ const DIFFICULTIES: { id: BotDifficulty; name: string; blurb: string }[] = [
   { id: "easy", name: "RECRUIT", blurb: "Slow build-up, small waves, forgiving economy." },
   { id: "normal", name: "MARSHAL", blurb: "Balanced expansion, timed armoured pushes." },
   { id: "hard", name: "VETERAN", blurb: "Fast tech, heavier income, relentless attacks." }
+];
+
+const FOG_CHOICES: { id: FogMode; name: string; blurb: string }[] = [
+  { id: "los", name: "LINE OF SIGHT", blurb: "Clear only around your units. Explored ground stays dim and remembered." },
+  { id: "basic", name: "BASIC", blurb: "Explored ground never re-fogs. Enemy movement there stays visible." },
+  { id: "none", name: "NO FOG", blurb: "The whole battlefield is visible, including every enemy. Good for spectating." }
 ];
 
 export class App {
@@ -134,6 +141,29 @@ export class App {
     return row;
   }
 
+  private fogField(
+    initial: FogMode,
+    onChange: (mode: FogMode) => void
+  ): { field: HTMLElement; select: HTMLSelectElement; hint: HTMLElement } {
+    const field = el("label", "field compact fog-field");
+    field.append(iconLabel("field-label with-icon", "eye", "FOG MODE"));
+    const select = el("select", "text-input fog-select");
+    for (const choice of FOG_CHOICES) {
+      const option = el("option", "", choice.name);
+      option.value = choice.id;
+      if (choice.id === initial) option.selected = true;
+      select.appendChild(option);
+    }
+    const hint = el("span", "field-hint", FOG_CHOICES.find((choice) => choice.id === initial)?.blurb ?? "");
+    select.addEventListener("change", () => {
+      const mode = FOG_MODES.find((entry) => entry === select.value) ?? DEFAULT_FOG_MODE;
+      hint.textContent = FOG_CHOICES.find((choice) => choice.id === mode)?.blurb ?? "";
+      onChange(mode);
+    });
+    field.append(select, hint);
+    return { field, select, hint };
+  }
+
   private async refreshServerStatus(node: HTMLElement): Promise<void> {
     try {
       const response = await fetch("/api/health", { cache: "no-store" });
@@ -154,6 +184,7 @@ export class App {
       mapId: MAP_PRESETS[0].id,
       difficulty: "normal" as BotDifficulty,
       credits: 3500,
+      fogMode: DEFAULT_FOG_MODE as FogMode,
       callsign: this.callsign
     };
 
@@ -240,7 +271,11 @@ export class App {
     seedInput.placeholder = "random";
     seedField.appendChild(seedInput);
 
-    bottomRow.append(creditField, seedField);
+    const fog = this.fogField(state.fogMode, (mode) => {
+      state.fogMode = mode;
+    });
+
+    bottomRow.append(creditField, seedField, fog.field);
     form.appendChild(bottomRow);
 
     const deploy = iconButton("primary-button wide deploy", "skirmish", "DEPLOY FORCES", () => {
@@ -255,7 +290,8 @@ export class App {
         opponentName:
           state.difficulty === "easy" ? "Recruit AI" : state.difficulty === "hard" ? "Veteran AI" : "Marshal AI",
         difficulty: state.difficulty,
-        startingCredits: state.credits
+        startingCredits: state.credits,
+        fogMode: state.fogMode
       };
       this.lastLocal = config;
       this.mountBattle(config);
@@ -320,11 +356,14 @@ export class App {
     status.append(uiIcon("radar", "status-icon"), statusBody);
     panel.appendChild(status);
 
+    const fog = this.fogField(DEFAULT_FOG_MODE, () => undefined);
+    panel.appendChild(fog.field);
+
     const quick = el("div", "lobby-actions");
     const findButton = iconButton("primary-button", "radar", "QUICK MATCH", async () => {
       const client = await this.ensureOnline(nameInput.value);
       if (!client) return;
-      client.findMatch();
+      client.findMatch({ fogMode: normalizeFogMode(fog.select.value) });
       statusTitle.textContent = "SEARCHING";
       statusCopy.textContent = "Scanning the queue for an available commander…";
       findButton.disabled = true;
@@ -356,7 +395,11 @@ export class App {
     const practiceButton = iconButton("secondary-button", "bot", "PRACTICE VS AI", async () => {
       const client = await this.ensureOnline(nameInput.value);
       if (!client) return;
-      client.findMatch({ practice: true, difficulty: practiceSelect.value as BotDifficulty });
+      client.findMatch({
+        practice: true,
+        difficulty: practiceSelect.value as BotDifficulty,
+        fogMode: normalizeFogMode(fog.select.value)
+      });
       statusTitle.textContent = "SPINNING UP";
       statusCopy.textContent = "Deploying a bot commander on the authoritative server…";
     });
@@ -367,7 +410,7 @@ export class App {
     const createButton = iconButton("ghost-button", "key", "CREATE PRIVATE ROOM", async () => {
       const client = await this.ensureOnline(nameInput.value);
       if (!client) return;
-      client.createRoom();
+      client.createRoom({ fogMode: normalizeFogMode(fog.select.value) });
       statusTitle.textContent = "OPENING ROOM";
       statusCopy.textContent = "Requesting an invite code…";
     });
@@ -624,7 +667,7 @@ export class App {
       {
         title: "FOG OF WAR",
         icon: "eye",
-        body: "Vision comes from your units and structures. Enemy units vanish into the fog; enemy structures are remembered from the last time you scouted them."
+        body: "Each match carries its own fog mode. LINE OF SIGHT clears only around your units and remembers last-known structures. BASIC keeps explored ground clear forever, including enemy movement. NO FOG shows the whole battlefield and is intended for spectating."
       },
       {
         title: "ONLINE PLAY",

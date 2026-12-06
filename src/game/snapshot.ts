@@ -1,17 +1,32 @@
-import { computeTeamVisibility, isWorldPointVisible } from "./visibility";
-import type { EntityState, MatchSnapshot, SimEvent, TeamId } from "./types";
+import { computeTeamVisibility, fullVisibility, isWorldPointVisible } from "./visibility";
+import type { EntityState, MatchSnapshot, MatchState, SimEvent, TeamId } from "./types";
 
 /**
- * Build a per-team view of the match. Enemy units and projectiles are only
- * included while visible, so the wire format cannot leak positions through the
- * fog of war. Enemy economy is hidden as well.
+ * The visibility grid that the server may use for this viewer. This is the
+ * single enforcement point for the per-match fog setting:
  *
- * Buildings that the viewer has explored but cannot currently see are dropped
- * from the snapshot; the client keeps its own memory of last-known structures.
+ * - `los` recomputes live sight each snapshot.
+ * - `basic` uses the team's permanent explored grid.
+ * - `none` sends a fully visible grid, so every entity is included.
  */
-export function createSnapshot(state: import("./types").MatchState, viewerTeam: TeamId | null, events: SimEvent[] = state.events): MatchSnapshot {
-  const visibility =
-    viewerTeam === null ? null : computeTeamVisibility(state.map, state.entities, viewerTeam);
+function snapshotVisibility(state: MatchState, viewerTeam: TeamId): Uint8Array {
+  if (state.fogMode === "none") return fullVisibility(state.map);
+  if (state.fogMode === "basic") return state.fogMemory[viewerTeam];
+  return computeTeamVisibility(state.map, state.entities, viewerTeam);
+}
+
+/**
+ * Build a per-team view of the match. The wire format cannot leak positions
+ * through the active fog setting: line of sight uses live sight, basic uses
+ * explored ground, and no fog is fully visible. Enemy economy stays hidden in
+ * every mode.
+ *
+ * Under line of sight, buildings that the viewer has explored but cannot
+ * currently see are dropped; the client keeps its own memory of last-known
+ * structures. Basic and no-fog snapshots include them directly.
+ */
+export function createSnapshot(state: MatchState, viewerTeam: TeamId | null, events: SimEvent[] = state.events): MatchSnapshot {
+  const visibility = viewerTeam === null ? null : snapshotVisibility(state, viewerTeam);
 
   const entities: EntityState[] = [];
   for (const entity of state.entities) {
@@ -47,6 +62,7 @@ export function createSnapshot(state: import("./types").MatchState, viewerTeam: 
     phase: state.phase,
     winnerTeam: state.winnerTeam,
     viewerTeam,
+    fogMode: state.fogMode,
     players: state.players.map((player) => ({
       id: player.id,
       team: player.team,

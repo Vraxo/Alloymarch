@@ -1,6 +1,7 @@
 import { createBot, thinkAndEnqueue, type BotController } from "../game/ai";
 import { validateCommand } from "../game/commands";
 import { SIM_DT } from "../game/constants";
+import type { FogMode } from "../game/fog";
 import { createMatch, stepMatch, type Match } from "../game/match";
 import { createSnapshot } from "../game/snapshot";
 import type { BuildingKind, Command, MatchMap, MatchResult, MatchSnapshot, SimEvent, TeamId } from "../game/types";
@@ -25,6 +26,8 @@ export interface LocalBattleConfig {
   opponentName: string;
   difficulty: "easy" | "normal" | "hard";
   startingCredits?: number;
+  /** Per-match fog setting chosen in the skirmish setup. */
+  fogMode?: FogMode;
 }
 
 export interface OnlineBattleConfig {
@@ -423,6 +426,7 @@ function resolveSession(config: BattleConfig): {
     seed: config.seed,
     mapId: config.mapId,
     startingCredits: config.startingCredits,
+    fogMode: config.fogMode,
     players: [
       { name: config.playerName, team: 0, isBot: false },
       {

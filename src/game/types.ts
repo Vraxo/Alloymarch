@@ -7,6 +7,8 @@
  * code through `createMatch`, `stepMatch` and `applyCommand`.
  */
 
+import type { FogMode } from "./fog";
+
 export type TeamId = 0 | 1;
 export type PlayerId = number;
 
@@ -330,6 +332,13 @@ export interface MatchState {
   projectiles: Projectile[];
   effects: Effect[];
   events: SimEvent[];
+  /** Per-match fog setting; affects snapshots and the client overlay only. */
+  fogMode: FogMode;
+  /**
+   * Remembered sight grid per team for `basic` fog. A tile holding
+   * `VISIBLE` (2) has been explored and stays visible to that team.
+   */
+  fogMemory: [Uint8Array, Uint8Array];
   /** Commands waiting for the next simulation tick. */
   commandQueue: Command[];
   nextId: number;
@@ -388,6 +397,7 @@ export interface MatchSnapshot {
   phase: MatchPhase;
   winnerTeam: TeamId | null;
   viewerTeam: TeamId | null;
+  fogMode: FogMode;
   players: SnapshotPlayer[];
   entities: EntityState[];
   projectiles: Projectile[];
