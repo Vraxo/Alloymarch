@@ -150,6 +150,9 @@ export class GameAudio {
         noise.start(time);
         noise.stop(time + 0.24);
         this.tone("sine", 90, 48, 0.2, 0.25);
+        // A short sub layer gives the gun a chassis-shaking report rather than
+        // a flat arcade pop.
+        this.tone("sine", 58, 34, 0.3, 0.14);
         break;
       }
       case "laser": {
@@ -184,21 +187,52 @@ export class GameAudio {
         noise.start(time);
         noise.stop(time + (name === "blast" ? 1 : 0.55));
         this.tone("sine", 70, 32, 0.5, 0.3);
+        this.tone("sine", 46, 24, 0.62, 0.16);
         break;
       }
       case "ui":
-        this.tone("triangle", 520, 420, 0.06, 0.12, panner);
+        // A quiet helmet-comm click rather than a musical UI tick.
+        this.squelch(0.025, 0.035, panner);
+        this.tone("triangle", 260, 190, 0.06, 0.055, panner);
         break;
       case "chime":
-        this.tone("sine", 660, 880, 0.22, 0.14, panner);
+        // Field-radio acknowledgement for a completed structure.
+        this.squelch(0.04, 0.045, panner);
+        this.tone("triangle", 420, 520, 0.09, 0.12, panner);
+        this.tone("triangle", 300, 360, 0.12, 0.085, panner, 0.1);
         break;
       case "alarm":
-        this.tone("square", 320, 240, 0.18, 0.08, panner);
+        // Two low klaxon pulses with a sub thump underneath.
+        this.tone("square", 330, 250, 0.11, 0.13, panner);
+        this.tone("square", 330, 250, 0.12, 0.11, panner, 0.14);
+        this.tone("sine", 62, 44, 0.24, 0.1, panner);
         break;
       case "ready":
-        this.tone("square", 440, 660, 0.09, 0.08, panner);
+        this.squelch(0.025, 0.03, panner);
+        this.tone("triangle", 300, 420, 0.08, 0.07, panner);
         break;
     }
+  }
+
+  /** Short band-limited noise burst for radio squelch and mechanical hiss. */
+  private squelch(duration: number, volume: number, panner?: StereoPannerNode, delay = 0): void {
+    if (!this.context || !this.master || !this.noiseBuffer) return;
+    const context = this.context;
+    const source = context.createBufferSource();
+    source.buffer = this.noiseBuffer;
+    const filter = context.createBiquadFilter();
+    filter.type = "bandpass";
+    filter.frequency.value = 1700;
+    filter.Q.value = 0.8;
+    const gain = context.createGain();
+    const time = context.currentTime + delay;
+    gain.gain.setValueAtTime(volume, time);
+    gain.gain.exponentialRampToValueAtTime(0.001, time + duration);
+    source.connect(filter);
+    filter.connect(gain);
+    gain.connect(panner ?? this.master);
+    source.start(time);
+    source.stop(time + duration + 0.01);
   }
 
   private tone(
@@ -207,14 +241,15 @@ export class GameAudio {
     endFrequency: number,
     duration: number,
     volume: number,
-    panner?: StereoPannerNode
+    panner?: StereoPannerNode,
+    delay = 0
   ): void {
     if (!this.context || !this.master) return;
     const context = this.context;
     const oscillator = context.createOscillator();
     oscillator.type = type;
     const gain = context.createGain();
-    const time = context.currentTime;
+    const time = context.currentTime + delay;
     oscillator.frequency.setValueAtTime(startFrequency, time);
     oscillator.frequency.exponentialRampToValueAtTime(Math.max(20, endFrequency), time + duration);
     gain.gain.setValueAtTime(volume, time);
