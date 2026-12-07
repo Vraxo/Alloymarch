@@ -7,6 +7,7 @@ import { createBuildingEntity } from "./structures";
 import { assignBuilderJob, builderQueueFull, clearBuilderQueue, isBuilderWorking } from "./builderJobs";
 import { clamp } from "./util";
 import { validatePlacement } from "./placement";
+import { isPlannedStructure } from "./construction";
 
 /**
  * Command validation and application.
@@ -90,7 +91,7 @@ export function validateCommand(state: MatchState, command: Command): string | n
       const units = gatherUnits(state, player.id, command.unitIds);
       if (typeof units === "string") return units;
       const target = state.entities.find((entity) => entity.id === command.targetId);
-      if (!target) return "Target no longer exists.";
+      if (!target || isPlannedStructure(target)) return "Target no longer exists.";
       if (target.team === player.team) return "Cannot attack an ally.";
       return null;
     }
@@ -201,7 +202,8 @@ function validateBuild(
     kind: command.buildingKind,
     tileX: command.tileX,
     tileY: command.tileY,
-    credits: player.credits
+    credits: player.credits,
+    ownerId: player.id
   });
 }
 

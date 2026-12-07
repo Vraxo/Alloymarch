@@ -1,3 +1,4 @@
+import { isPlannedStructure } from "./construction";
 import { isPassableTile, worldToTile, tileCenter } from "./map";
 import { TERRAIN_LAVA, TERRAIN_ROCK, TERRAIN_WATER, type EntityState, type MatchMap, type Vec2 } from "./types";
 
@@ -54,6 +55,8 @@ export function rebuildNavGrid(nav: NavGrid, entities: EntityState[]): void {
   let signature = 0x9e3779b9;
   for (const entity of entities) {
     if (entity.category !== "building") continue;
+    // Plans are intangible until an engineer starts work on them.
+    if (isPlannedStructure(entity)) continue;
     const tiles = buildingFootprintTiles(nav.map, entity);
     for (const tile of tiles) {
       if (!inBounds(nav, tile.x, tile.y)) continue;

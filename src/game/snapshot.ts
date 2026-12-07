@@ -1,3 +1,4 @@
+import { isPlannedStructure } from "./construction";
 import { computeTeamVisibility, fullVisibility, isWorldPointVisible } from "./visibility";
 import type { EntityState, MatchSnapshot, MatchState, SimEvent, TeamId } from "./types";
 
@@ -31,6 +32,9 @@ export function createSnapshot(state: MatchState, viewerTeam: TeamId | null, eve
   const entities: EntityState[] = [];
   for (const entity of state.entities) {
     if (viewerTeam !== null && entity.team !== viewerTeam) {
+      // A queued blueprint is not a real object yet and must not leak to the
+      // opponent, not even under no-fog matches.
+      if (isPlannedStructure(entity)) continue;
       if (!visibility || !isWorldPointVisible(visibility, state.map, entity.x, entity.y)) continue;
     }
     entities.push(cloneEntity(entity));

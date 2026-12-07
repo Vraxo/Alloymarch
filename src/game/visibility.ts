@@ -1,3 +1,4 @@
+import { isPlannedStructure } from "./construction";
 import { worldToTile } from "./map";
 import type { EntityState, MatchMap, TeamId } from "./types";
 
@@ -49,6 +50,8 @@ export function computeTeamVisibility(map: MatchMap, entities: EntityState[], te
   const grid = new Uint8Array(map.width * map.height);
   for (const entity of entities) {
     if (entity.team !== team) continue;
+    // A blueprint has not been built yet, so it cannot light the map.
+    if (isPlannedStructure(entity)) continue;
     const radiusWorld = entity.vision;
     const radiusTiles = radiusWorld / map.tileSize;
     const origin = worldToTile(map, entity.x, entity.y);
@@ -84,6 +87,8 @@ export function visibleEntities(
   team: TeamId
 ): EntityState[] {
   return entities.filter(
-    (entity) => entity.team === team || isWorldPointVisible(grid, map, entity.x, entity.y)
+    (entity) =>
+      !(entity.team !== team && isPlannedStructure(entity)) &&
+      (entity.team === team || isWorldPointVisible(grid, map, entity.x, entity.y))
   );
 }

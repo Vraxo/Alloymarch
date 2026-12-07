@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import { createMatch, stepMatch } from "../../src/game/match";
 import { applyCommand } from "../../src/game/commands";
 import { createBuildingEntity, createUnitEntity } from "../../src/game/structures";
+import { acquireTarget, tryFireAtTarget } from "../../src/game/combat";
+import { createSimContext } from "../../src/game/context";
+import { unitDefinition } from "../../src/content/units";
 import { createSnapshot } from "../../src/game/snapshot";
 import { SIM_HZ } from "../../src/game/constants";
 import type { Command, UnitState } from "../../src/game/types";
@@ -152,6 +155,24 @@ describe("mobile fire and engineer repair", () => {
     expect(target.hp).toBe(target.maxHp);
   });
 
+  it("does not let enemies acquire a planned structure as a target", () => {
+    const match = twoPlayers(64);
+    const state = match.state;
+    const site = createBuildingEntity(state, 1, "turret", 28, 28);
+    const tank = createUnitEntity(state, 0, "tank", site.x, site.y + 90);
+    state.entities = [site, tank];
+
+    const weapon = unitDefinition("tank").weapon;
+    expect(weapon).toBeDefined();
+    const planned = createSimContext(state, match.nav);
+    expect(acquireTarget(planned, tank, weapon!)).toBeNull();
+    expect(tryFireAtTarget(planned, tank, site, weapon!)).toBe(false);
+
+    site.buildProgress = 0.01;
+    const started = createSimContext(state, match.nav);
+    expect(acquireTarget(started, tank, weapon!)?.id).toBe(site.id);
+  });
+
   it("lets engineers repair a friendly unit and sends the repair order", () => {
     const match = twoPlayers(63);
     const state = match.state;
@@ -183,6 +204,8 @@ describe("repair bay aura", () => {
     state.entities.push(bay);
 
     const site = createBuildingEntity(state, 0, "land-factory", 18, 22);
+    // A site must already be started; repair bays do not turn plans into work.
+    site.buildProgress = 0.01;
     state.entities.push(site);
 
     const wounded = createUnitEntity(state, 0, "builder", bay.x + 40, bay.y);

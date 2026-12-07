@@ -872,7 +872,7 @@ export class App {
       {
         title: "CONSTRUCTION",
         icon: "wrench",
-        body: "Select engineers (Builders or Combat Engineers), choose a structure from the command card, then place it. Multiple engineers speed construction. Right-click an unfinished site to assist; left-click a queued unit to refund it. Shift-place or Shift-click to queue the job after the current one. Three thin projection beams show each engineer working, and they always converge on the actual target."
+        body: "Select engineers (Builders or Combat Engineers), choose a structure from the command card, then place it. Multiple engineers speed construction. A paid site waits as a blue wireframe blueprint: enemies cannot see, collide with or attack it until an engineer arrives and starts projecting beams — only then does it become a real construction site with a health bar. Shift-place or Shift-click to queue work after the current job; a plain job abandons the current work and clears the queue, and moving the engineer abandons everything. Right-click an unfinished site to assist; left-click a queued unit to refund it. Three thin projection beams show each engineer working, and they always converge on the actual target."
       },
       {
         title: "FIELD REPAIR",

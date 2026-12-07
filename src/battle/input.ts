@@ -524,7 +524,8 @@ export class BattleInput {
       kind,
       tileX: anchor.tileX,
       tileY: anchor.tileY,
-      credits: view.players.find((player) => player.id === view.viewerPlayerId)?.credits ?? 0
+      credits: view.players.find((player) => player.id === view.viewerPlayerId)?.credits ?? 0,
+      ownerId: view.viewerPlayerId
     });
     if (error) {
       this.options.hud.showToast(error);
@@ -557,7 +558,8 @@ export class BattleInput {
       kind,
       tileX: anchor.tileX,
       tileY: anchor.tileY,
-      credits: view.players.find((player) => player.id === view.viewerPlayerId)?.credits ?? 0
+      credits: view.players.find((player) => player.id === view.viewerPlayerId)?.credits ?? 0,
+      ownerId: view.viewerPlayerId
     });
     this.options.scene.setGhostValidity(error === null);
   }
