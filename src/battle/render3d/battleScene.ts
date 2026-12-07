@@ -48,8 +48,10 @@ interface EntityVisual {
   x: number;
   y: number;
   facing: number;
-  /** Visual hull heading, driven by actual travel; aim stays on `facing`. */
+  /** Visual hull heading, driven by actual travel; the turret follows `aim`. */
   hullFacing: number;
+  /** Smoothed weapon bearing, in the same space as `hullFacing`. */
+  aim: number;
   targetX: number;
   targetY: number;
   targetFacing: number;
@@ -832,6 +834,7 @@ export class BattleScene {
       y: entity.y,
       facing: entity.facing,
       hullFacing: entity.facing,
+      aim: entity.category === "unit" ? entity.aim : entity.facing,
       targetX: entity.x,
       targetY: entity.y,
       targetFacing: entity.facing,
@@ -865,29 +868,36 @@ export class BattleScene {
 
     visual.targetX = entity.x;
     visual.targetY = entity.y;
-    visual.targetFacing = entity.facing;
+    // Turret aim comes from the simulation's weapon bearing; hull heading comes
+    // from movement. Aircraft have no separate turret, so they aim nose-first.
+    const aim = entity.category === "unit" ? entity.aim : entity.facing;
+    visual.targetFacing = aim;
     const previousX = visual.x;
     const previousY = visual.y;
     const smoothing = 1 - Math.exp(-dt * (this.team === entity.team ? 18 : 10));
     visual.x += (visual.targetX - visual.x) * smoothing;
     visual.y += (visual.targetY - visual.y) * smoothing;
-    visual.facing = lerpAngle(visual.facing, visual.targetFacing, 1 - Math.exp(-dt * 12));
-    // A tank's hull follows the direction it actually travels, while its
-    // turret tracks the simulation's aim. Without this split, firing while
-    // driving made the whole hull swing toward the target and read as a
-    // sideways drift.
+    // Ground hulls are rendered from their *travel*, never from simulation
+    // angles. A tank stopped and shooting holds its chassis still while only
+    // the turret swings, which is what stops the whole vehicle from reading as
+    // erratic when it swaps targets.
     const travelX = visual.x - previousX;
     const travelY = visual.y - previousY;
     const travel = Math.hypot(travelX, travelY);
-    const desiredHull = travel > 0.04 ? Math.atan2(travelY, travelX) : entity.facing;
-    visual.hullFacing = lerpAngle(visual.hullFacing, desiredHull, 1 - Math.exp(-dt * 14));
+    const air = entity.category === "unit" && unitDefinition(entity.kind).domain === "air";
+    // Aircraft are always nose-first, so they do follow their heading.
+    if (air) visual.facing = lerpAngle(visual.facing, entity.facing, 1 - Math.exp(-dt * 12));
+    visual.aim = lerpAngle(visual.aim, aim, 1 - Math.exp(-dt * 16));
+    if (travel > 0.04) {
+      const desiredHull = Math.atan2(travelY, travelX);
+      visual.hullFacing = lerpAngle(visual.hullFacing, desiredHull, 1 - Math.exp(-dt * 14));
+    }
 
     const building: BuildingState | null = entity.category === "building" ? entity : null;
     if (building && visual.level !== building.level) {
       applyBuildingLevelVisuals(visual.group, building.level);
       visual.level = building.level;
     }
-    const air = entity.category === "unit" && unitDefinition(entity.kind).domain === "air";
     let yOffset = visual.height;
     if (air) yOffset += Math.sin(this.elapsed * 3 + entity.id) * 3;
 
@@ -900,7 +910,7 @@ export class BattleScene {
         if (visual.turret) visual.turret.rotation.y = 0;
       } else {
         visual.group.rotation.y = -visual.hullFacing;
-        if (visual.turret) visual.turret.rotation.y = visual.hullFacing - visual.facing;
+        if (visual.turret) visual.turret.rotation.y = visual.hullFacing - visual.aim;
       }
     } else if (visual.turret) {
       // Defence turrets sweep their heads when idle so the base feels alive.

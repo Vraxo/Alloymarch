@@ -63,6 +63,7 @@ export function createUnitEntity(state: MatchState, ownerId: PlayerId, kind: Uni
     radius: def.radius,
     vision: def.vision,
     facing: player?.team === 1 ? Math.PI : 0,
+    aim: player?.team === 1 ? Math.PI : 0,
     cooldown: 0.2,
     kills: 0,
     order: { mode: "idle", goal: null, targetId: null, nextRepathAt: 0 },
