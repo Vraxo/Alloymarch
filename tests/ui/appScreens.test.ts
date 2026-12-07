@@ -29,7 +29,8 @@ describe("application shell", () => {
     const labels = [...root.querySelectorAll(".home-actions .action-title")].map((node) => node.textContent);
     expect(labels).toEqual(["SKIRMISH", "MULTIPLAYER", "FIELD MANUAL", "SETTINGS"]);
     expect(root.querySelectorAll(".home-actions .action-icon svg")).toHaveLength(4);
-    expect(root.querySelectorAll(".home-actions .action-copy")).toHaveLength(4);
+    // Menu buttons are titles only: no description lines under them.
+    expect(root.querySelectorAll(".home-actions .action-copy")).toHaveLength(0);
     expect(root.querySelector(".home-dossier")).toBeNull();
     expect(root.querySelector(".home-attract")).toBeTruthy();
     expect(root.querySelector(".home-feed")?.textContent).toContain("LIVE SIMULATION");
@@ -38,6 +39,43 @@ describe("application shell", () => {
     expect(root.querySelector(".home-meta")).toBeNull();
     expect(root.querySelector(".eyebrow")).toBeNull();
     expect(root.querySelector(".hero-tagline")).toBeNull();
+  });
+
+  it("drops the field-controls column and keeps settings text readable", () => {
+    const { app, root } = mount();
+    app.showSettings();
+    // Settings are preferences only; the control ledger lives in the manual.
+    expect(root.querySelector(".settings-side")).toBeNull();
+    expect(root.textContent).not.toContain("FIELD CONTROLS");
+    expect(root.querySelector(".settings-page-panel")).toBeTruthy();
+    expect(root.querySelectorAll(".volume-slider")).toHaveLength(2);
+    // The Field Manual is still one click away from settings.
+    expect(root.querySelector(".settings-page-panel .ghost-button")?.textContent).toContain("FIELD MANUAL");
+  });
+
+  it("remembers the multiplayer username with a hard length cap", () => {
+    const { app, root } = mount();
+    app.showLobby();
+    const input = root.querySelector(".lobby-panel .username-input") as HTMLInputElement | null;
+    if (!input) {
+      // The lobby is only reachable when the runtime enables online play.
+      return;
+    }
+    expect(input.maxLength).toBe(18);
+    expect(root.querySelector(".username-field .field-count")?.textContent).toMatch(/\d{1,2}\/18/);
+
+    input.value = "  Commander   Nova  ";
+    input.dispatchEvent(new Event("input"));
+    // Typing keeps the trailing space; the stored callsign is trimmed.
+    expect(window.localStorage.getItem("alloymarch.callsign")).toBe("Commander Nova");
+    input.dispatchEvent(new Event("blur"));
+    expect(input.value).toBe("Commander Nova");
+
+    // The cap is enforced on paste, not just by the maxlength attribute.
+    input.value = "1234567890123456789012345";
+    input.dispatchEvent(new Event("input"));
+    expect(input.value).toHaveLength(18);
+    expect(input.value).toBe("123456789012345678");
   });
 
   it("opens skirmish setup with every map and difficulty", () => {

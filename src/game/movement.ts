@@ -31,17 +31,71 @@ function tryStep(nav: NavGrid, unit: UnitState, dx: number, dy: number): boolean
   return true;
 }
 
-function stepToward(nav: NavGrid, unit: UnitState, target: Vec2, speed: number, dt: number): boolean {
+/**
+ * Turn rate in radians per second for a hull of this size. Light vehicles spin
+ * quickly, heavy armour takes its time — nothing snaps to a new heading.
+ */
+export function turnRate(unit: UnitState): number {
+  const definition = unitDefinition(unit.kind);
+  switch (definition.armor) {
+    case "heavy":
+      return 1.9;
+    case "air":
+      return 3.4;
+    case "light":
+      return 3.0;
+    default:
+      return 2.4;
+  }
+}
+
+/**
+ * Rotate `unit.facing` toward `desired` at its hull turn rate and return the
+ * angle that is still un-traveled, in [0, PI]. Vehicles only move forward, so
+ * travel begins once the hull is roughly aligned with the waypoint.
+ */
+export function steerToward(unit: UnitState, desired: number, dt: number): number {
+  const rate = turnRate(unit);
+  let delta = desired - unit.facing;
+  while (delta > Math.PI) delta -= Math.PI * 2;
+  while (delta < -Math.PI) delta += Math.PI * 2;
+  const maxTurn = rate * dt;
+  const applied = Math.max(-maxTurn, Math.min(maxTurn, delta));
+  unit.facing += applied;
+  if (Math.abs(unit.facing) > Math.PI * 4) {
+    // Keep the stored heading bounded so long matches never drift into
+    // precision problems.
+    unit.facing = Math.atan2(Math.sin(unit.facing), Math.cos(unit.facing));
+  }
+  return Math.abs(delta - applied);
+}
+
+/**
+ * Drive one sub-step toward `target`. This is a *distance* budget, not a time
+ * budget: the turn allowance is derived from how long that distance would take
+ * at the hull's speed, so a long step cannot sneak in an instant pivot.
+ */
+function stepToward(nav: NavGrid, unit: UnitState, target: Vec2, stepDistance: number): boolean {
   const dx = target.x - unit.x;
   const dy = target.y - unit.y;
   const distance = Math.hypot(dx, dy);
   if (distance < 0.001) return true;
-  unit.facing = Math.atan2(dy, dx);
-  const step = Math.min(distance, speed * dt);
+  const speed = Math.max(1, unitSpeed(unit));
+  const stepSeconds = Math.min(distance, stepDistance) / speed;
+  const remainingTurn = steerToward(unit, Math.atan2(dy, dx), stepSeconds);
+  // A hull still swinging through a hard corner keeps its ground speed down;
+  // this is what stops tracked vehicles from sliding sideways into a wall.
+  const alignment = Math.max(0, Math.cos(Math.min(Math.PI, remainingTurn)));
+  if (alignment < 0.25) return true;
+  const step = Math.min(distance, stepDistance * (0.35 + alignment * 0.65));
   const moveX = (dx / distance) * step;
   const moveY = (dy / distance) * step;
   if (tryStep(nav, unit, moveX, moveY)) return true;
-  // Slide along whichever axis is open; a fully blocked unit replans next tick.
+  // Creep along the driven heading, then fall back to a single axis so a
+  // glancing hit on a corner does not dead-stop the whole column.
+  const headingX = Math.cos(unit.facing) * step * 0.6;
+  const headingY = Math.sin(unit.facing) * step * 0.6;
+  if (tryStep(nav, unit, headingX, headingY)) return true;
   if (Math.abs(moveX) > 0.01 && tryStep(nav, unit, moveX, 0)) return true;
   if (Math.abs(moveY) > 0.01 && tryStep(nav, unit, 0, moveY)) return true;
   return false;
@@ -50,7 +104,9 @@ function stepToward(nav: NavGrid, unit: UnitState, target: Vec2, speed: number, 
 export function requestPath(ctx: SimContext, unit: UnitState, goal: Vec2): boolean {
   const path = findPath(ctx.nav, { x: unit.x, y: unit.y }, goal);
   unit.path = path ?? [];
-  unit.order.nextRepathAt = ctx.state.time + 0.9;
+  // Failed paths retry quickly: a unit that cannot route should not sit idle
+  // for most of a second while the commander watches.
+  unit.order.nextRepathAt = ctx.state.time + (path ? 0.9 : 0.35);
   return Boolean(path);
 }
 
@@ -67,7 +123,8 @@ export function advanceUnit(ctx: SimContext, unit: UnitState, dt: number, speedM
   if (isAir) {
     const distance = Math.hypot(goal.x - unit.x, goal.y - unit.y);
     if (distance <= 6) return "arrived";
-    unit.facing = Math.atan2(goal.y - unit.y, goal.x - unit.x);
+    // Aircraft bank into the turn instead of pivoting on a point.
+    steerToward(unit, Math.atan2(goal.y - unit.y, goal.x - unit.x), dt * 1.6);
     const step = Math.min(distance, speed * dt);
     movePoint(unit, unit.x + ((goal.x - unit.x) / distance) * step, unit.y + ((goal.y - unit.y) / distance) * step);
     return "moving";
@@ -92,7 +149,7 @@ export function advanceUnit(ctx: SimContext, unit: UnitState, dt: number, speedM
       continue;
     }
     const step = Math.min(distance, budget);
-    if (!stepToward(ctx.nav, unit, waypoint, 1, step)) break;
+    if (!stepToward(ctx.nav, unit, waypoint, step)) break;
     budget -= step;
     moved = true;
   }

@@ -111,15 +111,6 @@ body {
   font-optical-sizing: auto;
 }
 
-body::after {
-  content: "";
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  background: radial-gradient(ellipse at center, transparent 55%, rgba(0, 0, 0, 0.55) 100%);
-  z-index: 5;
-}
-
 button {
   font-family: inherit;
   color: inherit;
@@ -336,12 +327,18 @@ select:focus-visible {
   filter: saturate(1.02) contrast(1.06) brightness(1.02);
 }
 
+/* Only enough shade at the very edges to keep the menu text legible over the
+   live battlefield; no central vignette, which was dimming the whole screen. */
 .home-attract-shade {
   position: absolute;
   inset: 0;
-  background:
-    linear-gradient(180deg, rgba(6, 7, 8, 0.58) 0%, rgba(6, 7, 8, 0.08) 23%, rgba(6, 7, 8, 0.04) 55%, rgba(6, 7, 8, 0.62) 100%),
-    radial-gradient(ellipse at 50% 44%, rgba(5, 6, 7, 0.24) 0%, rgba(5, 6, 7, 0.01) 42%, rgba(5, 6, 7, 0.4) 100%);
+  background: linear-gradient(
+    180deg,
+    rgba(6, 7, 8, 0.5) 0%,
+    rgba(6, 7, 8, 0.04) 22%,
+    rgba(6, 7, 8, 0.02) 58%,
+    rgba(6, 7, 8, 0.46) 100%
+  );
 }
 
 .home-scan {
@@ -499,13 +496,15 @@ select:focus-visible {
   color: var(--muted);
 }
 
+/* Title-only, full-width switchboard. Wide rows are easier to hit and keep
+   the eye moving in one direction instead of reading a column of blurbs. */
 .home-actions {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 11px;
-  width: min(390px, 100%);
-  margin: 30px auto 0;
+  gap: 12px;
+  width: min(620px, 100%);
+  margin: 34px auto 0;
 }
 
 .home-actions .action-card {
@@ -513,9 +512,9 @@ select:focus-visible {
   display: flex;
   align-items: center;
   justify-content: flex-start;
-  gap: 15px;
-  min-height: 70px;
-  padding: 13px 48px 13px 16px;
+  gap: 18px;
+  min-height: 78px;
+  padding: 16px 56px 16px 22px;
   text-align: left;
   white-space: normal;
   overflow: hidden;
@@ -584,9 +583,9 @@ select:focus-visible {
 
 .action-title {
   font-family: var(--font-body);
-  font-size: 13px;
+  font-size: 16px;
   font-weight: 700;
-  letter-spacing: 0.16em;
+  letter-spacing: 0.18em;
   transition: letter-spacing 0.22s ease, color 0.2s ease;
 }
 
@@ -2657,16 +2656,18 @@ select.text-input {
 }
 
 .settings-rows .toggle-label {
-  font-size: 11px;
+  font-size: 13.5px;
+  letter-spacing: 0.14em;
+  color: #cfcabe;
 }
 
 .settings-note {
   margin: 16px 0 0;
   font-family: var(--font-mono);
-  font-size: 9px;
-  line-height: 1.7;
-  letter-spacing: 0.04em;
-  color: var(--muted-2);
+  font-size: 11.5px;
+  line-height: 1.75;
+  letter-spacing: 0.03em;
+  color: #9b978d;
 }
 
 @keyframes settings-overlay-in {
@@ -2807,16 +2808,15 @@ select.text-input {
    ========================================================================== */
 
 .settings-page {
-  width: min(1120px, 100%);
+  width: min(760px, 100%);
   margin: 0 auto;
   display: grid;
-  grid-template-columns: minmax(0, 1.55fr) minmax(260px, 0.75fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 18px;
 }
 
-.settings-page-panel,
-.settings-side {
-  padding: 26px 28px;
+.settings-page-panel {
+  padding: 28px 32px;
 }
 
 .settings-page-panel {
@@ -2827,6 +2827,9 @@ select.text-input {
 
 .settings-page .settings-copy {
   margin: 14px 0 18px;
+  font-size: 14.5px;
+  line-height: 1.65;
+  color: #c6c2b8;
 }
 
 .settings-page .settings-rows {
@@ -2835,8 +2838,8 @@ select.text-input {
 
 .volume-row {
   display: grid;
-  gap: 10px;
-  padding: 16px 0;
+  gap: 12px;
+  padding: 18px 0;
   border-bottom: 1px solid var(--line-soft);
 }
 
@@ -2856,7 +2859,7 @@ select.text-input {
 .volume-slider {
   flex: 1;
   min-width: 0;
-  height: 20px;
+  height: 24px;
   margin: 0;
   appearance: none;
   -webkit-appearance: none;
@@ -2865,34 +2868,74 @@ select.text-input {
   cursor: pointer;
 }
 
+/* WebKit cannot colour the filled part of a range natively; the painter sets
+   --fill to the current percentage and the track gradient follows it. */
+.volume-slider {
+  --fill: 100%;
+}
+
 .volume-slider::-webkit-slider-runnable-track {
-  height: 3px;
-  border-radius: 0;
-  background: linear-gradient(90deg, rgba(240, 138, 72, 0.7), rgba(232, 226, 214, 0.14));
+  height: 8px;
+  border-radius: 4px;
+  border: 1px solid rgba(232, 226, 214, 0.14);
+  background:
+    linear-gradient(90deg, var(--accent-bright) 0 var(--fill), rgba(232, 226, 214, 0.16) var(--fill) 100%);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.55);
 }
 
 .volume-slider::-moz-range-track {
-  height: 3px;
-  background: rgba(232, 226, 214, 0.2);
+  height: 8px;
+  border-radius: 4px;
+  border: 1px solid rgba(232, 226, 214, 0.14);
+  background: linear-gradient(90deg, rgba(240, 138, 72, 0.85), rgba(240, 138, 72, 0.28));
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.55);
+}
+
+.volume-slider::-moz-range-progress {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--accent-bright);
 }
 
 .volume-slider::-webkit-slider-thumb {
-  width: 13px;
-  height: 13px;
-  margin-top: -5px;
-  border: 1px solid #ffd2a4;
-  border-radius: 0;
-  background: var(--accent-bright);
-  box-shadow: 0 0 12px rgba(240, 138, 72, 0.45);
+  width: 20px;
+  height: 20px;
+  margin-top: -7px;
+  border: 2px solid #ffe0bd;
+  border-radius: 50%;
+  background: radial-gradient(circle at 34% 30%, #ffd8ac, var(--accent) 70%);
+  box-shadow:
+    0 0 0 3px rgba(10, 12, 14, 0.7),
+    0 0 16px rgba(240, 138, 72, 0.55);
   -webkit-appearance: none;
+  transition: transform 0.14s ease, box-shadow 0.16s ease;
+}
+
+.volume-slider::-moz-range-thumb {
+  width: 20px;
+  height: 20px;
+  border: 2px solid #ffe0bd;
+  border-radius: 50%;
+  background: radial-gradient(circle at 34% 30%, #ffd8ac, var(--accent) 70%);
+  box-shadow:
+    0 0 0 3px rgba(10, 12, 14, 0.7),
+    0 0 16px rgba(240, 138, 72, 0.55);
+}
+
+.volume-slider:hover::-webkit-slider-thumb,
+.volume-slider:focus-visible::-webkit-slider-thumb {
+  transform: scale(1.12);
+  box-shadow:
+    0 0 0 3px rgba(10, 12, 14, 0.7),
+    0 0 22px rgba(240, 138, 72, 0.85);
 }
 
 .volume-output {
-  width: 42px;
+  width: 48px;
   text-align: right;
   font-family: var(--font-mono);
-  font-size: 10px;
-  letter-spacing: 0.08em;
+  font-size: 12px;
+  letter-spacing: 0.06em;
   color: var(--amber);
 }
 
@@ -2904,9 +2947,7 @@ select.text-input {
   border-top: 1px solid var(--line-soft);
 }
 
-.settings-side {
-  align-self: start;
-}
+
 
 /* ==========================================================================
    Live field manual
@@ -3223,6 +3264,52 @@ select.text-input {
   min-width: 0;
 }
 
+.topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  pointer-events: auto;
+}
+
+/* Keyboard-free pause: a compact glyph button immediately left of credits. */
+.battle-menu-button {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 34px;
+  padding: 0;
+  background: linear-gradient(180deg, rgba(22, 25, 28, 0.96), rgba(10, 12, 14, 0.9));
+  border: 1px solid rgba(232, 226, 214, 0.24);
+  cursor: pointer;
+  clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 0 100%);
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.12s ease;
+}
+
+.battle-menu-button:hover {
+  border-color: rgba(240, 138, 72, 0.65);
+  background: linear-gradient(180deg, rgba(38, 32, 27, 0.98), rgba(16, 14, 13, 0.94));
+}
+
+.battle-menu-button:active {
+  transform: scale(0.94);
+}
+
+.menu-glyph {
+  display: grid;
+  gap: 3px;
+}
+
+.menu-glyph span {
+  display: block;
+  width: 15px;
+  height: 2px;
+  background: #e8dcc6;
+}
+
+.menu-glyph span:nth-child(2) {
+  width: 11px;
+}
+
 /* Credits sit over the battlefield, so they get their own dark plate rather
    than relying on the soft topbar gradient behind the camera. */
 .battle-topbar .credits-block {
@@ -3403,4 +3490,46 @@ select.text-input {
 
 .pause-settings .ghost-button.wide {
   margin-top: 12px;
+}
+
+
+/* ==========================================================================
+   Multiplayer username bar
+   ========================================================================== */
+
+.username-field {
+  gap: 7px;
+}
+
+.field-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.field-count {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  color: var(--muted-2);
+}
+
+.username-input {
+  height: 46px;
+  padding: 0 14px;
+  font-size: 15px;
+  letter-spacing: 0.06em;
+  border-color: rgba(232, 226, 214, 0.26);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.username-input:focus {
+  outline: none;
+  border-color: rgba(240, 138, 72, 0.7);
+  box-shadow: 0 0 0 1px rgba(240, 138, 72, 0.28), 0 0 22px rgba(216, 98, 42, 0.16);
+}
+
+.username-input::placeholder {
+  color: var(--muted-2);
 }

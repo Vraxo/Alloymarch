@@ -121,6 +121,23 @@ describe("field pause menu", () => {
     }
   });
 
+  it("puts a pause button left of the credits for keyboard-free play", () => {
+    const game = harness();
+    try {
+      const topbar = game.host.querySelector(".battle-topbar")!;
+      const left = topbar.querySelector(".topbar-left")!;
+      const children = [...left.children];
+      expect(children[0]?.classList.contains("battle-menu-button")).toBe(true);
+      expect(children[1]?.classList.contains("credits-block")).toBe(true);
+      // No literal "CREDITS" label in the balance readout any more.
+      expect(left.textContent).not.toContain("CREDITS");
+      (children[0] as HTMLButtonElement).click();
+      expect(game.callbacks.onTogglePause).toHaveBeenCalledTimes(1);
+    } finally {
+      game.cleanup();
+    }
+  });
+
   it("returns to battle through the controller callback", () => {
     const game = harness();
     try {

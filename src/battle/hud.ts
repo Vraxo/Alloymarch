@@ -22,7 +22,7 @@ import { entityForSelection, renderableEntities, type MatchView } from "./viewSt
 import { clear, el, formatNumber } from "../app/dom";
 import { formatClock } from "../game/util";
 import { iconMarkup, type IconKey } from "./icons";
-import { buildingPreviewMarkup } from "./render3d/buildingPreview";
+import { buildingPreviewMarkup, unitPreviewMarkup } from "./render3d/buildingPreview";
 import { toggleFullscreen } from "../app/fullscreen";
 import type { AudioSettings } from "../audio/audioSettings";
 import { loadMouseScheme, mouseButtonLabels, saveMouseScheme } from "../app/controlSettings";
@@ -123,9 +123,19 @@ export class BattleHud {
 
     /* credits only */
     this.topbar = el("div", "battle-topbar");
-    const resources = el("div", "resource-block credits-block");
+    // Keyboard-free pause: the menu button sits to the left of the balance so
+    // the battle is fully playable with a mouse alone.
+    const menuButton = el("button", "battle-menu-button");
+    menuButton.type = "button";
+    menuButton.title = "Field pause menu";
+    menuButton.setAttribute("aria-label", "Open the field pause menu");
+    menuButton.innerHTML = `<span class="menu-glyph"><span></span><span></span><span></span></span>`;
+    menuButton.addEventListener("click", () => this.callbacks.onTogglePause());
+    const resources = el("div", "topbar-left");
+    const credits = el("div", "resource-block credits-block");
     this.creditsValue = el("div", "resource-value", "$0");
-    resources.append(el("span", "credits-label", "CREDITS"), this.creditsValue);
+    credits.append(this.creditsValue);
+    resources.append(menuButton, credits);
     this.topbar.append(resources);
 
     this.alertList = el("div", "alert-list");
@@ -569,7 +579,7 @@ export class BattleHud {
           const node = el("button", `cmd-btn${affordable ? "" : " disabled"}`);
           node.type = "button";
           node.append(
-            commandIcon(kind, "unit"),
+            unitCommandIcon(kind, building.team),
             el("span", "cmd-name", def.name),
             el("span", "cmd-cost", `$${formatNumber(def.cost)}`)
           );
@@ -1199,6 +1209,16 @@ function displayName(kind: string): string {
 function commandIcon(key: IconKey, category: "unit" | "building" | "action", extraClass = ""): HTMLElement {
   const span = el("span", `cmd-icon cmd-icon-${category}${extraClass ? ` ${extraClass}` : ""}`);
   span.innerHTML = iconMarkup(key);
+  return span;
+}
+
+/** Production buttons show the real vehicle model, falling back to icons. */
+function unitCommandIcon(kind: UnitKind, team: TeamId): HTMLElement {
+  const snapshot = unitPreviewMarkup(kind, team);
+  if (!snapshot) return commandIcon(kind, "unit");
+  const span = el("span", "cmd-icon cmd-icon-unit cmd-icon-snapshot");
+  span.innerHTML = snapshot;
+  span.setAttribute("aria-hidden", "true");
   return span;
 }
 

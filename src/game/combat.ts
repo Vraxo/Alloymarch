@@ -205,6 +205,22 @@ export function destroyEntity(ctx: SimContext, target: EntityState, source: Enti
   });
 
   addEffect(ctx, target.category === "building" ? "explosion" : "death", target.x, target.y, target.radius * 1.6, target.team);
+  if (target.category === "unit") {
+    // Burnt-out hull stays where the vehicle died. It is a pure visual: no
+    // collision, no targeting, no simulation state.
+    ctx.state.effects.push({
+      id: ctx.state.nextId++,
+      kind: "wreck",
+      x: target.x,
+      y: target.y,
+      z: 0,
+      radius: target.radius,
+      ttl: EFFECT_TTL.wreck ?? 9,
+      team: target.team,
+      facing: target.facing,
+      modelKind: target.kind
+    });
+  }
 }
 
 /* ------------------------------------------------------------------ */

@@ -9,6 +9,7 @@ import type {
   MatchMap,
   Projectile,
   TeamId,
+  UnitKind,
   UnitState,
   Vec2
 } from "../../game/types";
@@ -75,7 +76,7 @@ interface EntityVisual {
 }
 
 interface ProjectileVisual {
-  mesh: THREE.Mesh;
+  mesh: THREE.Object3D;
   lastX: number;
   lastY: number;
 }
@@ -86,6 +87,14 @@ interface EffectVisual {
   ttl: number;
   baseScale: number;
   fade: THREE.Material[];
+  /** Explosion sub-parts animate independently of the shared scale ramp. */
+  blast?: {
+    radius: number;
+    flash: THREE.Mesh;
+    fireball: THREE.Mesh;
+    ring: THREE.Mesh;
+    embers: THREE.Group;
+  };
 }
 
 interface PulseVisual {
@@ -94,6 +103,9 @@ interface PulseVisual {
   ringMaterial: THREE.MeshBasicMaterial;
   disc: THREE.Mesh;
   discMaterial: THREE.MeshBasicMaterial;
+  /** Delayed echo ring that gives the ping a crisp two-beat cadence. */
+  trail: THREE.Mesh;
+  trailMaterial: THREE.MeshBasicMaterial;
   age: number;
   ttl: number;
 }
@@ -134,6 +146,8 @@ export class BattleScene {
   private readonly entities = new Map<number, EntityVisual>();
   private readonly projectiles = new Map<number, ProjectileVisual>();
   private readonly effectVisuals = new Map<number, EffectVisual>();
+  /** Burnt-out vehicle hulls, keyed by the wreck effect id. */
+  private readonly wrecks = new Map<number, { object: THREE.Object3D; material: THREE.MeshStandardMaterial }>();
   private readonly pulses: PulseVisual[] = [];
   private readonly pulseRingGeometry = new THREE.RingGeometry(0.82, 1, 48);
   private readonly pulseDiscGeometry = new THREE.CircleGeometry(1, 48);
@@ -209,14 +223,18 @@ export class BattleScene {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(container.clientWidth, container.clientHeight);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    // Lift the exposure: the battlefield was reading almost black at the
+    // default camera height, which buried the unit silhouettes.
+    this.renderer.toneMappingExposure = 1.32;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.domElement.className = "battle-canvas";
     container.appendChild(this.renderer.domElement);
 
-    this.scene.background = new THREE.Color(0x0a0c0e);
-    this.scene.fog = new THREE.Fog(0x0a0c0e, 2600, 5200);
+    // Daylight sky rather than a near-black void, and fog that only reaches in
+    // at the map edges so the terrain keeps its colour.
+    this.scene.background = new THREE.Color(0x1b242a);
+    this.scene.fog = new THREE.Fog(0x1b242a, 3600, 7000);
 
     const aspect = Math.max(0.2, container.clientWidth / Math.max(1, container.clientHeight));
     this.camera = createBattleCamera(this.viewHeight, aspect);
@@ -224,11 +242,11 @@ export class BattleScene {
     this.target = new THREE.Vector3(initialTarget.x, 0, initialTarget.y);
     this.updateCameraTransform();
 
-    const ambient = new THREE.AmbientLight(0xb8b2a4, 0.55);
+    const ambient = new THREE.AmbientLight(0xc9c4b4, 0.78);
     this.scene.add(ambient);
-    const hemisphere = new THREE.HemisphereLight(0x9fb4cc, 0x4a3a28, 0.9);
+    const hemisphere = new THREE.HemisphereLight(0xbcd2e8, 0x5d4b34, 1.12);
     this.scene.add(hemisphere);
-    const sun = new THREE.DirectionalLight(0xffe0b0, 1.7);
+    const sun = new THREE.DirectionalLight(0xffe6bd, 2.0);
     // Real cast shadows give the low-poly battlefield depth; the old flat
     // black circles under each model read as stacked sprites.
     const mapWidth = map.width * map.tileSize;
@@ -247,7 +265,7 @@ export class BattleScene {
     sun.shadow.normalBias = 5;
     sun.shadow.camera.updateProjectionMatrix();
     this.scene.add(sun, sun.target);
-    const rim = new THREE.DirectionalLight(0x6f8fb5, 0.5);
+    const rim = new THREE.DirectionalLight(0x8fb0d4, 0.72);
     rim.position.set(800, 700, -900);
     this.scene.add(rim);
 
@@ -429,7 +447,51 @@ export class BattleScene {
     };
   }
 
+  /**
+   * Footprint of one entity on screen, in pixels. The real models are boxes
+   * and hulls, not discs, so picking tests the projected silhouette rect of the
+   * model (scaled from its unit radius) rather than a circular halo that could
+   * either overreach into a neighbour or shrink below the visible body.
+   */
+  pickRect(entity: EntityState): { left: number; right: number; top: number; bottom: number } | null {
+    const air = entity.category === "unit" && unitDefinition(entity.kind).domain === "air";
+    const centre = this.worldToScreen(entity.x, entity.y, air ? AIR_VISUAL_HEIGHT : entity.category === "building" ? 20 : 10);
+    const perPixel = (this.viewHeight / this.cameraZoom) / Math.max(1, this.container.clientHeight);
+    const radius = entity.radius;
+    const worldWidth = radius * (air ? 2.6 : entity.category === "building" ? 2.2 : 2.1);
+    const worldHeight = radius * (air ? 1.4 : 1.1) + (air ? AIR_VISUAL_HEIGHT * 0.3 : 16);
+    const halfWidth = worldWidth / perPixel / 2;
+    const halfHeight = worldHeight / perPixel / 2;
+    return {
+      left: centre.x - halfWidth,
+      right: centre.x + halfWidth,
+      top: centre.y - halfHeight,
+      bottom: centre.y + halfHeight
+    };
+  }
+
   pickEntity(clientX: number, clientY: number, entities: EntityState[], padding = 1): number | null {
+    // 1. A click inside a projected hull wins immediately. Among overlapping
+    //    hulls the nearest centre takes it, so a builder parked against a tank
+    //    stays individually clickable.
+    let hullId: number | null = null;
+    let hullScore = Infinity;
+    for (const entity of entities) {
+      const rect = this.pickRect(entity);
+      if (!rect) continue;
+      if (clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom) continue;
+      const air = entity.category === "unit" && unitDefinition(entity.kind).domain === "air";
+      const centre = this.worldToScreen(entity.x, entity.y, air ? AIR_VISUAL_HEIGHT : entity.category === "building" ? 20 : 10);
+      const score = Math.hypot(centre.x - clientX, centre.y - clientY) - (entity.category === "building" ? 6 : 0);
+      if (score < hullScore) {
+        hullScore = score;
+        hullId = entity.id;
+      }
+    }
+    if (hullId !== null) return hullId;
+
+    // 2. Near-miss tolerance: a tight halo (about half a hull) around the same
+    //    rect, so a click just outside a fast-moving tank still lands.
     let bestId: number | null = null;
     let bestScore = Infinity;
     for (const entity of entities) {
@@ -606,7 +668,24 @@ export class BattleScene {
 
     group.add(disc, ring);
     this.effectLayer.add(group);
-    this.pulses.push({ group, ring, ringMaterial, disc, discMaterial, age: 0, ttl: 0.9 });
+    // Snappy ping: a bright, quick double ring instead of a slow soft bloom.
+    // The second ring trails by 90 ms so the marker reads as a hard confirmation.
+    const trailMaterial = ringMaterial.clone();
+    const trail = new THREE.Mesh(this.pulseRingGeometry, trailMaterial);
+    trail.rotation.x = -Math.PI / 2;
+    trail.renderOrder = 13;
+    group.add(trail);
+    this.pulses.push({
+      group,
+      ring,
+      ringMaterial,
+      disc,
+      discMaterial,
+      trail,
+      trailMaterial,
+      age: 0,
+      ttl: 0.38
+    });
   }
 
   private updatePulses(dt: number): void {
@@ -614,15 +693,22 @@ export class BattleScene {
       const pulse = this.pulses[index];
       pulse.age += dt;
       const progress = Math.min(1, pulse.age / pulse.ttl);
-      const ease = 1 - Math.pow(1 - progress, 3);
-      pulse.ring.scale.setScalar(7 + ease * 44);
-      pulse.disc.scale.setScalar(3 + ease * 23);
-      pulse.ringMaterial.opacity = (1 - progress) * 0.95;
-      pulse.discMaterial.opacity = (1 - progress) * (1 - progress) * 0.24;
+      // Fast-out easing: most of the expansion happens in the first third, so
+      // the ping reads instantly instead of drifting outward for a second.
+      const ease = 1 - Math.pow(1 - progress, 4);
+      pulse.ring.scale.setScalar(6 + ease * 40);
+      pulse.ringMaterial.opacity = Math.pow(1 - progress, 1.6) * 1;
+      pulse.disc.scale.setScalar(2 + ease * 12);
+      pulse.discMaterial.opacity = Math.pow(1 - progress, 2.4) * 0.3;
+      const trailProgress = Math.max(0, Math.min(1, (pulse.age - 0.09) / pulse.ttl));
+      const trailEase = 1 - Math.pow(1 - trailProgress, 4);
+      pulse.trail.scale.setScalar(5 + trailEase * 30);
+      pulse.trailMaterial.opacity = pulse.age < 0.09 ? 0 : Math.pow(1 - trailProgress, 1.6) * 0.8;
       if (progress < 1) continue;
       this.effectLayer.remove(pulse.group);
       pulse.ringMaterial.dispose();
       pulse.discMaterial.dispose();
+      pulse.trailMaterial.dispose();
       this.pulses.splice(index, 1);
     }
   }
@@ -664,6 +750,7 @@ export class BattleScene {
       this.disposeRangeRing(id);
     }
 
+    this.syncWrecks(view);
     this.updateConstructionBeams(view);
     this.updateBuilderRepairBeams(view);
     this.updateRepairBeams(view);
@@ -1098,9 +1185,56 @@ export class BattleScene {
     for (const [id, visual] of this.projectiles) {
       if (alive.has(id)) continue;
       this.projectileLayer.remove(visual.mesh);
-      visual.mesh.geometry.dispose();
-      (visual.mesh.material as THREE.Material).dispose();
+      disposeGroup(visual.mesh, true);
       this.projectiles.delete(id);
+    }
+  }
+
+  /**
+   * Corpses. A destroyed unit leaves a charred hull lying at its final heading
+   * for several seconds, then it fades out. Wrecks never collide, never block
+   * vision and never accept clicks: they are scenery.
+   */
+  private syncWrecks(view: MatchView): void {
+    const seen = new Set<number>();
+    for (const effect of view.effects) {
+      if (effect.kind !== "wreck") continue;
+      seen.add(effect.id);
+      let wreck = this.wrecks.get(effect.id);
+      if (!wreck) {
+        const kind = (effect.modelKind ?? "builder") as UnitKind;
+        const model = createUnitModel(kind, TEAM_PALETTES[effect.team]);
+        // Burn it: single dark material, no team paint, no glow.
+        const charred = new THREE.MeshStandardMaterial({
+          color: 0x24211f,
+          roughness: 0.92,
+          metalness: 0.4,
+          transparent: true,
+          opacity: 1
+        });
+        model.traverse((child) => {
+          if (child instanceof THREE.Mesh) {
+            child.material = charred;
+            child.castShadow = false;
+            child.receiveShadow = true;
+          }
+        });
+        model.rotation.y = Math.PI / 2 - (effect.facing ?? 0);
+        model.scale.setScalar(0.92);
+        model.position.set(effect.x, 0, effect.y);
+        this.effectLayer.add(model);
+        wreck = { object: model, material: charred };
+        this.wrecks.set(effect.id, wreck);
+      }
+      // Hold full strength for most of the ttl, then fade in the last 2 s.
+      const fade = effect.ttl > 2 ? 1 : Math.max(0, effect.ttl / 2);
+      wreck.material.opacity = fade;
+    }
+    for (const [id, wreck] of this.wrecks) {
+      if (seen.has(id)) continue;
+      this.effectLayer.remove(wreck.object);
+      disposeGroup(wreck.object, true);
+      this.wrecks.delete(id);
     }
   }
 
@@ -1108,6 +1242,8 @@ export class BattleScene {
     const seen = new Set<number>();
     for (const effect of view.effects) {
       seen.add(effect.id);
+      // Wrecks are static corpses owned by the entity layer, not timed effects.
+      if (effect.kind === "wreck") continue;
       let visual = this.effectVisuals.get(effect.id);
       if (!visual) {
         const created = this.createEffectVisual(effect);
@@ -1119,11 +1255,15 @@ export class BattleScene {
       visual.age += dt;
       const t = Math.min(1, visual.age / Math.max(0.001, visual.ttl));
       if (visual.object instanceof THREE.PointLight) continue;
+      if (visual.blast) {
+        animateBlast(visual.blast, visual, t);
+        continue;
+      }
       const scale = visual.baseScale * (0.35 + t * 0.9);
       visual.object.scale.setScalar(scale);
       for (const material of visual.fade) {
         if (material instanceof THREE.MeshBasicMaterial || material instanceof THREE.LineBasicMaterial) {
-          material.opacity = Math.max(0, 1 - t) * (material === visual.fade[0] ? 1 : 1);
+          material.opacity = Math.max(0, 1 - t);
         }
       }
     }
@@ -1141,27 +1281,79 @@ export class BattleScene {
     const palette = TEAM_PALETTES[effect.team];
     switch (effect.kind) {
       case "explosion": {
-        const material = new THREE.MeshBasicMaterial({
-          color: 0xffb257,
+        // Layered blast: a hot core flash, a rolling fireball shell, a flat
+        // ground shockwave and a spray of embers. The old single icosahedron
+        // read as a floating orange blob, so every layer is now additive and
+        // scaled independently.
+        const group = new THREE.Group();
+        group.position.set(effect.x, 6, effect.y);
+
+        const flashMaterial = new THREE.MeshBasicMaterial({
+          color: 0xfff4d0,
+          transparent: true,
+          opacity: 1,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending
+        });
+        const flash = new THREE.Mesh(new THREE.SphereGeometry(1, 10, 8), flashMaterial);
+        flash.scale.setScalar(effect.radius * 0.34);
+        group.add(flash);
+
+        const fireMaterial = new THREE.MeshBasicMaterial({
+          color: 0xff8a2e,
+          transparent: true,
+          opacity: 0.62,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending
+        });
+        const fireball = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 1), fireMaterial);
+        fireball.position.y = effect.radius * 0.18;
+        fireball.scale.setScalar(effect.radius * 0.4);
+        group.add(fireball);
+
+        const ringMaterial = new THREE.MeshBasicMaterial({
+          color: 0xffd7a0,
+          transparent: true,
+          opacity: 0.8,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending
+        });
+        const ring = new THREE.Mesh(new THREE.RingGeometry(0.82, 1, 40), ringMaterial);
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.y = -4;
+        ring.scale.setScalar(effect.radius * 0.5);
+        group.add(ring);
+
+        const emberMaterial = new THREE.MeshBasicMaterial({
+          color: 0xffc46a,
           transparent: true,
           opacity: 0.9,
           depthWrite: false,
           blending: THREE.AdditiveBlending
         });
-        const mesh = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 1), material);
-        mesh.position.set(effect.x, effect.radius * 0.4 + 4, effect.y);
-        const ringMaterial = new THREE.MeshBasicMaterial({
-          color: 0xffe0a0,
-          transparent: true,
-          opacity: 0.7,
-          side: THREE.DoubleSide,
-          depthWrite: false
-        });
-        const ring = new THREE.Mesh(new THREE.RingGeometry(0.6, 0.9, 18), ringMaterial);
-        ring.rotation.x = -Math.PI / 2;
-        ring.position.y = -effect.radius * 0.4;
-        mesh.add(ring);
-        return { object: mesh, age: 0, ttl: 0.5, baseScale: effect.radius * 0.55, fade: [material, ringMaterial] };
+        const embers = new THREE.Group();
+        embers.name = "embers";
+        for (let index = 0; index < 10; index += 1) {
+          const angle = (index / 10) * Math.PI * 2 + (index % 3) * 0.21;
+          const ember = new THREE.Mesh(new THREE.TetrahedronGeometry(1, 0), emberMaterial);
+          ember.position.set(
+            Math.cos(angle) * effect.radius * 0.22,
+            6 + Math.sin(index * 1.7) * effect.radius * 0.14,
+            Math.sin(angle) * effect.radius * 0.22
+          );
+          ember.userData.direction = { x: Math.cos(angle), z: Math.sin(angle) };
+          embers.add(ember);
+        }
+        group.add(embers);
+        return {
+          object: group,
+          age: 0,
+          ttl: 0.62,
+          baseScale: 1,
+          fade: [flashMaterial, fireMaterial, ringMaterial, emberMaterial],
+          blast: { radius: effect.radius, flash, fireball, ring, embers }
+        };
       }
       case "muzzle": {
         const material = new THREE.MeshBasicMaterial({
@@ -1649,16 +1841,21 @@ export class BattleScene {
     this.entities.clear();
     for (const visual of this.projectiles.values()) {
       this.projectileLayer.remove(visual.mesh);
-      visual.mesh.geometry.dispose();
-      (visual.mesh.material as THREE.Material).dispose();
+      disposeGroup(visual.mesh, true);
     }
     this.projectiles.clear();
     for (const visual of this.effectVisuals.values()) disposeGroup(visual.object, true);
     this.effectVisuals.clear();
+    for (const wreck of this.wrecks.values()) {
+      this.effectLayer.remove(wreck.object);
+      disposeGroup(wreck.object, true);
+    }
+    this.wrecks.clear();
     for (const pulse of this.pulses) {
       this.effectLayer.remove(pulse.group);
       pulse.ringMaterial.dispose();
       pulse.discMaterial.dispose();
+      pulse.trailMaterial.dispose();
     }
     this.pulses.length = 0;
     this.pulseRingGeometry.dispose();
@@ -1803,11 +2000,80 @@ function createBeamMesh(color: number, capacity: number): THREE.InstancedMesh {
   return mesh;
 }
 
-function createProjectileMesh(projectile: Projectile, ownPalette: TeamPalette, team: TeamId): THREE.Mesh {
+/**
+ * Explosion timeline: the flash is gone in the first fifth, the fireball
+ * billows out and cools, the shockwave races outward flat on the ground, and
+ * the embers arc away under gravity.
+ */
+function animateBlast(
+  blast: NonNullable<EffectVisual["blast"]>,
+  visual: EffectVisual,
+  t: number
+): void {
+  const { radius } = blast;
+  const flashT = Math.min(1, t / 0.18);
+  blast.flash.scale.setScalar(radius * (0.34 + flashT * 0.42));
+  (blast.flash.material as THREE.MeshBasicMaterial).opacity = (1 - flashT) ** 2;
+
+  const ballT = Math.min(1, t / 0.75);
+  blast.fireball.scale.setScalar(radius * (0.32 + ballT * 0.72));
+  blast.fireball.position.y = radius * 0.18 + ballT * radius * 0.16;
+  (blast.fireball.material as THREE.MeshBasicMaterial).opacity = (1 - ballT) ** 1.5 * 0.7;
+
+  const ringT = Math.min(1, t / 0.6);
+  blast.ring.scale.setScalar(radius * (0.45 + ringT * 0.95));
+  (blast.ring.material as THREE.MeshBasicMaterial).opacity = (1 - ringT) ** 2 * 0.85;
+
+  const emberT = Math.min(1, t / 0.9);
+  const spread = radius * (0.2 + emberT * 0.9);
+  for (const ember of blast.embers.children) {
+    const direction = ember.userData.direction as { x: number; z: number } | undefined;
+    if (!direction) continue;
+    ember.position.x = direction.x * spread;
+    ember.position.z = direction.z * spread;
+    // Ballistic arc: up fast, then pulled back down.
+    ember.position.y = 6 + Math.sin(emberT * Math.PI) * radius * 0.55 - emberT * emberT * radius * 0.3;
+  }
+  const emberMaterial = (visual.fade[3] ?? null) as THREE.MeshBasicMaterial | null;
+  if (emberMaterial) emberMaterial.opacity = (1 - emberT) ** 1.4;
+}
+
+function createProjectileMesh(projectile: Projectile, ownPalette: TeamPalette, team: TeamId): THREE.Object3D {
   const palette = team === 0 ? TEAM_PALETTES[0] : TEAM_PALETTES[1];
   const color = team === 0 || team === 1 ? palette.glow : ownPalette.glow;
   const material = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false });
   switch (projectile.kind) {
+    case "flame": {
+      // Pressurised fire: a long additive tongue with a hot core. Fast travel
+      // plus a high fire rate make consecutive jets overlap into a stream.
+      const fire = new THREE.MeshBasicMaterial({
+        color: 0xff7a2a,
+        transparent: true,
+        opacity: 0.72,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      });
+      const flame = new THREE.Mesh(new THREE.ConeGeometry(7, 30, 7, 1, true), fire);
+      // ConeGeometry points +Y; aim it down +X so the projectile heading lines
+      // it up with the direction of travel.
+      flame.rotation.z = -Math.PI / 2;
+      const tongue = new THREE.Mesh(
+        new THREE.ConeGeometry(3.6, 16, 6, 1, true),
+        new THREE.MeshBasicMaterial({
+          color: 0xfff0b4,
+          transparent: true,
+          opacity: 0.85,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false
+        })
+      );
+      tongue.position.x = -6;
+      tongue.rotation.z = -Math.PI / 2;
+      flame.add(tongue);
+      const group = new THREE.Group();
+      group.add(flame);
+      return group;
+    }
     case "bullet": {
       return new THREE.Mesh(new THREE.BoxGeometry(16, 2, 2), material);
     }
