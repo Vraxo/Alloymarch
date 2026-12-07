@@ -13,6 +13,14 @@ export interface TerrainView {
   dispose: () => void;
 }
 
+interface GrassField {
+  mesh: THREE.InstancedMesh;
+  time: THREE.IUniform<number>;
+}
+
+/** Tufts per ground cell. ~28 gives continuous cover without hammering the GPU. */
+const GRASS_PER_TILE = 28;
+
 export function createTerrain(map: MatchMap): TerrainView {
   const group = new THREE.Group();
   const width = map.width * map.tileSize;
@@ -194,6 +202,11 @@ export function createTerrain(map: MatchMap): TerrainView {
   rockMesh.castShadow = true;
   group.add(rockMesh);
 
+  /* ---------------- grass ---------------- */
+
+  const grass = createGrassField(map, verdant);
+  if (grass) group.add(grass.mesh);
+
   /* ---------------- resource pools ---------------- */
 
   const poolPits = new THREE.Group();
@@ -276,7 +289,10 @@ export function createTerrain(map: MatchMap): TerrainView {
 
   return {
     group,
-    update: (dt: number) => updateWater?.(dt),
+    update: (dt: number) => {
+      updateWater?.(dt);
+      if (grass) grass.time.value = (grass.time.value + dt) % 1000;
+    },
     dispose: () => {
       group.traverse((object) => {
         const mesh = object as THREE.Mesh;
@@ -294,6 +310,187 @@ export function createTerrain(map: MatchMap): TerrainView {
       });
     }
   };
+}
+
+/**
+ * Instanced grass tufts: three crossed alpha-tested cards per tuft, tinted per
+ * instance and bent in the vertex shader. One draw call for the whole field;
+ * tufts never cast shadows (the sun's shadow map cannot resolve them) but do
+ * receive them.
+ */
+function createGrassField(map: MatchMap, verdant: boolean): GrassField | null {
+  if (typeof document === "undefined") return null;
+  let groundTiles = 0;
+  for (const terrain of map.terrain) {
+    if (terrain === TERRAIN_GROUND) groundTiles += 1;
+  }
+  if (groundTiles === 0) return null;
+
+  const texture = createGrassTexture();
+  if (!texture) return null;
+  const time: THREE.IUniform<number> = { value: 0 };
+  const material = new THREE.MeshStandardMaterial({
+    map: texture.color,
+    alphaMap: texture.alpha,
+    alphaTest: 0.42,
+    side: THREE.DoubleSide,
+    roughness: 0.92,
+    metalness: 0
+  });
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = time;
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nuniform float uTime;")
+      .replace(
+        "#include <begin_vertex>",
+        `#include <begin_vertex>
+        #ifdef USE_INSTANCING
+          float grassPhase = instanceMatrix[3].x * 0.085 + instanceMatrix[3].z * 0.062;
+          float grassBend = position.y * position.y;
+          transformed.x += (sin(uTime * 1.55 + grassPhase) * 0.16 + sin(uTime * 2.9 + grassPhase * 1.7) * 0.045) * grassBend;
+          transformed.z += cos(uTime * 1.2 + grassPhase * 0.8) * 0.07 * grassBend;
+        #endif`
+      );
+  };
+
+  const mesh = new THREE.InstancedMesh(createGrassGeometry(), material, groundTiles * GRASS_PER_TILE);
+  mesh.name = "grass-field";
+  mesh.instanceMatrix.setUsage(THREE.StaticDrawUsage);
+  mesh.receiveShadow = true;
+  mesh.castShadow = false;
+
+  const palettes = verdant
+    ? [0x7fa54f, 0x6f9846, 0x90b262, 0x5e853d, 0xa2ba6c]
+    : [0x8b9955, 0x798a49, 0x9da862, 0x6a7b3f, 0xaab06d];
+  const dummy = new THREE.Object3D();
+  const color = new THREE.Color();
+  let index = 0;
+  for (let ty = 0; ty < map.height; ty += 1) {
+    for (let tx = 0; tx < map.width; tx += 1) {
+      if (map.terrain[ty * map.width + tx] !== TERRAIN_GROUND) continue;
+      for (let tuft = 0; tuft < GRASS_PER_TILE; tuft += 1) {
+        // Inset the tuft centre by more than half its widest card, so grass on
+        // a shoreline never overhangs water or lava.
+        const localX = 0.13 + hash2(tx * 149 + tuft * 17, ty * 83 + 7) * 0.74;
+        const localZ = 0.13 + hash2(tx * 61 + 5, ty * 137 + tuft * 29) * 0.74;
+        const width = 8 + hash2(tx * 31 + tuft, ty * 43 + 11) * 7;
+        const height = 6 + hash2(tx * 73 + 3, ty * 29 + tuft * 19) * 8;
+        dummy.position.set((tx + localX) * map.tileSize, 0, (ty + localZ) * map.tileSize);
+        dummy.rotation.set(0, hash2(tx * 97 + tuft, ty * 59 + 23) * Math.PI * 2, 0);
+        dummy.scale.set(width, height, width);
+        dummy.updateMatrix();
+        mesh.setMatrixAt(index, dummy.matrix);
+        const hueShift = hash2(tx * 11 + tuft * 3, ty * 19 + 31);
+        color
+          .setHex(palettes[Math.floor(hash2(tx * 47 + tuft, ty * 71 + 37) * palettes.length)])
+          .offsetHSL((hueShift - 0.5) * 0.025, (hueShift - 0.5) * 0.16, (hash2(tx * 7 + tuft, ty * 89) - 0.5) * 0.18);
+        mesh.setColorAt(index, color);
+        index += 1;
+      }
+    }
+  }
+  mesh.count = index;
+  mesh.instanceMatrix.needsUpdate = true;
+  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  mesh.computeBoundingSphere();
+  return { mesh, time };
+}
+
+function createGrassGeometry(): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const normals: number[] = [];
+  const indices: number[] = [];
+  const planes = 3;
+  for (let plane = 0; plane < planes; plane += 1) {
+    const angle = (plane / planes) * Math.PI;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const base = positions.length / 3;
+    for (const [x, y, u, v] of [
+      [-0.5, 0, 0, 0],
+      [0.5, 0, 1, 0],
+      [0.5, 1, 1, 1],
+      [-0.5, 1, 0, 1]
+    ]) {
+      positions.push(x * cos, y, -x * sin);
+      uvs.push(u, v);
+      normals.push(sin, 0, cos);
+    }
+    indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
+  geometry.setIndex(indices);
+  return geometry;
+}
+
+function createGrassTexture(): { color: THREE.CanvasTexture; alpha: THREE.CanvasTexture } | null {
+  if (typeof document === "undefined") return null;
+  const size = 128;
+  const colorCanvas = document.createElement("canvas");
+  const alphaCanvas = document.createElement("canvas");
+  colorCanvas.width = alphaCanvas.width = size;
+  colorCanvas.height = alphaCanvas.height = size;
+  const colorContext = colorCanvas.getContext("2d");
+  const alphaContext = alphaCanvas.getContext("2d");
+  if (!colorContext || !alphaContext) return null;
+
+  colorContext.fillStyle = "#ffffff";
+  colorContext.fillRect(0, 0, size, size);
+  alphaContext.fillStyle = "#000000";
+  alphaContext.fillRect(0, 0, size, size);
+
+  for (const [context, mask] of [
+    [colorContext, false],
+    [alphaContext, true]
+  ] as const) {
+    context.lineCap = "round";
+    for (let blade = 0; blade < 20; blade += 1) {
+      const rootX = 8 + hash2(blade, 3) * 112;
+      const tipX = rootX + (hash2(blade, 7) - 0.5) * 46;
+      const tipY = 6 + hash2(blade, 11) * 58;
+      const controlX = rootX + (hash2(blade, 13) - 0.5) * 26;
+      const controlY = 40 + hash2(blade, 17) * 62;
+      if (mask) {
+        context.strokeStyle = "rgba(255, 255, 255, 1)";
+      } else {
+        const gradient = context.createLinearGradient(rootX, size, tipX, tipY);
+        gradient.addColorStop(0, "rgba(116, 132, 78, 0.95)");
+        gradient.addColorStop(0.55, "rgba(200, 216, 152, 0.99)");
+        gradient.addColorStop(1, "rgba(246, 249, 218, 1)");
+        context.strokeStyle = gradient;
+      }
+      context.lineWidth = 1.7 + hash2(blade, 19) * 1.8;
+      context.beginPath();
+      context.moveTo(rootX, size);
+      context.quadraticCurveTo(controlX, controlY, tipX, tipY);
+      context.stroke();
+      if (blade % 5 === 0) {
+        context.fillStyle = mask ? "rgba(255, 255, 255, 1)" : "rgba(232, 231, 178, 0.98)";
+        context.beginPath();
+        context.ellipse(tipX, tipY - 2, 1.6, 4.2, (tipX - controlX) * 0.01, 0, Math.PI * 2);
+        context.fill();
+      }
+    }
+  }
+
+  const color = new THREE.CanvasTexture(colorCanvas);
+  color.colorSpace = THREE.SRGBColorSpace;
+  color.wrapS = color.wrapT = THREE.ClampToEdgeWrapping;
+  color.minFilter = THREE.LinearMipmapLinearFilter;
+  color.magFilter = THREE.LinearFilter;
+  color.anisotropy = 4;
+
+  const alpha = new THREE.CanvasTexture(alphaCanvas);
+  alpha.colorSpace = THREE.NoColorSpace;
+  alpha.wrapS = alpha.wrapT = THREE.ClampToEdgeWrapping;
+  alpha.minFilter = THREE.LinearMipmapLinearFilter;
+  alpha.magFilter = THREE.LinearFilter;
+  alpha.anisotropy = 4;
+  return { color, alpha };
 }
 
 /**
