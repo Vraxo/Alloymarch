@@ -415,7 +415,7 @@ export class BattleScene {
     };
   }
 
-  pickEntity(clientX: number, clientY: number, entities: EntityState[]): number | null {
+  pickEntity(clientX: number, clientY: number, entities: EntityState[], padding = 1): number | null {
     let bestId: number | null = null;
     let bestScore = Infinity;
     for (const entity of entities) {
@@ -429,11 +429,12 @@ export class BattleScene {
       // Small support units (especially builders) were easy to miss because
       // their hull radius is tiny at normal zoom. Give every ground unit a
       // generous click halo while keeping structures and aircraft distinct.
-      const threshold = air
-        ? Math.max(36, this.entityScreenRadius(entity) * 2.6)
-        : entity.category === "building"
-          ? Math.max(28, this.entityScreenRadius(entity) * 1.1)
-          : Math.max(28, this.entityScreenRadius(entity) * 1.8);
+      const threshold =
+        (air
+          ? Math.max(36, this.entityScreenRadius(entity) * 2.6)
+          : entity.category === "building"
+            ? Math.max(28, this.entityScreenRadius(entity) * 1.1)
+            : Math.max(28, this.entityScreenRadius(entity) * 1.8)) * padding;
       if (distance > threshold) continue;
       // Engineers are the smallest models on the field; bias picking toward
       // them so a builder sharing a tank's silhouette stays clickable.

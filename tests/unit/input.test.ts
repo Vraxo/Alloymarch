@@ -4,22 +4,22 @@ import { BattleInput, type InputOptions } from "../../src/battle/input";
 import type { MouseScheme } from "../../src/app/controlSettings";
 import type { BattleScene } from "../../src/battle/render3d/battleScene";
 import type { BattleHud } from "../../src/battle/hud";
-import type { BuildingState, Command, EntityState, MatchMap, TeamId, UnitState } from "../../src/game/types";
+import type { BuildingState, Command, EntityState, MatchMap, TeamId, UnitKind, UnitState } from "../../src/game/types";
 import { createMap } from "../../src/game/map";
 
 function fakeMap(): MatchMap {
   return createMap(123, "dust-basin");
 }
 
-function builder(id: number, team: TeamId): UnitState {
+function builder(id: number, team: TeamId, kind: UnitKind = "builder", x = 300, y = 300): UnitState {
   return {
     category: "unit",
     id,
-    kind: "builder",
+    kind,
     ownerId: team,
     team,
-    x: 300,
-    y: 300,
+    x,
+    y,
     hp: 170,
     maxHp: 170,
     radius: 18,
@@ -30,8 +30,8 @@ function builder(id: number, team: TeamId): UnitState {
     order: { mode: "idle", targetId: null, goal: null, nextRepathAt: 0 },
     jobQueue: [],
     path: [],
-    prevX: 300,
-    prevY: 300,
+    prevX: x,
+    prevY: y,
     createdAt: 0,
     lastDamageAt: -99
   };
@@ -395,6 +395,65 @@ describe("battle input", () => {
     }
   });
 
+
+  it("keeps the command group selected when an enemy is clicked", () => {
+    const scout = builder(9, 0, "scout", 300, 300);
+    const enemy = builder(10, 1, "tank", 620, 320);
+    const game = harness([scout, enemy]);
+    try {
+      game.pick(9);
+      game.click("pointerdown", 300, 300);
+      game.click("pointerup", 300, 300);
+
+      game.pick(10);
+      game.click("pointerdown", 620, 320);
+      game.click("pointerup", 620, 320);
+      expect(game.selection.has(9)).toBe(true);
+      expect(game.selection.has(10)).toBe(false);
+      expect(game.issued).toHaveLength(0);
+    } finally {
+      game.cleanup();
+    }
+  });
+
+  it("orders a selected scout to attack a clicked enemy", () => {
+    const scout = builder(9, 0, "scout", 300, 300);
+    const enemy = builder(10, 1, "tank", 620, 320);
+    const game = harness([scout, enemy]);
+    try {
+      game.pick(9);
+      game.click("pointerdown", 300, 300);
+      game.click("pointerup", 300, 300);
+      expect(game.selection.has(9)).toBe(true);
+
+      game.pick(10);
+      game.rightClick(620, 320);
+      expect(game.issued).toEqual([
+        { playerId: 0, type: "attack", unitIds: [9], targetId: 10 }
+      ]);
+    } finally {
+      game.cleanup();
+    }
+  });
+
+  it("moves an unarmed engineer toward a clicked enemy instead of ignoring it", () => {
+    const engineer = builder(9, 0, "builder", 300, 300);
+    const enemy = builder(10, 1, "tank", 620, 320);
+    const game = harness([engineer, enemy]);
+    try {
+      game.pick(9);
+      game.click("pointerdown", 300, 300);
+      game.click("pointerup", 300, 300);
+
+      game.pick(10);
+      game.rightClick(620, 320);
+      expect(game.issued).toEqual([
+        { playerId: 0, type: "move", unitIds: [9], x: 620, y: 320 }
+      ]);
+    } finally {
+      game.cleanup();
+    }
+  });
 
   it("uses the right button for selection and the left for orders when swapped", () => {
     const unit = builder(9, 0);
