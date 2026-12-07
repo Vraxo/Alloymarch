@@ -37,12 +37,18 @@ export function createTerrain(map: MatchMap): TerrainView {
   // or orange bleeds through the shared shoreline vertices as a glowing halo.
   const waterBed = new THREE.Color(0x173029);
   const lavaBed = new THREE.Color(0x2e1c15);
+  const poolCenters = map.pools.map((pool) => ({
+    x: (pool.x + 0.5) * map.tileSize,
+    y: (pool.y + 0.5) * map.tileSize
+  }));
 
   for (let index = 0; index < position.count; index += 1) {
     const x = position.getX(index);
     const z = position.getZ(index);
-    const tx = Math.floor((x + width / 2) / map.tileSize);
-    const ty = Math.floor((z + height / 2) / map.tileSize);
+    const worldX = x + width / 2;
+    const worldZ = z + height / 2;
+    const tx = Math.floor(worldX / map.tileSize);
+    const ty = Math.floor(worldZ / map.tileSize);
     const terrain = map.terrain[Math.min(map.height - 1, Math.max(0, ty)) * map.width + Math.min(map.width - 1, Math.max(0, tx))];
     const noise = hash2(tx, ty);
     const color = new THREE.Color();
@@ -55,9 +61,22 @@ export function createTerrain(map: MatchMap): TerrainView {
       // banding read as giant shadows cast across the terrain.
       color.copy(sand).lerp(noise > 0.5 ? sandLight : sandDark, Math.abs(noise - 0.5) * 0.38);
     }
+    // Carve a shallow bowl into the ground itself instead of laying a dark
+    // decal over it. The extractor base spans the lip, so machinery reads as
+    // sitting over a genuine hole rather than a stacked sprite.
+    let dent = 0;
+    for (const center of poolCenters) {
+      const distance = Math.hypot(worldX - center.x, worldZ - center.y);
+      const reach = map.tileSize * 0.72;
+      if (distance < reach) {
+        dent = Math.max(dent, 12 * Math.pow(1 - distance / reach, 1.5));
+      }
+    }
+    if (dent > 0) position.setY(index, position.getY(index) - dent);
     colors.push(color.r, color.g, color.b);
   }
   geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+  geometry.computeVertexNormals();
 
   const groundDetail = createGroundDetail(map.theme === "ashen");
   if (groundDetail) {
@@ -84,6 +103,7 @@ export function createTerrain(map: MatchMap): TerrainView {
   );
   apron.rotation.x = -Math.PI / 2;
   apron.position.set(width / 2, -2.5, height / 2);
+  apron.receiveShadow = true;
   group.add(apron);
 
   /* ---------------- water and lava surfaces ---------------- */
@@ -169,25 +189,10 @@ export function createTerrain(map: MatchMap): TerrainView {
   rockMesh.castShadow = true;
   group.add(rockMesh);
 
-  /* ---------------- resource pools ---------------- */
-
-  const poolGroup = new THREE.Group();
-  poolGroup.name = "resource-dents";
-  const poolMaterial = new THREE.MeshStandardMaterial({
-    color: 0x090806,
-    roughness: 0.98,
-    metalness: 0.02,
-    flatShading: true,
-    side: THREE.DoubleSide
-  });
-  for (const anchor of map.pools) {
-    const size = map.tileSize;
-    const dent = new THREE.Mesh(createPoolDentGeometry(size * 0.68, anchor.x, anchor.y), poolMaterial);
-    dent.position.set((anchor.x + 0.5) * size, 0, (anchor.y + 0.5) * size);
-    dent.receiveShadow = true;
-    poolGroup.add(dent);
-  }
-  group.add(poolGroup);
+  /* ---------------- resource pools ----------------
+     The dark pool tiles are carved directly into the ground mesh above; there
+     is deliberately no second decal mesh hovering over the terrain.
+     ------------------------------------------------------------------ */
 
   /* ---------------- scattered debris ---------------- */
 
@@ -460,31 +465,6 @@ function createShoreFoam(maskCanvas: HTMLCanvasElement, maskData: ImageData): TH
   return texture;
 }
 
-
-/**
- * A shallow, irregular bowl. The centre sits just above the ground plane so it
- * reads as a dark dent without punching a hole in the terrain mesh or leaving
- * room for the light to catch a golden rim.
- */
-function createPoolDentGeometry(radius: number, seedX: number, seedY: number): THREE.BufferGeometry {
-  const segments = 18;
-  const positions: number[] = [0, 0.16, 0];
-  const indices: number[] = [];
-  for (let point = 0; point < segments; point += 1) {
-    const angle = (point / segments) * Math.PI * 2;
-    const wobble = 0.84 + hash2(seedX + point * 3, seedY + 17) * 0.22;
-    const r = radius * wobble;
-    positions.push(Math.cos(angle) * r, 0.95 + hash2(seedX + 31, seedY + point) * 0.2, Math.sin(angle) * r);
-  }
-  for (let point = 0; point < segments; point += 1) {
-    indices.push(0, 1 + point, 1 + ((point + 1) % segments));
-  }
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-  geometry.setIndex(indices);
-  geometry.computeVertexNormals();
-  return geometry;
-}
 
 function hash2(x: number, y: number): number {
   let value = Math.imul(x | 0, 374761393) ^ Math.imul(y | 0, 668265263);

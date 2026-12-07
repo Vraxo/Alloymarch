@@ -39,7 +39,6 @@ interface EntityVisual {
   group: THREE.Group;
   turret: THREE.Object3D | null;
   rotor: THREE.Object3D | null;
-  shadow: THREE.Object3D | null;
   category: "unit" | "building";
   team: TeamId;
   kind: string;
@@ -170,6 +169,8 @@ export class BattleScene {
     this.renderer.setSize(container.clientWidth, container.clientHeight);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.domElement.className = "battle-canvas";
     container.appendChild(this.renderer.domElement);
 
@@ -187,8 +188,24 @@ export class BattleScene {
     const hemisphere = new THREE.HemisphereLight(0x9fb4cc, 0x4a3a28, 0.9);
     this.scene.add(hemisphere);
     const sun = new THREE.DirectionalLight(0xffe0b0, 1.7);
-    sun.position.set(-900, 1500, 700);
-    this.scene.add(sun);
+    // Real cast shadows give the low-poly battlefield depth; the old flat
+    // black circles under each model read as stacked sprites.
+    const mapWidth = map.width * map.tileSize;
+    const mapHeight = map.height * map.tileSize;
+    sun.position.set(mapWidth / 2 - 900, 1500, mapHeight / 2 + 700);
+    sun.target.position.set(mapWidth / 2, 0, mapHeight / 2);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.camera.left = -2600;
+    sun.shadow.camera.right = 2600;
+    sun.shadow.camera.top = 2600;
+    sun.shadow.camera.bottom = -2600;
+    sun.shadow.camera.near = 100;
+    sun.shadow.camera.far = 3600;
+    sun.shadow.bias = -0.0006;
+    sun.shadow.normalBias = 5;
+    sun.shadow.camera.updateProjectionMatrix();
+    this.scene.add(sun, sun.target);
     const rim = new THREE.DirectionalLight(0x6f8fb5, 0.5);
     rim.position.set(800, 700, -900);
     this.scene.add(rim);
@@ -590,7 +607,6 @@ export class BattleScene {
     if (entity.category === "building") cloneModelMaterials(group);
     const turret = (group.getObjectByName("turret") ?? null) as THREE.Object3D | null;
     const rotor = (group.getObjectByName("rotor") ?? null) as THREE.Object3D | null;
-    const shadow = group.getObjectByName("shadow") ?? null;
     const buildMaterials = new Set<THREE.MeshStandardMaterial>();
     group.traverse((child) => {
       if (!(child instanceof THREE.Mesh)) return;
@@ -622,7 +638,6 @@ export class BattleScene {
       group,
       turret,
       rotor,
-      shadow,
       category: entity.category,
       team: entity.team,
       kind: entity.kind,
@@ -684,10 +699,6 @@ export class BattleScene {
     if (air) yOffset += Math.sin(this.elapsed * 3 + entity.id) * 3;
 
     visual.group.position.set(visual.x, yOffset, visual.y);
-    // Aircraft keep their shadow on the ground while the hull flies above the
-    // tallest structure.
-    if (air && visual.shadow) visual.shadow.position.y = 0.9 - yOffset;
-
     // Units turn their hull; structures keep a fixed base and rotate the turret.
     if (entity.category === "unit") {
       // Aircraft models are built nose-forward along +Z, ground hulls along +X.

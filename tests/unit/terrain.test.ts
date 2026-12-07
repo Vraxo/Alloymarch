@@ -32,19 +32,38 @@ describe("battlefield terrain", () => {
     }
   });
 
-  it("renders resource pools as dark, unlit ground dents", () => {
+  it("carves resource pools directly into the ground instead of stacking a decal", () => {
     const map = createMap(20261205, "dust-basin");
     const terrain = createTerrain(map);
     try {
-      const dents = terrain.group.getObjectByName("resource-dents") as THREE.Group;
-      expect(dents).toBeTruthy();
-      expect(dents.children).toHaveLength(map.pools.length);
-      for (const child of dents.children) {
-        const material = (child as THREE.Mesh).material as THREE.MeshStandardMaterial;
-        expect(material.emissive.getHex()).toBe(0);
-        expect(material.transparent).toBe(false);
-        expect(material.color.getHex()).toBeLessThan(0x222222);
+      const ground = terrain.group.children[0] as THREE.Mesh;
+      const geometry = ground.geometry as THREE.PlaneGeometry;
+      const position = geometry.getAttribute("position");
+      const color = geometry.getAttribute("color");
+      const width = map.width * map.tileSize;
+      const height = map.height * map.tileSize;
+      const pool = map.pools[0];
+      const centerX = (pool.x + 0.5) * map.tileSize;
+      const centerZ = (pool.y + 0.5) * map.tileSize;
+      let nearest = -1;
+      let nearestDistance = Infinity;
+      for (let index = 0; index < position.count; index += 1) {
+        const distance = Math.hypot(
+          position.getX(index) + width / 2 - centerX,
+          position.getZ(index) + height / 2 - centerZ
+        );
+        if (distance < nearestDistance) {
+          nearestDistance = distance;
+          nearest = index;
+        }
       }
+      expect(nearest).toBeGreaterThanOrEqual(0);
+      expect(nearestDistance).toBeLessThan(1);
+      expect(position.getY(nearest)).toBeLessThan(-8);
+      expect(color.getX(nearest)).toBeLessThan(0.2);
+      expect(color.getY(nearest)).toBeLessThan(0.2);
+      expect(color.getZ(nearest)).toBeLessThan(0.2);
+      expect(terrain.group.getObjectByName("resource-dents")).toBeUndefined();
     } finally {
       terrain.dispose();
     }
