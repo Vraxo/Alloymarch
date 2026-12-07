@@ -1,10 +1,11 @@
 import type { BuildingKind, BuildingState, Command, EntityState, UnitState, Vec2 } from "../game/types";
 import { buildingLevel } from "../content/buildings";
 import { unitDefinition } from "../content/units";
+import { canWeaponTarget } from "../game/combat";
 import { validatePlacement } from "../game/placement";
 import { AIR_VISUAL_HEIGHT, type BattleScene } from "./render3d/battleScene";
 import type { BattleHud } from "./hud";
-import type { MouseScheme } from "../app/controlSettings";
+import { mouseButtonLabels, type MouseScheme } from "../app/controlSettings";
 import { entityForSelection, renderableEntities, type MatchView } from "./viewState";
 
 /**
@@ -251,8 +252,18 @@ export class BattleInput {
     const pickedAny = id !== null ? candidates.find((entity) => entity.id === id) : undefined;
 
     // Enemy assets are inspection-only: a single click replaces the selection
-    // so the HUD can show owner, team colour, health and orders.
+    // so the HUD can show owner, team colour, health and orders. If the player
+    // already has troops selected, spell out the button that issues an attack
+    // so a selection click does not feel like a dead click.
     if (pickedAny && pickedAny.team !== view.viewerTeam) {
+      // Keep a live command group selected when the player clicks an enemy.
+      // Turning that click into an inspection would silently disarm the very
+      // order they are about to give; a hint names the correct button instead.
+      if (this.selectedUnits().length > 0) {
+        const labels = mouseButtonLabels(this.options.mouseScheme);
+        this.options.hud.showToast(`Enemy under cursor — ${labels.order.toLowerCase()} to attack.`);
+        return;
+      }
       this.applySelection(new Set([pickedAny.id]));
       return;
     }
@@ -417,7 +428,10 @@ export class BattleInput {
     }
 
     const candidates = this.viewEntities();
-    const targetId = this.options.scene.pickEntity(event.clientX, event.clientY, candidates);
+    // Order clicks get a wider halo than selection clicks: at close zoom the
+    // top of a tank's turret can sit well above its ground anchor, and a click
+    // that visibly lands on the hull must still count as that unit.
+    const targetId = this.options.scene.pickEntity(event.clientX, event.clientY, candidates, 1.85);
     const target = targetId !== null ? view.entities.get(targetId) ?? candidates.find((entity) => entity.id === targetId) : undefined;
 
     if (target) {
@@ -468,13 +482,28 @@ export class BattleInput {
         return;
       }
 
-      const combat = units.filter((unit) => unitDefinition(unit.kind).weapon);
+      const combat = units.filter((unit) => {
+        const weapon = unitDefinition(unit.kind).weapon;
+        return weapon ? canWeaponTarget(weapon, target) : false;
+      });
       if (combat.length > 0) {
         this.options.issue({
           playerId: view.viewerPlayerId,
           type: "attack",
           unitIds: combat.map((unit) => unit.id),
           targetId: target.id
+        });
+      }
+      // An engineer or a ground-only tank cannot shoot this target, but the
+      // click should still send it there instead of silently doing nothing.
+      const nonCombat = units.filter((unit) => !combat.includes(unit));
+      if (nonCombat.length > 0) {
+        this.options.issue({
+          playerId: view.viewerPlayerId,
+          type: "move",
+          unitIds: nonCombat.map((unit) => unit.id),
+          x: target.x,
+          y: target.y
         });
       }
       return;
