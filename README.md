@@ -50,7 +50,7 @@ GitHub Actions**. After that, every push to `main` (or a manual run of the
 | AI | Three difficulty profiles that use the same commands and the same validation as a human; probes early, expands, upgrades, and escalates into combined-arms waves |
 | Multiplayer | Server-authoritative 30 Hz matches, 15 Hz snapshots, quick match, six-character private rooms, practice-vs-AI on the server, 75-second reconnect window, surrender and results |
 | Battlefields | Four green Rusted Warfare-style theatres: Verdant Basin, Tidal Pass (fordable river), Ember Hollow (lava calderas ringed by rock) and Ashwater Delta (river plus lava fields). The playfield edge is a clean out-of-bounds line rather than a literal rock wall. |
-| Presentation | Three.js low-poly battlefield, a menu that runs a live AI-vs-AI skirmish through the real simulation and renderer, DOM command card with rendered structure snapshots, 2D HUD overlay with readable world health bars, animated organic fog, procedural WebAudio effects, sampled CC0 UI cues, Inter UI type with IBM Plex display/mono accents — no external art assets |
+| Presentation | Three.js low-poly battlefield with real cast shadows, a menu that runs a live AI-vs-AI skirmish through the real simulation and renderer, DOM command card with rendered structure snapshots, 2D HUD overlay with readable world health bars, animated organic fog, procedural WebAudio effects, sampled CC0 UI cues, Inter UI type with IBM Plex display/mono accents — no external art assets |
 
 The slice is deliberately 1v1. Naval, mech, experimental and superweapon production are outside its scope; the data tables leave room for them.
 

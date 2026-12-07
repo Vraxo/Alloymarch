@@ -38,8 +38,7 @@ describe("turret silhouette", () => {
 
   it("keeps the one-cell extractor silhouette inside its tile", () => {
     const extractor = createBuildingModel("extractor", TEAM_PALETTES[0]);
-    const shadow = extractor.getObjectByName("shadow");
-    if (shadow?.parent) shadow.parent.remove(shadow);
+    expect(extractor.getObjectByName("shadow")).toBeUndefined();
     const box = new THREE.Box3().setFromObject(extractor);
     const size = new THREE.Vector3();
     box.getSize(size);

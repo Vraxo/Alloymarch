@@ -102,21 +102,6 @@ function parts(
   return mesh;
 }
 
-function addShadow(group: THREE.Group, radius: number): void {
-  const material = new THREE.MeshBasicMaterial({
-    color: 0x000000,
-    transparent: true,
-    opacity: 0.24,
-    depthWrite: false
-  });
-  const mesh = new THREE.Mesh(new THREE.CircleGeometry(radius, 16), material);
-  mesh.name = "shadow";
-  mesh.rotation.x = -Math.PI / 2;
-  mesh.position.y = 0.6;
-  mesh.renderOrder = 1;
-  group.add(mesh);
-}
-
 function addTeamStripe(group: THREE.Group, palette: TeamPalette, width: number, z: number, y: number): void {
   parts(group, box(width, 1.4, 4), teamMaterial(palette), 0, y, z);
 }
@@ -142,7 +127,6 @@ export function createUnitModel(kind: UnitKind, palette: TeamPalette): THREE.Gro
       parts(group, box(12, 3, 3), metal, -14, 20, 0, { z: 0.15 });
       parts(group, box(20, 2, 20), dark, 0, 1.5, 0);
       addTeamStripe(group, palette, 12, 9, 9);
-      addShadow(group, 18);
       break;
     }
     case "scout": {
@@ -154,7 +138,6 @@ export function createUnitModel(kind: UnitKind, palette: TeamPalette): THREE.Gro
       }
       parts(group, box(4, 3, 4), glow, -10, 8, 0);
       addTeamStripe(group, palette, 10, 6, 8);
-      addShadow(group, 16);
       break;
     }
     case "tank": {
@@ -169,7 +152,6 @@ export function createUnitModel(kind: UnitKind, palette: TeamPalette): THREE.Gro
       turret.position.set(0, 13, 0);
       group.add(turret);
       addTeamStripe(group, palette, 16, 14, 9);
-      addShadow(group, 22);
       break;
     }
     case "hover-tank": {
@@ -183,7 +165,6 @@ export function createUnitModel(kind: UnitKind, palette: TeamPalette): THREE.Gro
       turret.position.set(0, 14, 0);
       group.add(turret);
       addTeamStripe(group, palette, 12, 12, 12);
-      addShadow(group, 20);
       break;
     }
     case "artillery": {
@@ -197,7 +178,6 @@ export function createUnitModel(kind: UnitKind, palette: TeamPalette): THREE.Gro
       turret.position.set(0, 12, 0);
       group.add(turret);
       addTeamStripe(group, palette, 14, 12, 8);
-      addShadow(group, 20);
       break;
     }
     case "heavy-tank": {
@@ -213,7 +193,6 @@ export function createUnitModel(kind: UnitKind, palette: TeamPalette): THREE.Gro
       turret.position.set(0, 15, 0);
       group.add(turret);
       addTeamStripe(group, palette, 20, 17, 10);
-      addShadow(group, 26);
       break;
     }
     case "laser-tank": {
@@ -227,7 +206,6 @@ export function createUnitModel(kind: UnitKind, palette: TeamPalette): THREE.Gro
       parts(turret, cylinder(1.6, 2.6, 22, 6), metal, 14, 3, 0, { z: Math.PI / 2 });
       turret.position.set(0, 13, 0);
       group.add(turret);
-      addShadow(group, 22);
       break;
     }
     case "missile-vehicle": {
@@ -242,7 +220,6 @@ export function createUnitModel(kind: UnitKind, palette: TeamPalette): THREE.Gro
       }
       launcher.position.set(0, 10, 0);
       group.add(launcher);
-      addShadow(group, 20);
       break;
     }
     case "combat-engineer": {
@@ -256,7 +233,6 @@ export function createUnitModel(kind: UnitKind, palette: TeamPalette): THREE.Gro
       parts(group, box(10, 3, 3), metal, -18, 24, 0);
       parts(group, box(12, 4, 12), glow, 0, 11, 0);
       addTeamStripe(group, palette, 10, 8, 20);
-      addShadow(group, 18);
       break;
     }
     case "gunship": {
@@ -274,7 +250,6 @@ export function createUnitModel(kind: UnitKind, palette: TeamPalette): THREE.Gro
       parts(group, cylinder(1.4, 1.4, 16, 6), dark, 0, 10, 14, { x: Math.PI / 2 });
       parts(group, box(6, 3, 6), glow, 0, 14, -13);
       addTeamStripe(group, palette, 10, 12, 18);
-      addShadow(group, 22);
       break;
     }
     case "bomber": {
@@ -296,7 +271,6 @@ export function createUnitModel(kind: UnitKind, palette: TeamPalette): THREE.Gro
         parts(group, new THREE.CircleGeometry(3, 6), glow, x, 13, 8.2);
       }
       parts(group, box(5, 4, 8), glow, 0, 16, -17);
-      addShadow(group, 26);
       break;
     }
     case "interceptor": {
@@ -315,7 +289,6 @@ export function createUnitModel(kind: UnitKind, palette: TeamPalette): THREE.Gro
       parts(group, box(4, 8, 10), dark, 0, 22, -6);
       parts(group, new THREE.CircleGeometry(3, 6), glow, 0, 18, -14);
       addTeamStripe(group, palette, 8, 6, 20);
-      addShadow(group, 20);
       break;
     }
     default:
@@ -357,7 +330,6 @@ export function createBuildingModel(kind: BuildingKind, palette: TeamPalette): T
         parts(group, box(18, 12, 28), dark, x, 60, 96);
         parts(group, cylinder(3, 3, 16, 6), glow, x, 66, 108, { x: -0.5 });
       }
-      addShadow(group, 180);
       break;
     }
     case "extractor": {
@@ -383,7 +355,6 @@ export function createBuildingModel(kind: BuildingKind, palette: TeamPalette): T
       parts(rig, cylinder(27, 31, 6, 10), dark, 0, 7, 0, { x: Math.PI / 2 });
       addTeamStripe(rig, palette, 36, 49, 14);
       group.add(rig);
-      addShadow(group, 30);
       break;
     }
     case "fabricator": {
@@ -397,7 +368,6 @@ export function createBuildingModel(kind: BuildingKind, palette: TeamPalette): T
         parts(group, box(16, 10, 16), metal, x, 20, z);
       }
       addTeamStripe(group, palette, 70, 56, 46);
-      addShadow(group, 84);
       break;
     }
     case "land-factory": {
@@ -414,7 +384,6 @@ export function createBuildingModel(kind: BuildingKind, palette: TeamPalette): T
         parts(group, box(200, 4, 16), metal, 0, 90, z);
       }
       addTeamStripe(group, palette, 120, 120, 40);
-      addShadow(group, 170);
       break;
     }
     case "air-factory": {
@@ -430,7 +399,6 @@ export function createBuildingModel(kind: BuildingKind, palette: TeamPalette): T
         parts(group, box(28, 40, 28), metal, x, 26, z);
         parts(group, box(20, 6, 20), team, x, 48, z);
       }
-      addShadow(group, 170);
       break;
     }
     case "turret": {
@@ -449,7 +417,6 @@ export function createBuildingModel(kind: BuildingKind, palette: TeamPalette): T
       }
       turret.position.set(0, 36, 0);
       group.add(turret);
-      addShadow(group, 44);
       break;
     }
     case "aa-turret": {
@@ -464,7 +431,6 @@ export function createBuildingModel(kind: BuildingKind, palette: TeamPalette): T
       }
       launcher.position.set(0, 32, 0);
       group.add(launcher);
-      addShadow(group, 40);
       break;
     }
     case "repair-bay": {
@@ -479,7 +445,6 @@ export function createBuildingModel(kind: BuildingKind, palette: TeamPalette): T
         parts(group, cylinder(3, 3, 50, 6), dark, x, 34, 40, { x: Math.PI / 2 });
       }
       addTeamStripe(group, palette, 90, 62, 30);
-      addShadow(group, 110);
       break;
     }
     case "laser-defense": {
@@ -496,7 +461,6 @@ export function createBuildingModel(kind: BuildingKind, palette: TeamPalette): T
       lens.position.set(0, 112, 0);
       group.add(lens);
       addTeamStripe(group, palette, 20, 0, 34);
-      addShadow(group, 46);
       break;
     }
     default:
