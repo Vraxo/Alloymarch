@@ -18,6 +18,7 @@ import { formatClock } from "../game/util";
 import { iconMarkup, type IconKey } from "./icons";
 import { buildingPreviewMarkup } from "./render3d/buildingPreview";
 import { toggleFullscreen } from "../app/fullscreen";
+import { loadMouseScheme, mouseButtonLabels } from "../app/controlSettings";
 
 /**
  * Battlefield HUD.
@@ -56,6 +57,7 @@ export class BattleHud {
   private readonly overlayContext: CanvasRenderingContext2D;
   private readonly topbar: HTMLElement;
   private readonly creditsValue: HTMLElement;
+  private readonly mouse = mouseButtonLabels(loadMouseScheme());
   private readonly alertList: HTMLElement;
   private readonly minimap: HTMLCanvasElement;
   private readonly minimapLabel: HTMLElement;
@@ -132,7 +134,7 @@ export class BattleHud {
     this.selectionBody = el(
       "div",
       "selection-body",
-      "Drag to select. Right-click to move, attack or set a rally point. Left-click empty ground to deselect. Click an enemy to inspect."
+      `Drag to select. ${this.mouse.order} to move, attack or set a rally point. ${this.mouse.select} empty ground to deselect. Click an enemy to inspect.`
     );
     selectionPanel.append(
       el("div", "panel-tag", "BATTALION"),
@@ -307,7 +309,7 @@ export class BattleHud {
       this.selectionHealth.classList.add("hidden");
       this.selectionTitle.style.color = "";
       this.selectionTitle.textContent = "NO SELECTION";
-      this.selectionBody.textContent = "Drag to select units. Right-click to move, attack or set a rally point. Left-click empty ground to deselect.";
+      this.selectionBody.textContent = `Drag to select units. ${this.mouse.order} to move, attack or set a rally point. ${this.mouse.select} empty ground to deselect.`;
       return;
     }
 
@@ -449,7 +451,7 @@ export class BattleHud {
         el("div", "inspection-copy", "Observation only — this asset cannot be commanded.")
       );
       this.commandGrid.appendChild(card);
-      this.commandFooter.textContent = "Select your own units to issue orders. Right-click an enemy to attack it.";
+      this.commandFooter.textContent = `Select your own units to issue orders. ${this.mouse.order} an enemy to attack it.`;
       return;
     }
 
@@ -559,7 +561,7 @@ export class BattleHud {
         const progress = 1 - factory.upgrade.remaining / factory.upgrade.total;
         this.commandFooter.textContent = `Upgrading to tier ${factory.upgrade.targetLevel} — ${Math.round(progress * 100)}%`;
       } else {
-        this.commandFooter.textContent = "Right-click the battlefield to set the destination for new units. Click a queued unit to refund it.";
+        this.commandFooter.textContent = `${this.mouse.order} the battlefield to set the destination for new units. Click a queued unit to refund it.`;
       }
       return;
     }
@@ -573,7 +575,7 @@ export class BattleHud {
     const hint = el(
       "div",
       "placement-copy",
-      "Right-click to move, attack or set a rally · Left-click empty ground or Esc to deselect · Double-click selects a type · A + click attack-moves"
+      `${this.mouse.order} to move, attack or set a rally · ${this.mouse.select} empty ground or Esc to deselect · Double-click selects a type · A + click attack-moves`
     );
     this.commandGrid.appendChild(hint);
     if (selected.length === 0) {

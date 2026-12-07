@@ -4,6 +4,7 @@ import { unitDefinition } from "../content/units";
 import { validatePlacement } from "../game/placement";
 import { AIR_VISUAL_HEIGHT, type BattleScene } from "./render3d/battleScene";
 import type { BattleHud } from "./hud";
+import type { MouseScheme } from "../app/controlSettings";
 import { entityForSelection, renderableEntities, type MatchView } from "./viewState";
 
 /**
@@ -23,6 +24,7 @@ export interface InputOptions {
   issue: (command: Command) => void;
   isOnline: boolean;
   edgeScroll: boolean;
+  mouseScheme: MouseScheme;
   onTogglePause: () => void;
   onMute: () => void;
   onFocusAlert: () => void;
@@ -119,12 +121,31 @@ export class BattleInput {
       return;
     }
 
-    if (event.button === 0) {
-      if (this.options.getPlacement()) {
+    const leftOrders = this.options.mouseScheme === "left-orders";
+    const selectionButton = leftOrders ? 2 : 0;
+    const orderButton = leftOrders ? 0 : 2;
+
+    if (this.options.getPlacement()) {
+      if (event.button === 0) {
         this.placeStructure(event);
         this.dragging = null;
-        return;
+      } else if (event.button === 2) {
+        this.options.setPlacement(null);
+        this.options.scene.setPlacement(null);
       }
+      return;
+    }
+
+    // Attack-move stays usable from either button once armed, so it does not
+    // change meaning when the player swaps selection and orders.
+    if (this.attackMoveArmed && (event.button === 0 || event.button === 2) && world) {
+      this.attackMoveArmed = false;
+      this.canvas.classList.remove("attack-cursor");
+      this.issueAttackMove(world);
+      return;
+    }
+
+    if (event.button === selectionButton) {
       const rect = this.hostRect();
       this.dragging = {
         x: event.clientX - rect.left,
@@ -136,12 +157,7 @@ export class BattleInput {
       return;
     }
 
-    if (event.button === 2) {
-      if (this.options.getPlacement()) {
-        this.options.setPlacement(null);
-        this.options.scene.setPlacement(null);
-        return;
-      }
+    if (event.button === orderButton) {
       this.handleContextOrder(event, world);
       void view;
     }
@@ -176,21 +192,14 @@ export class BattleInput {
       this.panning = null;
       return;
     }
-    if (event.button !== 0 || !this.dragging) return;
+    const selectionButton = this.options.mouseScheme === "left-orders" ? 2 : 0;
+    if (event.button !== selectionButton || !this.dragging) return;
     const rect = this.hostRect();
     const endX = event.clientX - rect.left;
     const endY = event.clientY - rect.top;
     const start = this.dragging;
     this.dragging = null;
     this.options.hud.setDragRect(null);
-
-    if (!start.moved && this.attackMoveArmed) {
-      const world = this.options.scene.screenToWorld(event.clientX, event.clientY);
-      this.attackMoveArmed = false;
-      this.canvas.classList.remove("attack-cursor");
-      if (world) this.issueAttackMove(world);
-      return;
-    }
 
     if (start.moved) {
       this.boxSelect(start.x, start.y, endX, endY, start.additive);
@@ -662,7 +671,7 @@ export class BattleInput {
   private armAttackMove(): void {
     this.attackMoveArmed = true;
     this.canvas.classList.add("attack-cursor");
-    this.options.hud.showToast("Attack-move: left-click a target area (or double right-click).");
+    this.options.hud.showToast("Attack-move: click a target area (or double-click the order button).");
   }
 
   private stopSelected(): void {

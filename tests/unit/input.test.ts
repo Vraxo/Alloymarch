@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 import { BattleInput, type InputOptions } from "../../src/battle/input";
+import type { MouseScheme } from "../../src/app/controlSettings";
 import type { BattleScene } from "../../src/battle/render3d/battleScene";
 import type { BattleHud } from "../../src/battle/hud";
 import type { BuildingState, Command, EntityState, MatchMap, TeamId, UnitState } from "../../src/game/types";
@@ -64,7 +65,7 @@ function unfinishedBuilding(id: number, team: TeamId, hp: number, built: boolean
   };
 }
 
-function harness(units: EntityState[]) {
+function harness(units: EntityState[], mouseScheme: MouseScheme = "right-orders") {
   const host = document.createElement("div");
   document.body.appendChild(host);
   host.getBoundingClientRect = () =>
@@ -137,6 +138,7 @@ function harness(units: EntityState[]) {
     issue: (command) => issued.push(command),
     isOnline: false,
     edgeScroll: false,
+    mouseScheme,
     onTogglePause: () => undefined,
     onMute: () => undefined,
     onFocusAlert: () => undefined
@@ -164,6 +166,10 @@ function harness(units: EntityState[]) {
     clickShift,
     rightClick(x: number, y: number) {
       clickButton("pointerdown", x, y, 2);
+    },
+    rightClickFull(x: number, y: number) {
+      clickButton("pointerdown", x, y, 2);
+      clickButton("pointerup", x, y, 2);
     },
     cleanup() {
       input.dispose();
@@ -384,6 +390,28 @@ describe("battle input", () => {
       game.canvas.dispatchEvent(new MouseEvent("pointermove", { button: 0, clientX: 400, clientY: 360, bubbles: true }));
       game.click("pointerup", 400, 360);
       expect(game.issued).toHaveLength(0);
+    } finally {
+      game.cleanup();
+    }
+  });
+
+
+  it("uses the right button for selection and the left for orders when swapped", () => {
+    const unit = builder(9, 0);
+    const game = harness([unit], "left-orders");
+    try {
+      game.pick(9);
+      game.rightClickFull(400, 300);
+      expect(game.selection.has(9)).toBe(true);
+      expect(game.issued).toHaveLength(0);
+
+      game.pick(null);
+      game.click("pointerdown", 640, 420);
+      game.click("pointerup", 640, 420);
+      expect(game.issued).toEqual([{ playerId: 0, type: "move", unitIds: [9], x: 640, y: 420, attackMove: false }]);
+
+      game.rightClickFull(700, 460);
+      expect(game.selection.size).toBe(0);
     } finally {
       game.cleanup();
     }
