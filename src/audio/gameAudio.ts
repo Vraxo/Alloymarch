@@ -308,7 +308,7 @@ export class GameAudio {
     else if (event.type === "building-ready" && event.ownerId === ownPlayerId) this.play("chime");
     else if (event.type === "upgrade-ready" && event.ownerId === ownPlayerId) this.play("chime");
     else if (event.type === "entity-destroyed") this.play("explosion");
-    else if (event.type === "command-rejected") this.play("alarm");
+    else if (event.type === "command-rejected" && event.ownerId === ownPlayerId) this.play("alarm");
   }
 
   dispose(): void {

@@ -222,43 +222,15 @@ export function createTerrain(map: MatchMap): TerrainView {
     ...(pitDetail ? { map: pitDetail, bumpMap: pitDetail, bumpScale: 1.8 } : {})
   });
   for (const anchor of map.pools) {
-    const pit = new THREE.Mesh(createPoolPitGeometry(map.tileSize * 0.475, anchor.x, anchor.y), pitMaterial);
+    const pit = new THREE.Mesh(createPoolPitGeometry(map.tileSize * 0.475), pitMaterial);
     pit.position.set((anchor.x + 0.5) * map.tileSize, 0, (anchor.y + 0.5) * map.tileSize);
     pit.receiveShadow = true;
     poolPits.add(pit);
   }
   group.add(poolPits);
 
-  // Broken spoil around the lip sells the excavation and breaks the perfect
-  // circular silhouette without pasting a sprite on the ground.
-  const poolRubble = new THREE.InstancedMesh(rockGeometry, rockMaterial, Math.max(1, map.pools.length * 7));
-  poolRubble.name = "resource-spoil";
-  let rubbleCount = 0;
-  for (const anchor of map.pools) {
-    for (let shard = 0; shard < 7; shard += 1) {
-      const angle = (shard / 7) * Math.PI * 2 + hash2(anchor.x + shard, anchor.y + 41) * 0.65;
-      const size = 2.5 + hash2(anchor.x + shard * 5, anchor.y + 7) * 2.4;
-      // Keep every shard inside the pool cell, including its own radius.
-      const radius = Math.min(
-        map.tileSize * (0.34 + hash2(anchor.y + shard, anchor.x) * 0.1),
-        map.tileSize / 2 - size * 1.2
-      );
-      positionVector.set(
-        (anchor.x + 0.5) * map.tileSize + Math.cos(angle) * radius,
-        size * 0.35,
-        (anchor.y + 0.5) * map.tileSize + Math.sin(angle) * radius
-      );
-      quaternion.setFromEuler(new THREE.Euler(hash2(anchor.x, anchor.y) * 0.5, angle, 0));
-      scale.set(size, size * 0.55, size);
-      matrix.compose(positionVector, quaternion, scale);
-      poolRubble.setMatrixAt(rubbleCount++, matrix);
-    }
-  }
-  poolRubble.count = rubbleCount;
-  poolRubble.instanceMatrix.needsUpdate = true;
-  poolRubble.castShadow = true;
-  poolRubble.receiveShadow = true;
-  group.add(poolRubble);
+  // No spoil heaps around the lip: each pool is a clean, perfect hexagon cut
+  // into the ground, matching the hexagon on the minimap.
 
   /* ---------------- scattered debris ---------------- */
 
@@ -764,30 +736,27 @@ function createShoreFoam(maskCanvas: HTMLCanvasElement, maskData: ImageData): TH
 
 
 /**
- * Irregular excavated pit. The outer lip overlaps the hole cut in the ground,
- * then four rings step down to a dark floor. The extractor base covers the
- * centre, leaving a readable lip and wall around it.
+ * Perfect hexagonal pit: five concentric six-sided rings stepping down to a
+ * dark floor, every vertex exactly on its ring radius so the silhouette is a
+ * true hexagon. The outer lip overlaps the hexagon cut in the ground; the
+ * extractor rig covers the centre, leaving a readable lip around it.
  */
-function createPoolPitGeometry(radius: number, seedX: number, seedY: number): THREE.BufferGeometry {
+function createPoolPitGeometry(radius: number): THREE.BufferGeometry {
   const segments = 6;
   const rings = [
-    { radius: 1, y: 0.7, color: new THREE.Color(0x6c6255), seed: 11 },
-    { radius: 0.82, y: 0.15, color: new THREE.Color(0x4b4134), seed: 23 },
-    { radius: 0.62, y: -5.2, color: new THREE.Color(0x2a2218), seed: 37 },
-    { radius: 0.42, y: -8.2, color: new THREE.Color(0x15110c), seed: 53 },
-    { radius: 0.16, y: -9.1, color: new THREE.Color(0x080604), seed: 71 }
+    { radius: 1, y: 0.7, color: new THREE.Color(0x6c6255) },
+    { radius: 0.82, y: 0.15, color: new THREE.Color(0x4b4134) },
+    { radius: 0.62, y: -5.2, color: new THREE.Color(0x2a2218) },
+    { radius: 0.42, y: -8.2, color: new THREE.Color(0x15110c) },
+    { radius: 0.16, y: -9.1, color: new THREE.Color(0x080604) }
   ];
   const positions: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];
-  for (const [ringIndex, ring] of rings.entries()) {
+  for (const ring of rings) {
     for (let point = 0; point < segments; point += 1) {
       const angle = (point / segments) * Math.PI * 2;
-      const wobble =
-        ringIndex === 0
-          ? 0.96 + hash2(seedX + ring.seed + point, seedY + ringIndex * 13) * 0.08
-          : 0.88 + hash2(seedX + ring.seed + point, seedY + ringIndex * 13) * 0.2;
-      const r = radius * ring.radius * wobble;
+      const r = radius * ring.radius;
       positions.push(Math.cos(angle) * r, ring.y, Math.sin(angle) * r);
       colors.push(ring.color.r, ring.color.g, ring.color.b);
     }

@@ -1,4 +1,4 @@
-import type { BuildingDefinition, BuildingKind } from "../game/types";
+import type { BuildingDefinition, BuildingKind, BuildingLevel } from "../game/types";
 
 /**
  * Declarative building roster. Each entry describes every upgrade level, so
@@ -115,7 +115,8 @@ export const BUILDING_DEFINITIONS: Record<BuildingKind, BuildingDefinition> = {
   turret: {
     kind: "turret",
     name: "Turret",
-    description: "Ground defence gun with one barrel. Upgrade fits a twin cannon, adding range, damage and armour.",
+    description:
+      "Ground defence gun. Fit the twin-cannon Gun 2, the three-barrel Gun 3, a long-range Artillery mount, or a short-range Fire projector.",
     cost: 600,
     buildTime: 10,
     footprint: { w: 2, h: 2 },
@@ -137,18 +138,72 @@ export const BUILDING_DEFINITIONS: Record<BuildingKind, BuildingDefinition> = {
         }
       },
       {
-        hp: 1500,
+        name: "Gun 2",
+        hp: 1250,
         vision: 470,
         upgradeCost: 900,
-        upgradeTime: 18,
+        upgradeTime: 16,
         weapon: {
-          damage: 40,
+          damage: 22,
           damageType: "bullet",
-          range: 360,
-          cooldown: 0.4,
+          range: 345,
+          cooldown: 0.25,
+          projectile: "bullet",
+          projectileSpeed: 1050,
+          targets: "ground"
+        }
+      },
+      {
+        name: "Gun 3",
+        hp: 1550,
+        vision: 500,
+        upgradeCost: 1700,
+        upgradeTime: 26,
+        requires: 2,
+        weapon: {
+          damage: 26,
+          damageType: "bullet",
+          range: 415,
+          cooldown: 0.21,
           projectile: "bullet",
           projectileSpeed: 1100,
           targets: "ground"
+        }
+      },
+      {
+        name: "Artillery",
+        hp: 1400,
+        vision: 540,
+        upgradeCost: 2200,
+        upgradeTime: 30,
+        requires: 1,
+        weapon: {
+          damage: 95,
+          damageType: "cannon",
+          range: 720,
+          cooldown: 3.2,
+          projectile: "shell",
+          projectileSpeed: 640,
+          targets: "ground",
+          splashRadius: 70
+        }
+      },
+      {
+        name: "Fire",
+        hp: 1300,
+        vision: 460,
+        upgradeCost: 1500,
+        upgradeTime: 22,
+        requires: 1,
+        weapon: {
+          damage: 6,
+          damageType: "cannon",
+          range: 190,
+          cooldown: 0.08,
+          projectile: "shell",
+          projectileSpeed: 520,
+          targets: "ground",
+          splashRadius: 46
         }
       }
     ]
@@ -233,6 +288,31 @@ export function buildingLevel(kind: BuildingKind, level: number) {
   const def = BUILDING_DEFINITIONS[kind];
   const index = Math.min(Math.max(level, 1), def.levels.length) - 1;
   return def.levels[index];
+}
+
+export interface AvailableUpgrade {
+  /** 1-based level this upgrade installs. */
+  level: number;
+  entry: BuildingLevel;
+}
+
+/**
+ * Upgrades that may be started from `currentLevel`, in table order. A tier is
+ * reachable when its `requires` (default: the previous tier) matches the
+ * installed level, so linear rosters list exactly one option while branch
+ * rosters (the turret) list every open path.
+ */
+export function availableUpgrades(kind: BuildingKind, currentLevel: number): AvailableUpgrade[] {
+  const def = BUILDING_DEFINITIONS[kind];
+  const options: AvailableUpgrade[] = [];
+  def.levels.forEach((entry, index) => {
+    const level = index + 1;
+    if (level === currentLevel) return;
+    if (!entry.upgradeCost || !entry.upgradeTime) return;
+    if ((entry.requires ?? level - 1) !== currentLevel) return;
+    options.push({ level, entry });
+  });
+  return options;
 }
 
 export const BUILDING_KINDS = Object.keys(BUILDING_DEFINITIONS) as BuildingKind[];

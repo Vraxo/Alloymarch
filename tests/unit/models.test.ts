@@ -16,6 +16,14 @@ function barrelState(group: THREE.Group): { single: boolean; twin: number } {
   return { single, twin };
 }
 
+function countVisible(group: THREE.Group, name: string): number {
+  let count = 0;
+  group.traverse((child) => {
+    if (child.name === name && child.visible) count += 1;
+  });
+  return count;
+}
+
 describe("turret silhouette", () => {
   it("starts with a single barrel", () => {
     const turret = createBuildingModel("turret", TEAM_PALETTES[0]);
@@ -28,6 +36,23 @@ describe("turret silhouette", () => {
     expect(barrelState(turret)).toEqual({ single: false, twin: 2 });
     applyBuildingLevelVisuals(turret, 1);
     expect(barrelState(turret)).toEqual({ single: true, twin: 0 });
+  });
+
+  it("adds the third tube on Gun 3 and swaps mounts for Artillery and Fire", () => {
+    const turret = createBuildingModel("turret", TEAM_PALETTES[0]);
+
+    applyBuildingLevelVisuals(turret, 3);
+    expect(countVisible(turret, "barrel-centre")).toBe(1);
+    expect(barrelState(turret)).toEqual({ single: false, twin: 2 });
+
+    applyBuildingLevelVisuals(turret, 4);
+    expect(countVisible(turret, "barrel-arty")).toBe(1);
+    expect(barrelState(turret)).toEqual({ single: false, twin: 0 });
+    expect(countVisible(turret, "barrel-centre")).toBe(0);
+
+    applyBuildingLevelVisuals(turret, 5);
+    expect(countVisible(turret, "barrel-flame")).toBe(1);
+    expect(countVisible(turret, "barrel-arty")).toBe(0);
   });
 
   it("leaves structures without barrel parts untouched", () => {
