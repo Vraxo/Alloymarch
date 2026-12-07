@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { applyCommand, validateCommand } from "../../src/game/commands";
 import { createMatch, stepMatch } from "../../src/game/match";
-import { buildingDefinition } from "../../src/content/buildings";
+import { buildingDefinition, buildingLevel } from "../../src/content/buildings";
+import { createBuildingEntity } from "../../src/game/structures";
 import { unitDefinition } from "../../src/content/units";
 import { SIM_HZ } from "../../src/game/constants";
 import { type BuildingState, type MatchState, type UnitState } from "../../src/game/types";
@@ -377,5 +378,111 @@ describe("construction rules", () => {
     )!;
     const result = applyCommand(game.state, { playerId: 0, type: "produce", buildingId: extractor.id, unitKind: "builder" });
     expect(result.ok).toBe(false);
+  });
+});
+
+describe("turret upgrade tree", () => {
+  function builtTurret(game: ReturnType<typeof createMatch>): BuildingState {
+    const turret = createBuildingEntity(game.state, 0, "turret", 24, 24);
+    turret.built = true;
+    turret.buildProgress = 1;
+    turret.hp = turret.maxHp;
+    game.state.entities.push(turret);
+    return turret;
+  }
+
+  it("opens Gun 2, Artillery and Fire from the base, and Gun 3 only after Gun 2", () => {
+    const game = match();
+    const turret = builtTurret(game);
+
+    expect(validateCommand(game.state, { playerId: 0, type: "upgrade", buildingId: turret.id, targetLevel: 2 })).toBeNull();
+    expect(validateCommand(game.state, { playerId: 0, type: "upgrade", buildingId: turret.id, targetLevel: 4 })).toBeNull();
+    expect(validateCommand(game.state, { playerId: 0, type: "upgrade", buildingId: turret.id, targetLevel: 5 })).toBeNull();
+    // Gun 3 hangs off Gun 2, not the base mount.
+    expect(validateCommand(game.state, { playerId: 0, type: "upgrade", buildingId: turret.id, targetLevel: 3 })).toMatch(
+      /prerequisite/i
+    );
+
+    // Install Gun 2, then confirm Gun 3 unlocks while the side grades close.
+    expect(
+      applyCommand(game.state, { playerId: 0, type: "upgrade", buildingId: turret.id, targetLevel: 2 }).ok
+    ).toBe(true);
+    for (let tick = 0; tick < SIM_HZ * 18; tick += 1) stepMatch(game);
+    expect(turret.level).toBe(2);
+    expect(
+      validateCommand(game.state, { playerId: 0, type: "upgrade", buildingId: turret.id, targetLevel: 3 })
+    ).toBeNull();
+    expect(validateCommand(game.state, { playerId: 0, type: "upgrade", buildingId: turret.id, targetLevel: 4 })).toMatch(
+      /prerequisite/i
+    );
+  });
+
+  it("changes the weapon profile for each mount", () => {
+    const game = match();
+    const turret = builtTurret(game);
+    const base = buildingLevel("turret", 1).weapon!;
+    expect(base.cooldown).toBe(0.5);
+
+    applyCommand(game.state, { playerId: 0, type: "upgrade", buildingId: turret.id, targetLevel: 2 });
+    for (let tick = 0; tick < SIM_HZ * 18; tick += 1) stepMatch(game);
+    const gun2 = buildingLevel("turret", turret.level).weapon!;
+    // Two barrels firing alternately: double the base rate at base damage.
+    expect(gun2.cooldown).toBeCloseTo(base.cooldown / 2, 5);
+    expect(gun2.range).toBeGreaterThan(base.range);
+
+    applyCommand(game.state, { playerId: 0, type: "upgrade", buildingId: turret.id, targetLevel: 3 });
+    for (let tick = 0; tick < SIM_HZ * 28; tick += 1) stepMatch(game);
+    const gun3 = buildingLevel("turret", turret.level).weapon!;
+    expect(gun3.range).toBeGreaterThan(gun2.range);
+
+    const artilleryGame = match();
+    const arty = builtTurret(artilleryGame);
+    applyCommand(artilleryGame.state, { playerId: 0, type: "upgrade", buildingId: arty.id, targetLevel: 4 });
+    for (let tick = 0; tick < SIM_HZ * 32; tick += 1) stepMatch(artilleryGame);
+    const artillery = buildingLevel("turret", arty.level).weapon!;
+    expect(artillery.cooldown).toBeGreaterThan(base.cooldown);
+    expect(artillery.range).toBeGreaterThan(gun3.range);
+    expect(artillery.damage).toBeGreaterThan(base.damage * 3);
+    expect(artillery.splashRadius).toBeGreaterThan(0);
+
+    const fireGame = match();
+    const flame = builtTurret(fireGame);
+    applyCommand(fireGame.state, { playerId: 0, type: "upgrade", buildingId: flame.id, targetLevel: 5 });
+    for (let tick = 0; tick < SIM_HZ * 24; tick += 1) stepMatch(fireGame);
+    const fire = buildingLevel("turret", flame.level).weapon!;
+    expect(fire.cooldown).toBeLessThan(base.cooldown);
+    expect(fire.range).toBeLessThan(base.range);
+    expect(fire.splashRadius).toBeGreaterThan(0);
+  });
+
+  it("charges the chosen upgrade and refunds it in full when cancelled", () => {
+    const game = match();
+    const turret = builtTurret(game);
+    const player = game.state.players[0];
+    const before = player.credits;
+    const cost = buildingDefinition("turret").levels[3].upgradeCost!;
+
+    expect(
+      applyCommand(game.state, { playerId: 0, type: "upgrade", buildingId: turret.id, targetLevel: 4 }).ok
+    ).toBe(true);
+    expect(player.credits).toBe(before - cost);
+    expect(turret.upgrade?.cost).toBe(cost);
+
+    const cancel = applyCommand(game.state, { playerId: 0, type: "cancel-upgrade", buildingId: turret.id });
+    expect(cancel.ok).toBe(true);
+    expect(turret.upgrade).toBeNull();
+    expect(player.credits).toBe(before);
+    // Cancelling twice is a no-op, not a money printer.
+    expect(applyCommand(game.state, { playerId: 0, type: "cancel-upgrade", buildingId: turret.id }).ok).toBe(false);
+    expect(player.credits).toBe(before);
+  });
+
+  it("rejects a second upgrade while one is already running", () => {
+    const game = match();
+    const turret = builtTurret(game);
+    applyCommand(game.state, { playerId: 0, type: "upgrade", buildingId: turret.id, targetLevel: 2 });
+    expect(validateCommand(game.state, { playerId: 0, type: "upgrade", buildingId: turret.id, targetLevel: 4 })).toMatch(
+      /already upgrading/i
+    );
   });
 });

@@ -76,7 +76,7 @@ All randomness comes from `nextRandom(state)`, which mutates `state.rngState` an
 
 ### Commands
 
-`Command` is a discriminated union: `move`, `attack`, `hold`, `stop`, `build`, `assist-build`, `cancel-build`, `repair`, `produce`, `cancel-production`, `upgrade`, `set-rally`.
+`Command` is a discriminated union: `move`, `attack`, `hold`, `stop`, `build`, `assist-build`, `cancel-build`, `repair`, `produce`, `cancel-production`, `upgrade` (with an optional `targetLevel` for branching trees such as the turret's), `cancel-upgrade`, `set-rally`.
 
 `validateCommand(state, command)` is the single authority. It checks ownership, phase, resources, footprint, terrain, occupancy, production capability, queue length, entity cap, upgrade availability and target validity. The browser calls it locally for instant feedback; the server calls it again for every network command. Applying a command never re-checks ownership; validation always precedes application.
 
@@ -164,7 +164,7 @@ Server → client:
 | Suite | What it proves |
 | --- | --- |
 | `tests/unit/simulation.test.ts` | Same seed/orders → identical snapshots; economy accrues at a fixed rate; building-only elimination |
-| `tests/unit/commands.test.ts` | Ownership rejection, movement, production costs/refunds, extractor placement rules, upgrades |
+| `tests/unit/commands.test.ts` | Ownership rejection, movement, production costs/refunds, extractor placement rules, upgrades, turret upgrade tree (branching prerequisites, per-mount weapon profiles, cancel refunds) |
 | `tests/unit/ai.test.ts` | Bot orders are always valid, the bot expands and builds combat units, difficulty scales output |
 | `tests/unit/visibility.test.ts` | Fog hides enemies and enemy economy, spectators see all |
 | `tests/unit/map.test.ts` | Deterministic, passable, mirrored maps with reachable pools |

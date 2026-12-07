@@ -54,6 +54,7 @@ describe("battlefield terrain", () => {
       // Five six-corner rings plus the floor centre: a stepped hex pit.
       const pitGeometry = (pits.children[0] as THREE.Mesh).geometry as THREE.BufferGeometry;
       expect(pitGeometry.getAttribute("position").count).toBe(31);
+      const radius = map.tileSize * 0.475;
       for (const child of pits.children) {
         const material = (child as THREE.Mesh).material as THREE.MeshStandardMaterial;
         expect(material.vertexColors).toBe(true);
@@ -62,32 +63,20 @@ describe("battlefield terrain", () => {
         new THREE.Box3().setFromObject(child).getSize(size);
         expect(size.x).toBeLessThanOrEqual(map.tileSize);
         expect(size.z).toBeLessThanOrEqual(map.tileSize);
+
+        // The lip is a perfect hexagon: every outer vertex sits exactly on
+        // the same radius, with no seeded wobble.
+        const geometry = (child as THREE.Mesh).geometry as THREE.BufferGeometry;
+        const positions = geometry.getAttribute("position");
+        for (let index = 0; index < 6; index += 1) {
+          const x = positions.getX(index);
+          const z = positions.getZ(index);
+          expect(Math.hypot(x, z)).toBeCloseTo(radius, 5);
+        }
       }
 
-      // Spoil stones are also cell-bound, not just the pit mesh.
-      const spoil = terrain.group.getObjectByName("resource-spoil") as THREE.InstancedMesh;
-      expect(spoil).toBeTruthy();
-      expect(spoil.count).toBe(map.pools.length * 7);
-      const matrix = new THREE.Matrix4();
-      const position = new THREE.Vector3();
-      const rotation = new THREE.Quaternion();
-      const scale = new THREE.Vector3();
-      for (let index = 0; index < spoil.count; index += 1) {
-        spoil.getMatrixAt(index, matrix);
-        matrix.decompose(position, rotation, scale);
-        const pool = map.pools.reduce((nearest, candidate) => {
-          const cx = (candidate.x + 0.5) * map.tileSize;
-          const cz = (candidate.y + 0.5) * map.tileSize;
-          const nearestX = (nearest.x + 0.5) * map.tileSize;
-          const nearestZ = (nearest.y + 0.5) * map.tileSize;
-          return Math.hypot(position.x - cx, position.z - cz) < Math.hypot(position.x - nearestX, position.z - nearestZ)
-            ? candidate
-            : nearest;
-        }, map.pools[0]);
-        const half = map.tileSize / 2;
-        expect(Math.abs(position.x - (pool.x + 0.5) * map.tileSize) + scale.x * 1.15).toBeLessThanOrEqual(half + 0.01);
-        expect(Math.abs(position.z - (pool.y + 0.5) * map.tileSize) + scale.z * 1.15).toBeLessThanOrEqual(half + 0.01);
-      }
+      // Pools read as clean hexagons: no spoil rocks ring the lip.
+      expect(terrain.group.getObjectByName("resource-spoil")).toBeUndefined();
     } finally {
       terrain.dispose();
     }

@@ -64,6 +64,14 @@ interface EntityVisual {
   buildAlpha: number;
   buildPlanned: boolean;
   scaffoldMaterial: THREE.LineBasicMaterial | null;
+  /** Barrel meshes that kick back on a shot (alternating multi-barrel fire). */
+  barrels: THREE.Object3D[];
+  /** Which visible barrel fired last; advances on every shot. */
+  barrelIndex: number;
+  /** 1 → fully recoiled, decays to 0 over the following frames. */
+  barrelKick: number;
+  /** Cooldown reading from the previous frame, used to detect a shot. */
+  lastCooldown: number;
 }
 
 interface ProjectileVisual {
@@ -130,6 +138,10 @@ export class BattleScene {
   private readonly pulseRingGeometry = new THREE.RingGeometry(0.82, 1, 48);
   private readonly pulseDiscGeometry = new THREE.CircleGeometry(1, 48);
   private readonly selectionRings = new Map<number, THREE.Mesh>();
+  /** Weapon/aura range circles shown under selected structures. */
+  private readonly rangeRings = new Map<number, { ring: THREE.Mesh; disc: THREE.Mesh }>();
+  private readonly rangeRingGeometry = new THREE.RingGeometry(0.977, 1, 128);
+  private readonly rangeDiscGeometry = new THREE.CircleGeometry(1, 96);
   private readonly queueMarkerGroup = new THREE.Group();
   private readonly queueRingGeometry = new THREE.RingGeometry(0.9, 1, 28);
   private readonly queueRingMaterial = new THREE.MeshBasicMaterial({
@@ -172,6 +184,8 @@ export class BattleScene {
   private readonly ghostMaterial: THREE.MeshBasicMaterial;
   private readonly ghostEdgeMaterial: THREE.LineBasicMaterial;
   private ghostModelMaterials: THREE.Material[] = [];
+  /** Untinted model colours, restored when the footprint becomes placeable. */
+  private ghostModelColors = new Map<THREE.MeshStandardMaterial, THREE.Color>();
   private ghostGeometries: THREE.BufferGeometry[] = [];
   private readonly raycaster = new THREE.Raycaster();
   private readonly groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
@@ -499,6 +513,12 @@ export class BattleScene {
       }
     });
     this.ghostModelMaterials = [...materials];
+    this.ghostModelColors.clear();
+    for (const material of this.ghostModelMaterials) {
+      if (material instanceof THREE.MeshStandardMaterial) {
+        this.ghostModelColors.set(material, material.color.clone());
+      }
+    }
     this.ghostGroup.add(model);
     this.ghostGroup.visible = false;
   }
@@ -506,6 +526,7 @@ export class BattleScene {
   private clearGhostPreview(): void {
     for (const material of this.ghostModelMaterials) material.dispose();
     this.ghostModelMaterials = [];
+    this.ghostModelColors.clear();
     for (const geometry of this.ghostGeometries) geometry.dispose();
     this.ghostGeometries = [];
     this.ghostGroup.clear();
@@ -513,8 +534,14 @@ export class BattleScene {
 
   setGhostValidity(valid: boolean): void {
     this.ghostValid = valid;
-    this.ghostMaterial.color.setHex(valid ? 0x74ffa8 : 0xff5a4a);
-    this.ghostEdgeMaterial.color.setHex(valid ? 0x74ffa8 : 0xff5a4a);
+    const color = valid ? 0x74ffa8 : 0xff5a4a;
+    this.ghostMaterial.color.setHex(color);
+    this.ghostEdgeMaterial.color.setHex(color);
+    // The hologram itself turns red alongside the pad, so an unaffordable or
+    // blocked footprint reads as "cannot place" from anywhere on the map.
+    for (const [material, original] of this.ghostModelColors) {
+      material.color.setHex(valid ? original.getHex() : 0xff5a4a);
+    }
   }
 
   updatePointer(world: Vec2 | null): void {
@@ -634,6 +661,7 @@ export class BattleScene {
         (ring.material as THREE.Material).dispose();
         this.selectionRings.delete(id);
       }
+      this.disposeRangeRing(id);
     }
 
     this.updateConstructionBeams(view);
@@ -697,6 +725,14 @@ export class BattleScene {
 
     const height =
       entity.category === "unit" && unitDefinition(entity.kind).domain === "air" ? AIR_VISUAL_HEIGHT : 0;
+    // Named barrel meshes recoil on a shot; multi-barrel turrets alternate.
+    const barrels: THREE.Object3D[] = [];
+    const barrelNames = new Set(["barrel-single", "barrel-multi", "barrel-centre", "barrel-arty", "barrel-flame"]);
+    group.traverse((child) => {
+      if (!barrelNames.has(child.name)) return;
+      barrels.push(child);
+      child.userData.baseX = child.position.x;
+    });
     return {
       group,
       turret,
@@ -720,7 +756,11 @@ export class BattleScene {
       buildColors: [...buildMaterials].map((material) => material.color.clone()),
       buildAlpha: 0,
       buildPlanned: false,
-      scaffoldMaterial
+      scaffoldMaterial,
+      barrels,
+      barrelIndex: 0,
+      barrelKick: 0,
+      lastCooldown: entity.cooldown
     };
   }
 
@@ -790,6 +830,26 @@ export class BattleScene {
     }
 
     if (visual.rotor) visual.rotor.rotation.y += dt * 26;
+
+    // Shot detection drives the barrel recoil: cooldown jumps back up the
+    // instant a weapon fires, so advance to the next visible barrel and kick
+    // it rearward. Twin and triple cannon groups alternate; single, artillery
+    // and flame mounts simply rock back on every shot.
+    if (entity.cooldown > visual.lastCooldown + 0.005) {
+      const visible = visual.barrels.filter((barrel) => barrel.visible);
+      visual.barrelIndex = visible.length > 0 ? (visual.barrelIndex + 1) % visible.length : 0;
+      visual.barrelKick = 1;
+    }
+    visual.lastCooldown = entity.cooldown;
+    if (visual.barrelKick > 0) visual.barrelKick = Math.max(0, visual.barrelKick - dt * 9);
+    if (visual.barrels.length > 0) {
+      const visible = visual.barrels.filter((barrel) => barrel.visible);
+      const active = visible.length > 0 ? visible[visual.barrelIndex % visible.length] : null;
+      for (const barrel of visual.barrels) {
+        const baseX = (barrel.userData.baseX as number | undefined) ?? barrel.position.x;
+        barrel.position.x = baseX - (barrel === active ? visual.barrelKick * 7 : 0);
+      }
+    }
 
     if (building) {
       const planned = isPlannedStructure(building);
@@ -1229,6 +1289,72 @@ export class BattleScene {
       const material = ring.material as THREE.MeshBasicMaterial;
       material.opacity = 0.55 + Math.sin(this.elapsed * 4) * 0.2;
     }
+    this.syncRangeRings(view);
+  }
+
+  /**
+   * Selected structures project their working radius — weapon range, missile
+   * interception bubble or repair aura — onto the ground so the commander can
+   * judge coverage at a glance.
+   */
+  private syncRangeRings(view: MatchView): void {
+    const seen = new Set<number>();
+    for (const id of this.selectionRings.keys()) {
+      const entity = view.entities.get(id);
+      if (!entity || entity.category !== "building") continue;
+      const radius = buildingActionRadius(entity);
+      if (!radius) continue;
+      seen.add(id);
+
+      let entry = this.rangeRings.get(id);
+      if (!entry) {
+        const color = TEAM_PALETTES[entity.team].glow;
+        const ring = new THREE.Mesh(
+          this.rangeRingGeometry,
+          new THREE.MeshBasicMaterial({
+            color,
+            transparent: true,
+            opacity: 0.5,
+            side: THREE.DoubleSide,
+            depthWrite: false
+          })
+        );
+        const disc = new THREE.Mesh(
+          this.rangeDiscGeometry,
+          new THREE.MeshBasicMaterial({
+            color,
+            transparent: true,
+            opacity: 0.05,
+            side: THREE.DoubleSide,
+            depthWrite: false
+          })
+        );
+        ring.rotation.x = -Math.PI / 2;
+        disc.rotation.x = -Math.PI / 2;
+        ring.renderOrder = 3;
+        disc.renderOrder = 2;
+        this.selectionLayer.add(disc, ring);
+        entry = { ring, disc };
+        this.rangeRings.set(id, entry);
+      }
+      entry.ring.scale.setScalar(radius);
+      entry.disc.scale.setScalar(radius);
+      entry.ring.position.set(entity.x, 1.8, entity.y);
+      entry.disc.position.set(entity.x, 1.7, entity.y);
+      (entry.ring.material as THREE.MeshBasicMaterial).opacity = 0.4 + Math.sin(this.elapsed * 3 + id) * 0.12;
+    }
+    for (const id of [...this.rangeRings.keys()]) {
+      if (!seen.has(id)) this.disposeRangeRing(id);
+    }
+  }
+
+  private disposeRangeRing(id: number): void {
+    const entry = this.rangeRings.get(id);
+    if (!entry) return;
+    this.selectionLayer.remove(entry.ring, entry.disc);
+    (entry.ring.material as THREE.Material).dispose();
+    (entry.disc.material as THREE.Material).dispose();
+    this.rangeRings.delete(id);
   }
 
   private updateDestinationLines(view: MatchView): void {
@@ -1542,6 +1668,9 @@ export class BattleScene {
       (ring.material as THREE.Material).dispose();
     }
     this.selectionRings.clear();
+    for (const id of [...this.rangeRings.keys()]) this.disposeRangeRing(id);
+    this.rangeRingGeometry.dispose();
+    this.rangeDiscGeometry.dispose();
     this.queueMarkerGroup.clear();
     this.queueRingGeometry.dispose();
     this.queueRingMaterial.dispose();
@@ -1596,6 +1725,12 @@ function lerpAngle(from: number, to: number, t: number): number {
   let difference = ((to - from + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
   if (Math.abs(difference) < 0.0001) return to;
   return from + difference * t;
+}
+
+/** The radius a structure actually works in: gun, interceptor or repair aura. */
+function buildingActionRadius(entity: BuildingState): number {
+  const level = buildingLevel(entity.kind, entity.level);
+  return level.weapon?.range ?? level.interceptRadius ?? level.repairAura?.radius ?? 0;
 }
 
 function tintGhost(group: THREE.Group, ghost: boolean): void {

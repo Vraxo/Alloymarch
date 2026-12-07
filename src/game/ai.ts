@@ -1,6 +1,6 @@
 import { buildingDefinition, buildingLevel } from "../content/buildings";
 import { unitDefinition } from "../content/units";
-import { validateCommand } from "./commands";
+import { resolveUpgradeTarget, validateCommand } from "./commands";
 import { nextRandom } from "./rng";
 import { MAX_PRODUCTION_QUEUE } from "./constants";
 import { isWorldPointVisible, computeTeamVisibility } from "./visibility";
@@ -578,7 +578,48 @@ export function botCommands(state: MatchState, bot: BotController): Command[] {
     }
   }
 
-  return commands;
+  return acceptedCommands(state, player, commands);
+}
+
+/**
+ * The think pass may propose several spending orders against the same balance
+ * (a unit, a structure and an upgrade all affordable on their own). Run them
+ * through the shared validator with a provisional balance so only orders that
+ * will still be valid when the queue drains are emitted — otherwise every
+ * batch double-spend resurfaces as a `command-rejected` event.
+ */
+function acceptedCommands(state: MatchState, player: PlayerState, commands: Command[]): Command[] {
+  const baseCredits = player.credits;
+  const accepted: Command[] = [];
+  let reserved = 0;
+  try {
+    for (const command of commands) {
+      player.credits = baseCredits - reserved;
+      if (validateCommand(state, command)) continue;
+      reserved += reservedSpend(state, command);
+      accepted.push(command);
+    }
+  } finally {
+    player.credits = baseCredits;
+  }
+  return accepted;
+}
+
+function reservedSpend(state: MatchState, command: Command): number {
+  switch (command.type) {
+    case "build":
+      return buildingDefinition(command.buildingKind).cost;
+    case "produce":
+      return unitDefinition(command.unitKind).cost;
+    case "upgrade": {
+      const building = state.entities.find((entity) => entity.id === command.buildingId);
+      if (!building || building.category !== "building") return 0;
+      const target = resolveUpgradeTarget(building, command.targetLevel);
+      return typeof target === "string" ? 0 : target.entry.upgradeCost ?? 0;
+    }
+    default:
+      return 0;
+  }
 }
 
 /** Convenience for headless harnesses and the local browser host. */

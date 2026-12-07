@@ -457,13 +457,17 @@ export class BattleInput {
           return;
         }
         if (target.category === "building") {
-          this.options.issue({
-            playerId: view.viewerPlayerId,
-            type: "set-rally",
-            buildingId: target.id,
-            x: world?.x ?? target.x,
-            y: world?.y ?? target.y
-          });
+          // Only production structures accept a rally point; right-clicking a
+          // turret or aura building must not fire a rejected command.
+          if (buildingLevel(target.kind, target.level).produces?.length) {
+            this.options.issue({
+              playerId: view.viewerPlayerId,
+              type: "set-rally",
+              buildingId: target.id,
+              x: world?.x ?? target.x,
+              y: world?.y ?? target.y
+            });
+          }
           return;
         }
         // Engineers can repair friendly vehicles and infantry too, not just

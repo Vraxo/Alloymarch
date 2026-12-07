@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createBot, thinkAndEnqueue } from "../../src/game/ai";
+import { validateCommand } from "../../src/game/commands";
 import { createMatch, stepMatch } from "../../src/game/match";
 import { SIM_HZ } from "../../src/game/constants";
 
@@ -27,6 +28,10 @@ describe("skirmish AI", () => {
       const queued = match.state.commandQueue.splice(0);
       for (const command of queued) {
         expect(command.playerId).toBe(1);
+        // The think pass reserves credits across a batch, so every emitted
+        // order must still validate against the state it will drain into —
+        // otherwise each batch double-spend surfaces as a rejection alert.
+        expect(validateCommand(match.state, command)).toBeNull();
         match.state.commandQueue.push(command);
       }
       stepMatch(match);

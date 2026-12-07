@@ -1,7 +1,7 @@
-import { buildingDefinition, buildingLevel, BUILDABLE_BUILDINGS } from "../content/buildings";
+import { availableUpgrades, buildingDefinition, buildingLevel, BUILDABLE_BUILDINGS } from "../content/buildings";
 import { unitDefinition } from "../content/units";
 import { MAX_ENTITIES_PER_PLAYER, MAX_PRODUCTION_QUEUE, MAX_SELECTION } from "./constants";
-import type { Command, CommandResult, EntityState, MatchState, PlayerState, UnitState, Vec2 } from "./types";
+import type { BuildingLevel, Command, CommandResult, EntityState, MatchState, PlayerState, UnitState, Vec2 } from "./types";
 import { setUnitGoal, stopUnit } from "./movement";
 import { createBuildingEntity } from "./structures";
 import { assignBuilderJob, builderQueueFull, clearBuilderQueue, isBuilderWorking } from "./builderJobs";
@@ -73,6 +73,32 @@ function validateBuilderQueue(builders: UnitState[], queue: boolean | undefined)
     if (isBuilderWorking(builder) && builderQueueFull(builder)) return "Builder job queue is full.";
   }
   return null;
+}
+
+/**
+ * Pick the tier an `upgrade` command installs. An explicit `targetLevel` must
+ * be an affordable-path entry whose prerequisite matches the installed level;
+ * omitting it takes the first open option so legacy callers (the bot) keep
+ * their linear behaviour.
+ */
+export function resolveUpgradeTarget(
+  building: Extract<EntityState, { category: "building" }>,
+  targetLevel?: number
+): { level: number; entry: BuildingLevel } | string {
+  const def = buildingDefinition(building.kind);
+  if (targetLevel === undefined) {
+    const options = availableUpgrades(building.kind, building.level);
+    if (options.length === 0) return "No further upgrades.";
+    return { level: options[0].level, entry: options[0].entry };
+  }
+  if (!Number.isInteger(targetLevel) || targetLevel < 1 || targetLevel > def.levels.length) {
+    return "No further upgrades.";
+  }
+  if (targetLevel === building.level) return "That upgrade is already installed.";
+  const entry = def.levels[targetLevel - 1];
+  if (!entry?.upgradeCost || !entry.upgradeTime) return "No further upgrades.";
+  if ((entry.requires ?? targetLevel - 1) !== building.level) return "Prerequisite upgrade not installed.";
+  return { level: targetLevel, entry };
 }
 
 export function validateCommand(state: MatchState, command: Command): string | null {
@@ -158,12 +184,16 @@ export function validateCommand(state: MatchState, command: Command): string | n
       if (building.ownerId !== player.id) return "You do not own that building.";
       if (!building.built) return "That building is still under construction.";
       if (building.upgrade) return "Already upgrading.";
-      const def = buildingDefinition(building.kind);
-      // `upgradeCost`/`upgradeTime` live on the level being upgraded *to*, so
-      // index with the current 1-based level to read the next tier.
-      const next = def.levels[building.level];
-      if (!next?.upgradeCost || building.level >= def.levels.length) return "No further upgrades.";
-      if (player.credits < next.upgradeCost) return "Not enough credits.";
+      const target = resolveUpgradeTarget(building, command.targetLevel);
+      if (typeof target === "string") return target;
+      if (player.credits < target.entry.upgradeCost!) return "Not enough credits.";
+      return null;
+    }
+    case "cancel-upgrade": {
+      const building = state.entities.find((entity) => entity.id === command.buildingId);
+      if (!building || building.category !== "building") return "Invalid building.";
+      if (building.ownerId !== player.id) return "You do not own that building.";
+      if (!building.upgrade) return "No upgrade in progress.";
       return null;
     }
     case "set-rally": {
@@ -329,15 +359,26 @@ export function applyCommand(state: MatchState, command: Command): CommandResult
     case "upgrade": {
       const building = state.entities.find((entity) => entity.id === command.buildingId);
       if (!building || building.category !== "building") return { ok: false, error: "Invalid building." };
-      const def = buildingDefinition(building.kind);
-      const next = def.levels[building.level];
-      if (!next?.upgradeCost || !next.upgradeTime) return { ok: false, error: "No upgrade available." };
-      player.credits -= next.upgradeCost;
+      const target = resolveUpgradeTarget(building, command.targetLevel);
+      if (typeof target === "string") return { ok: false, error: target };
+      player.credits -= target.entry.upgradeCost!;
       building.upgrade = {
-        targetLevel: building.level + 1,
-        remaining: next.upgradeTime,
-        total: next.upgradeTime
+        targetLevel: target.level,
+        remaining: target.entry.upgradeTime!,
+        total: target.entry.upgradeTime!,
+        cost: target.entry.upgradeCost!
       };
+      return { ok: true, applied: 1 };
+    }
+    case "cancel-upgrade": {
+      const building = state.entities.find((entity) => entity.id === command.buildingId);
+      if (!building || building.category !== "building" || !building.upgrade) {
+        return { ok: false, error: "No upgrade in progress." };
+      }
+      // Cancelling returns the full reservation, exactly like cancelling a
+      // unit mid-production.
+      player.credits += building.upgrade.cost;
+      building.upgrade = null;
       return { ok: true, applied: 1 };
     }
     case "set-rally": {

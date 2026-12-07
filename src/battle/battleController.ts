@@ -1,6 +1,7 @@
 import { createBot, thinkAndEnqueue, type BotController } from "../game/ai";
 import { loadMouseScheme } from "../app/controlSettings";
 import { validateCommand } from "../game/commands";
+import { validatePlacement } from "../game/placement";
 import { SIM_DT } from "../game/constants";
 import type { FogMode } from "../game/fog";
 import { createMatch, stepMatch, type Match } from "../game/match";
@@ -86,7 +87,10 @@ export class BattleController {
         this.issue({ playerId: this.view.viewerPlayerId, type: "produce", buildingId, unitKind: kind }),
       onCancelProduction: (buildingId, index) =>
         this.issue({ playerId: this.view.viewerPlayerId, type: "cancel-production", buildingId, index }),
-      onUpgrade: (buildingId) => this.issue({ playerId: this.view.viewerPlayerId, type: "upgrade", buildingId }),
+      onUpgrade: (buildingId, targetLevel) =>
+        this.issue({ playerId: this.view.viewerPlayerId, type: "upgrade", buildingId, targetLevel }),
+      onCancelUpgrade: (buildingId) =>
+        this.issue({ playerId: this.view.viewerPlayerId, type: "cancel-upgrade", buildingId }),
       onStop: () =>
         this.issueToSelected((unitIds) => ({ playerId: this.view.viewerPlayerId, type: "stop", unitIds })),
       onHold: () =>
@@ -248,6 +252,10 @@ export class BattleController {
     }
 
     this.pruneSelection();
+    // Affordability changes with income and spending, not just mouse movement,
+    // so re-evaluate the placement ghost every frame: it stays red while the
+    // structure cannot be paid for and turns green the moment it can.
+    this.refreshGhostValidity();
     this.scene.sync(this.view, dt);
     this.input.update(dt);
     this.hud.update(this.view, this.selection, {
@@ -362,8 +370,27 @@ export class BattleController {
   private startPlacement(kind: BuildingKind): void {
     this.placementKind = kind;
     this.scene.setPlacement(kind);
-    this.scene.setGhostValidity(true);
+    this.refreshGhostValidity();
     this.hud.showToast(`Place ${kind.replace("-", " ")} — left-click to deploy`);
+  }
+
+  /** Recompute placement legality (terrain, overlap and credits) for the ghost. */
+  private refreshGhostValidity(): void {
+    const kind = this.placementKind;
+    if (!kind) return;
+    const anchor = this.scene.ghostAnchor;
+    if (!anchor) return;
+    const credits = this.view.players.find((player) => player.id === this.view.viewerPlayerId)?.credits ?? 0;
+    const error = validatePlacement({
+      map: this.view.map,
+      entities: [...this.view.entities.values()],
+      kind,
+      tileX: anchor.tileX,
+      tileY: anchor.tileY,
+      credits,
+      ownerId: this.view.viewerPlayerId
+    });
+    this.scene.setGhostValidity(error === null);
   }
 
   private setPlacement(kind: BuildingKind | null): void {

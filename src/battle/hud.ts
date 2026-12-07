@@ -1,4 +1,10 @@
-import { BUILDING_DEFINITIONS, BUILDABLE_BUILDINGS, buildingDefinition, buildingLevel } from "../content/buildings";
+import {
+  availableUpgrades,
+  BUILDING_DEFINITIONS,
+  BUILDABLE_BUILDINGS,
+  buildingDefinition,
+  buildingLevel
+} from "../content/buildings";
 import { UNIT_DEFINITIONS, unitDefinition } from "../content/units";
 import type {
   BuildingKind,
@@ -33,7 +39,8 @@ export interface HudCallbacks {
   onBuild: (kind: BuildingKind) => void;
   onProduce: (buildingId: number, kind: UnitKind) => void;
   onCancelProduction: (buildingId: number, index: number) => void;
-  onUpgrade: (buildingId: number) => void;
+  onUpgrade: (buildingId: number, targetLevel: number) => void;
+  onCancelUpgrade: (buildingId: number) => void;
   onStop: () => void;
   onHold: () => void;
   onSurrender: () => void;
@@ -82,6 +89,8 @@ export class BattleHud {
   private lastSignature = "";
   private lastDomUpdate = 0;
   private queueBars: { element: HTMLElement; buildingId: number; index: number }[] = [];
+  /** Live upgrade bar in the command card, refreshed every frame. */
+  private upgradeProgress: { element: HTMLElement; buildingId: number } | null = null;
   private placementKind: BuildingKind | null = null;
   private view: MatchView | null = null;
   private selection: Set<number> = new Set();
@@ -162,10 +171,19 @@ export class BattleHud {
     this.root.append(this.pauseOverlay, this.resultsOverlay);
 
     this.layout();
-    window.addEventListener("resize", this.layout);
+    window.addEventListener("resize", this.handleResize);
     window.addEventListener("keydown", this.onFullscreenKey);
     this.paintMinimapTerrain();
   }
+
+  /**
+   * Arrow property so the listener keeps this instance. Passing the prototype
+   * method directly made the resize handler run with `this` bound to `window`,
+   * crashing on `this.host.clientWidth`.
+   */
+  private readonly handleResize = (): void => {
+    this.layout();
+  };
 
   private layout(): void {
     const width = this.host.clientWidth;
@@ -179,7 +197,7 @@ export class BattleHud {
   }
 
   destroy(): void {
-    window.removeEventListener("resize", this.layout);
+    window.removeEventListener("resize", this.handleResize);
     window.removeEventListener("keydown", this.onFullscreenKey);
     this.root.remove();
   }
@@ -256,6 +274,9 @@ export class BattleHud {
         tone = "info";
         break;
       case "command-rejected":
+        // Rejections for the opponent's orders (or a spectator's view of them)
+        // are not the local commander's business — only surface our own.
+        if (!own) return;
         text = event.message ?? "Order rejected";
         tone = "warn";
         break;
@@ -367,16 +388,26 @@ export class BattleHud {
           planned
             ? "Planned · awaiting an engineer"
             : entity.built
-              ? `Operational · Tier ${entity.level}`
+              ? `Operational · ${level.name ?? `Tier ${entity.level}`}`
               : `Constructing ${Math.round(entity.buildProgress * 100)}%`
         );
         lines.push(`Armour: ${buildingDefinition(entity.kind).armor}`);
         if (level.income) lines.push(`Income +${level.income}/s`);
+        if (level.weapon) {
+          lines.push(
+            `Range ${level.weapon.range} · ${level.weapon.damage} dmg${level.weapon.splashRadius ? ` · splash ${level.weapon.splashRadius}` : ""}`
+          );
+        }
         if (level.interceptRadius) {
           lines.push(`Intercepts missiles & shells within ${level.interceptRadius}`);
           if (entity.kills > 0) lines.push(`Interceptions: ${entity.kills}`);
         }
-        if (entity.upgrade) lines.push(`Upgrading ${Math.round((1 - entity.upgrade.remaining / entity.upgrade.total) * 100)}%`);
+        if (level.repairAura) lines.push(`Repairs allies within ${level.repairAura.radius}`);
+        if (entity.upgrade) {
+          lines.push(
+            `Upgrading ${upgradeLabel(entity)} ${Math.round((1 - entity.upgrade.remaining / entity.upgrade.total) * 100)}%`
+          );
+        }
         if (entity.queue.length > 0) lines.push(`Production queue: ${entity.queue.length}`);
       }
       this.selectionBody.textContent = lines.join("\n");
@@ -407,14 +438,23 @@ export class BattleHud {
       (entity): entity is BuildingState =>
         entity.category === "building" && Boolean(buildingLevel(entity.kind, entity.level).produces?.length)
     );
+    // A lone structure owns the card (turrets and other defences get their
+    // upgrade tree here); multi-selections fall back to the first factory so
+    // production stays reachable exactly as before.
+    const structure = selected.length === 1 && selected[0].category === "building" ? selected[0] : null;
+    const building: BuildingState | null = structure ?? factory ?? null;
     const me = view.players.find((player) => player.id === view.viewerPlayerId);
     const credits = me?.credits ?? 0;
 
     const signature = [
       selection.size,
       [...selection].sort((a, b) => a - b).join("-"),
-      this.placementKind ?? "-",
-      factory ? `${factory.id}:${factory.level}:${factory.queue.map((item) => item.kind).join(",")}:${factory.upgrade ? "u" : "-"}` : "-",
+      this.placementKind
+        ? `p:${this.placementKind}:${credits >= buildingDefinition(this.placementKind).cost}`
+        : "-",
+      building
+        ? `${building.id}:${building.level}:${building.queue.map((item) => item.kind).join(",")}:${building.upgrade ? `u${building.upgrade.targetLevel}` : "-"}`
+        : "-",
       Math.floor(credits / 100)
     ].join("|");
 
@@ -423,21 +463,31 @@ export class BattleHud {
 
     clear(this.commandGrid);
     this.queueBars = [];
+    this.upgradeProgress = null;
     this.commandHead.textContent = this.placementKind
       ? "PLACEMENT"
       : builders.length > 0
         ? "ENGINEERS"
-        : factory
+        : building && buildingLevel(building.kind, building.level).produces?.length
           ? "PRODUCTION"
-          : "COMMAND";
+          : building
+            ? "STRUCTURE"
+            : "COMMAND";
     this.commandFooter.textContent = "";
 
     if (this.placementKind) {
       const def = buildingDefinition(this.placementKind);
-      const hint = el("div", "placement-hint");
+      const affordable = credits >= def.cost;
+      const hint = el("div", `placement-hint${affordable ? "" : " placement-blocked"}`);
       hint.append(
         el("div", "placement-title", `PLACING ${def.name.toUpperCase()}`),
-        el("div", "placement-copy", `$${formatNumber(def.cost)} · Left-click to deploy · Right-click or Esc to cancel`)
+        el(
+          "div",
+          "placement-copy",
+          affordable
+            ? `$${formatNumber(def.cost)} · Left-click to deploy · Right-click or Esc to cancel`
+            : `Not enough credits — ${def.name} costs $${formatNumber(def.cost)}, you have $${formatNumber(credits)}. The ghost stays red until you can afford it.`
+        )
       );
       this.commandGrid.appendChild(hint);
       return;
@@ -497,80 +547,114 @@ export class BattleHud {
       return;
     }
 
-    if (factory) {
-      const level = buildingLevel(factory.kind, factory.level);
-      const produces = level.produces ?? [];
-      for (const kind of produces) {
-        const def = unitDefinition(kind);
-        const affordable = credits >= def.cost && factory.built && !factory.upgrade;
-        const node = el("button", `cmd-btn${affordable ? "" : " disabled"}`);
-        node.type = "button";
-        node.append(
-          commandIcon(kind, "unit"),
-          el("span", "cmd-name", def.name),
-          el("span", "cmd-cost", `$${formatNumber(def.cost)}`)
-        );
-        node.title = `${def.name} — ${def.description}`;
-        node.addEventListener("click", () => {
-          if (!factory.built) {
-            this.showToast("Structure is still under construction.");
-            return;
-          }
-          if (!affordable) {
-            this.showToast("Not enough credits.");
-            return;
-          }
-          this.callbacks.onProduce(factory.id, kind);
-        });
-        this.commandGrid.appendChild(node);
+    if (building) {
+      const level = buildingLevel(building.kind, building.level);
+
+      // Production: factories and the command centre.
+      if (level.produces?.length) {
+        for (const kind of level.produces) {
+          const def = unitDefinition(kind);
+          const affordable = credits >= def.cost && building.built && !building.upgrade;
+          const node = el("button", `cmd-btn${affordable ? "" : " disabled"}`);
+          node.type = "button";
+          node.append(
+            commandIcon(kind, "unit"),
+            el("span", "cmd-name", def.name),
+            el("span", "cmd-cost", `$${formatNumber(def.cost)}`)
+          );
+          node.title = `${def.name} — ${def.description}`;
+          node.addEventListener("click", () => {
+            if (!building.built) {
+              this.showToast("Structure is still under construction.");
+              return;
+            }
+            if (!affordable) {
+              this.showToast("Not enough credits.");
+              return;
+            }
+            this.callbacks.onProduce(building.id, kind);
+          });
+          this.commandGrid.appendChild(node);
+        }
+
+        if (building.queue.length > 0) {
+          const queue = el("div", "queue-strip");
+          building.queue.forEach((item, index) => {
+            const fraction = item.total > 0 ? 1 - item.remaining / item.total : 0;
+            const entry = el("button", "queue-item");
+            entry.type = "button";
+            entry.title = `Cancel ${unitDefinition(item.kind).name} (refund)`;
+            entry.dataset.action = "cancel";
+            entry.dataset.building = String(building.id);
+            entry.dataset.index = String(index);
+            entry.append(commandIcon(item.kind, "unit", "queue-icon"), el("span", "queue-bar"));
+            const bar = entry.querySelector(".queue-bar") as HTMLElement;
+            bar.style.setProperty("--progress", `${(fraction * 100).toFixed(2)}%`);
+            if (index === 0) entry.classList.add("active");
+            this.queueBars.push({ element: bar, buildingId: building.id, index });
+            entry.addEventListener("click", () => this.callbacks.onCancelProduction(building.id, index));
+            queue.appendChild(entry);
+          });
+          this.commandGrid.appendChild(queue);
+        }
       }
 
-      if (factory.queue.length > 0) {
-        const queue = el("div", "queue-strip");
-        factory.queue.forEach((item, index) => {
-          const fraction = item.total > 0 ? 1 - item.remaining / item.total : 0;
-          const entry = el("button", "queue-item");
-          entry.type = "button";
-          entry.title = `Cancel ${unitDefinition(item.kind).name} (refund)`;
-          entry.dataset.action = "cancel";
-          entry.dataset.building = String(factory.id);
-          entry.dataset.index = String(index);
-          entry.append(commandIcon(item.kind, "unit", "queue-icon"), el("span", "queue-bar"));
-          const bar = entry.querySelector(".queue-bar") as HTMLElement;
-          bar.style.setProperty("--progress", `${(fraction * 100).toFixed(2)}%`);
-          if (index === 0) entry.classList.add("active");
-          this.queueBars.push({ element: bar, buildingId: factory.id, index });
-          entry.addEventListener("click", () => this.callbacks.onCancelProduction(factory.id, index));
-          queue.appendChild(entry);
-        });
-        this.commandGrid.appendChild(queue);
-      }
+      // Upgrades: every path open from the installed tier — the turret's
+      // Gun 2 → Gun 3 line plus the Artillery and Fire branches.
+      if (building.upgrade) {
+        const fraction = 1 - building.upgrade.remaining / building.upgrade.total;
+        const track = el("div", "upgrade-track");
+        const fill = el("div", "upgrade-fill");
+        fill.style.setProperty("--progress", `${(fraction * 100).toFixed(2)}%`);
+        track.appendChild(fill);
+        this.commandGrid.appendChild(track);
+        this.upgradeProgress = { element: fill, buildingId: building.id };
 
-      const def = buildingDefinition(factory.kind);
-      const currentLevel = def.levels[factory.level - 1];
-      if (currentLevel?.upgradeCost && !factory.upgrade) {
-        const affordable = credits >= currentLevel.upgradeCost;
-        const upgradeButton = el("button", `cmd-btn wide${affordable ? "" : " disabled"}`);
-        upgradeButton.type = "button";
-        upgradeButton.append(
-          commandIcon("upgrade", "action"),
-          el("span", "cmd-name", `Upgrade to Tier ${factory.level + 1}`),
-          el("span", "cmd-cost", `$${formatNumber(currentLevel.upgradeCost)} · ${currentLevel.upgradeTime}s`)
+        const cancel = el("button", "cmd-btn wide");
+        cancel.type = "button";
+        cancel.dataset.action = "cancel-upgrade";
+        cancel.append(
+          commandIcon("stop", "action"),
+          el("span", "cmd-name", `Cancel ${upgradeLabel(building)}`),
+          el("span", "cmd-cost", `+$${formatNumber(building.upgrade.cost)} refund`)
         );
-        upgradeButton.addEventListener("click", () => {
-          if (!affordable) {
-            this.showToast("Not enough credits.");
-            return;
-          }
-          this.callbacks.onUpgrade(factory.id);
-        });
-        this.commandGrid.appendChild(upgradeButton);
-      }
-      if (factory.upgrade) {
-        const progress = 1 - factory.upgrade.remaining / factory.upgrade.total;
-        this.commandFooter.textContent = `Upgrading to tier ${factory.upgrade.targetLevel} — ${Math.round(progress * 100)}%`;
+        cancel.title = "Stop this upgrade and refund the full cost.";
+        cancel.addEventListener("click", () => this.callbacks.onCancelUpgrade(building.id));
+        this.commandGrid.appendChild(cancel);
+        this.commandFooter.textContent = `Upgrading ${upgradeLabel(building)} — ${Math.round(fraction * 100)}% · cancel refunds $${formatNumber(building.upgrade.cost)}`;
       } else {
-        this.commandFooter.textContent = `${this.mouse.order} the battlefield to set the destination for new units. Click a queued unit to refund it.`;
+        const options = availableUpgrades(building.kind, building.level);
+        for (const option of options) {
+          const cost = option.entry.upgradeCost ?? 0;
+          const affordable = credits >= cost;
+          const node = el("button", `cmd-btn wide${affordable ? "" : " disabled"}`);
+          node.type = "button";
+          node.dataset.action = "upgrade";
+          node.dataset.level = String(option.level);
+          node.append(
+            commandIcon("upgrade", "action"),
+            el("span", "cmd-name", `Upgrade: ${option.entry.name ?? `Tier ${option.level}`}`),
+            el("span", "cmd-cost", `$${formatNumber(cost)} · ${option.entry.upgradeTime}s`)
+          );
+          node.title = `${option.entry.name ?? `Tier ${option.level}`} upgrade — takes ${option.entry.upgradeTime}s.`;
+          node.addEventListener("click", () => {
+            if (!affordable) {
+              this.showToast("Not enough credits.");
+              return;
+            }
+            this.callbacks.onUpgrade(building.id, option.level);
+          });
+          this.commandGrid.appendChild(node);
+        }
+        if (!building.built) {
+          this.commandFooter.textContent = "Structure is still under construction.";
+        } else if (level.produces?.length) {
+          this.commandFooter.textContent = `${this.mouse.order} the battlefield to set the destination for new units. Click a queued unit to refund it.`;
+        } else if (options.length > 0) {
+          this.commandFooter.textContent = "Upgrades take time — the progress bar is visible to enemies.";
+        } else {
+          this.commandFooter.textContent = "No upgrades available for this structure.";
+        }
       }
       return;
     }
@@ -593,7 +677,6 @@ export class BattleHud {
   }
 
   private updateQueueBars(view: MatchView): void {
-    if (this.queueBars.length === 0) return;
     for (const entry of this.queueBars) {
       const building = view.entities.get(entry.buildingId);
       if (!building || building.category !== "building") continue;
@@ -602,6 +685,12 @@ export class BattleHud {
       const fraction = Math.max(0, Math.min(1, 1 - item.remaining / Math.max(0.001, item.total)));
       entry.element.style.setProperty("--progress", `${(fraction * 100).toFixed(2)}%`);
     }
+    if (!this.upgradeProgress) return;
+    const building = view.entities.get(this.upgradeProgress.buildingId);
+    if (!building || building.category !== "building" || !building.upgrade) return;
+    const fraction = Math.max(0, Math.min(1, 1 - building.upgrade.remaining / Math.max(0.001, building.upgrade.total)));
+    this.upgradeProgress.element.style.setProperty("--progress", `${(fraction * 100).toFixed(2)}%`);
+    this.commandFooter.textContent = `Upgrading ${upgradeLabel(building)} — ${Math.round(fraction * 100)}% · cancel refunds $${formatNumber(building.upgrade.cost)}`;
   }
 
   private commandButton(label: string, icon: IconKey, handler: () => void): HTMLElement {
@@ -674,6 +763,43 @@ export class BattleHud {
         context.fillStyle = "rgba(255, 245, 228, 0.94)";
         context.fillText(`${Math.ceil(entity.hp)}`, screen.x, y - 6);
       }
+    }
+
+    // Upgrade progress on live structures. Anyone with vision of an enemy
+    // base sees this bar too: scouting an upgrade in progress is intel.
+    const tile = view.map.tileSize;
+    for (const entity of entities) {
+      if (entity.category !== "building" || !entity.upgrade) continue;
+      // Last-known ghosts are stale memories; only live structures report.
+      if (!view.entities.has(entity.id)) continue;
+      if (
+        entity.team !== view.viewerTeam &&
+        view.visible[Math.floor(entity.y / tile) * view.map.width + Math.floor(entity.x / tile)] !== 2
+      ) {
+        continue;
+      }
+      const selected = this.selection.has(entity.id);
+      const screen = this.scene.worldToScreen(entity.x, entity.y, 88);
+      if (screen.x < -90 || screen.y < -50 || screen.x > width + 90 || screen.y > height + 50) continue;
+      const barWidth = 66;
+      const barHeight = 4;
+      const fraction = Math.max(
+        0,
+        Math.min(1, 1 - entity.upgrade.remaining / Math.max(0.001, entity.upgrade.total))
+      );
+      const y = screen.y - (selected ? 26 : 14);
+      const x = screen.x - barWidth / 2;
+      context.fillStyle = "rgba(5, 7, 8, 0.9)";
+      context.fillRect(x - 2, y - 2, barWidth + 4, barHeight + 4);
+      context.fillStyle = "#e8a33d";
+      context.fillRect(x, y, barWidth * fraction, barHeight);
+      context.strokeStyle = "rgba(255, 226, 176, 0.85)";
+      context.lineWidth = 1;
+      context.strokeRect(x - 2, y - 2, barWidth + 4, barHeight + 4);
+      context.font = "600 9px 'Inter Variable', 'Segoe UI', sans-serif";
+      context.textAlign = "center";
+      context.fillStyle = "rgba(255, 236, 200, 0.95)";
+      context.fillText(`${Math.round(fraction * 100)}%`, screen.x, y - 5);
     }
 
     // Rally lines for selected production structures.
@@ -940,6 +1066,13 @@ function factionLabel(team: TeamId): string {
 
 function entityName(entity: EntityState): string {
   return entity.category === "unit" ? unitDefinition(entity.kind).name : buildingDefinition(entity.kind).name;
+}
+
+/** Friendly name for the tier an upgrade installs (or the installed tier). */
+function upgradeLabel(building: BuildingState): string {
+  const target = building.upgrade?.targetLevel ?? building.level;
+  const level = buildingLevel(building.kind, target);
+  return level.name ?? `tier ${target}`;
 }
 
 function displayName(kind: string): string {

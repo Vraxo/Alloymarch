@@ -1974,6 +1974,26 @@ select.text-input {
   flex: 0 0 auto;
 }
 
+.upgrade-track {
+  grid-column: 1 / -1;
+  position: relative;
+  height: 12px;
+  background: #14171a;
+  border: 1px solid #3a3f45;
+  overflow: hidden;
+}
+
+.upgrade-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: var(--progress, 0%);
+  background: linear-gradient(90deg, #e8a33d, #f4c46a);
+  box-shadow: 0 0 8px rgba(240, 138, 72, 0.6);
+  transition: width 0.12s linear;
+}
+
 .placement-hint {
   grid-column: 1 / -1;
   display: grid;
@@ -1981,6 +2001,19 @@ select.text-input {
   padding: 8px 10px;
   border: 1px dashed rgba(240, 138, 72, 0.4);
   background: rgba(240, 138, 72, 0.05);
+}
+
+.placement-hint.placement-blocked {
+  border-color: rgba(226, 85, 72, 0.65);
+  background: rgba(226, 85, 72, 0.08);
+}
+
+.placement-blocked .placement-title {
+  color: #e25548;
+}
+
+.placement-blocked .placement-copy {
+  color: #e79a92;
 }
 
 .placement-title {

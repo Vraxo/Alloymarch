@@ -99,9 +99,17 @@ export interface BuildingLevel {
   income?: number;
   weapon?: WeaponSpec;
   produces?: UnitKind[];
-  /** Cost and time to upgrade into the next level. */
+  /** Display name for this tier when it differs from the structure name. */
+  name?: string;
+  /** Cost and time to upgrade into this level. */
   upgradeCost?: number;
   upgradeTime?: number;
+  /**
+   * Building level that must be installed before this upgrade can start.
+   * Defaults to the previous tier, so linear rosters stay linear; branch
+   * upgrades (turret gun/artillery/fire mounts) name their prerequisite.
+   */
+  requires?: number;
   /** Intercepts enemy projectiles inside this radius. */
   interceptRadius?: number;
   /** Repairs allied units and buildings inside this radius. */
@@ -198,7 +206,7 @@ export interface BuildingState {
   buildProgress: number;
   footprint: { w: number; h: number };
   queue: ProductionItem[];
-  upgrade: { targetLevel: number; remaining: number; total: number } | null;
+  upgrade: { targetLevel: number; remaining: number; total: number; cost: number } | null;
   rally: Vec2 | null;
   createdAt: number;
   lastDamageAt: number;
@@ -378,7 +386,9 @@ export type Command = CommandBase &
     | { type: "repair"; builderIds: number[]; targetId: number; queue?: boolean }
     | { type: "produce"; buildingId: number; unitKind: UnitKind }
     | { type: "cancel-production"; buildingId: number; index: number }
-    | { type: "upgrade"; buildingId: number }
+    /** Omit `targetLevel` to take the first available upgrade. */
+    | { type: "upgrade"; buildingId: number; targetLevel?: number }
+    | { type: "cancel-upgrade"; buildingId: number }
     | { type: "set-rally"; buildingId: number; x: number; y: number }
   );
 

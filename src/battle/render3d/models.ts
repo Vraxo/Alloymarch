@@ -63,29 +63,90 @@ function cone(radius: number, height: number, segments = 6): THREE.BufferGeometr
   return geometry;
 }
 
-export function metalMaterial(color = 0x4b4f52, emissive = 0x000000, emissiveIntensity = 0): THREE.MeshStandardMaterial {
-  const key = `metal:${color}:${emissive}:${emissiveIntensity}`;
+interface SurfaceMaterialOptions {
+  roughness: number;
+  metalness: number;
+  texture: "metal" | "paint" | null;
+  bumpScale: number;
+}
+
+function surfaceMaterial(
+  kind: string,
+  color: number,
+  emissive: number,
+  emissiveIntensity: number,
+  options: SurfaceMaterialOptions
+): THREE.MeshStandardMaterial {
+  const key = `${kind}:${color}:${emissive}:${emissiveIntensity}`;
   const cached = materialCache.get(key);
   if (cached) return cached as THREE.MeshStandardMaterial;
-  // Faction colour stays on the material; the greyscale map adds forged-metal
-  // pitting and scratches so hulls do not read as flat plastic primitives.
-  const detail = surfaceTexture("metal", 2);
-  const chip = surfaceTexture("paint", 2);
+  const detail = options.texture ? surfaceTexture(options.texture, 2) : null;
   const material = new THREE.MeshStandardMaterial({
     color,
-    roughness: 0.78,
-    metalness: 0.35,
+    roughness: options.roughness,
+    metalness: options.metalness,
     flatShading: true,
     emissive,
     emissiveIntensity,
-    ...(detail ? { map: detail, bumpMap: detail, bumpScale: 0.55, roughnessMap: chip ?? detail } : {})
+    ...(detail
+      ? { map: detail, bumpMap: detail, bumpScale: options.bumpScale, roughnessMap: detail }
+      : {})
   });
   materialCache.set(key, material);
   return material;
 }
 
+/**
+ * Forged hull metal: mid-rough, clearly metallic, with the pitting/scratch map
+ * so plates read as worked steel rather than flat plastic.
+ */
+export function metalMaterial(color = 0x4b4f52, emissive = 0x000000, emissiveIntensity = 0): THREE.MeshStandardMaterial {
+  return surfaceMaterial("metal", color, emissive, emissiveIntensity, {
+    roughness: 0.58,
+    metalness: 0.62,
+    texture: "metal",
+    bumpScale: 0.7
+  });
+}
+
+/**
+ * Bare machined steel — barrels, drills, rotors and other bright mechanical
+ * parts. High metalness plus low roughness makes these catch the sun so every
+ * unit shows unmistakable metal next to its painted and rubberised parts.
+ */
+export function steelMaterial(color = 0xa9b1b7): THREE.MeshStandardMaterial {
+  return surfaceMaterial("steel", color, 0x000000, 0, {
+    roughness: 0.3,
+    metalness: 0.92,
+    texture: "metal",
+    bumpScale: 0.35
+  });
+}
+
+/** Painted alloy plate: faction colour over metal, chipped at the edges. */
+function paintMaterial(color: number, emissive = 0x000000, emissiveIntensity = 0): THREE.MeshStandardMaterial {
+  return surfaceMaterial("paint", color, emissive, emissiveIntensity, {
+    roughness: 0.52,
+    metalness: 0.24,
+    texture: "paint",
+    bumpScale: 0.5
+  });
+}
+
+/** Rubberised/composite trim — tracks, skirts, housings: matte, not shiny. */
+function darkMaterial(color = 0x2c2f31): THREE.MeshStandardMaterial {
+  return surfaceMaterial("dark", color, 0x000000, 0, {
+    roughness: 0.84,
+    metalness: 0.16,
+    texture: "metal",
+    bumpScale: 0.5
+  });
+}
+
 function teamMaterial(palette: TeamPalette, glow = false): THREE.MeshStandardMaterial {
-  return metalMaterial(glow ? palette.glow : palette.primary, glow ? palette.glow : 0x000000, glow ? 1.1 : 0);
+  return glow
+    ? paintMaterial(palette.glow, palette.glow, 1.1)
+    : paintMaterial(palette.primary);
 }
 
 function parts(
@@ -119,10 +180,11 @@ function addTeamStripe(group: THREE.Group, palette: TeamPalette, width: number, 
 export function createUnitModel(kind: UnitKind, palette: TeamPalette): THREE.Group {
   const group = new THREE.Group();
   const metal = metalMaterial(0x4f5356);
-  const dark = metalMaterial(0x2c2f31);
+  const steel = steelMaterial();
+  const dark = darkMaterial();
   const team = teamMaterial(palette);
   const glow = teamMaterial(palette, true);
-  const trim = metalMaterial(0x7d4a2f);
+  const trim = paintMaterial(0x7d4a2f);
 
   switch (kind) {
     case "builder": {
@@ -138,7 +200,7 @@ export function createUnitModel(kind: UnitKind, palette: TeamPalette): THREE.Gro
     case "scout": {
       parts(group, box(22, 6, 16), metal, 0, 5, 0);
       parts(group, box(10, 5, 12), trim, 3, 9, 0);
-      parts(group, cylinder(1.6, 1.6, 22, 6), dark, 6, 10, 0, { z: Math.PI / 2 });
+      parts(group, cylinder(1.6, 1.6, 22, 6), steel, 6, 10, 0, { z: Math.PI / 2 });
       for (const [x, z] of [[8, 8], [8, -8], [-8, 8], [-8, -8]]) {
         parts(group, cylinder(4, 4, 4, 8), dark, x, 4, z, { z: Math.PI / 2 });
       }
@@ -154,7 +216,7 @@ export function createUnitModel(kind: UnitKind, palette: TeamPalette): THREE.Gro
       turret.name = "turret";
       parts(turret, cylinder(11, 12, 8, 8), team, 0, 0, 0);
       parts(turret, box(6, 5, 6), dark, -6, 2, 0);
-      parts(turret, cylinder(2, 2, 30, 6), dark, 15, 2, 0, { z: Math.PI / 2 });
+      parts(turret, cylinder(2, 2, 30, 6), steel, 15, 2, 0, { z: Math.PI / 2 });
       turret.position.set(0, 13, 0);
       group.add(turret);
       addTeamStripe(group, palette, 16, 14, 9);
@@ -167,7 +229,7 @@ export function createUnitModel(kind: UnitKind, palette: TeamPalette): THREE.Gro
       const turret = new THREE.Group();
       turret.name = "turret";
       parts(turret, cylinder(9, 10, 6, 6), dark, 0, 0, 0);
-      parts(turret, cylinder(1.6, 1.6, 24, 6), metal, 12, 1, 0, { z: Math.PI / 2 });
+      parts(turret, cylinder(1.6, 1.6, 24, 6), steel, 12, 1, 0, { z: Math.PI / 2 });
       turret.position.set(0, 14, 0);
       group.add(turret);
       addTeamStripe(group, palette, 12, 12, 12);
@@ -179,8 +241,8 @@ export function createUnitModel(kind: UnitKind, palette: TeamPalette): THREE.Gro
       const turret = new THREE.Group();
       turret.name = "turret";
       parts(turret, box(16, 9, 16), team, 0, 0, 0);
-      parts(turret, cylinder(2.4, 2.4, 44, 6), dark, 20, 3, 0, { z: Math.PI / 2 - 0.16 });
-      parts(turret, cylinder(3.4, 3.4, 6, 6), metal, 40, 7, 0, { z: Math.PI / 2 - 0.16 });
+      parts(turret, cylinder(2.4, 2.4, 44, 6), steel, 20, 3, 0, { z: Math.PI / 2 + 0.16 });
+      parts(turret, cylinder(3.4, 3.4, 6, 6), steel, 40, 7, 0, { z: Math.PI / 2 + 0.16 });
       turret.position.set(0, 12, 0);
       group.add(turret);
       addTeamStripe(group, palette, 14, 12, 8);
@@ -194,8 +256,8 @@ export function createUnitModel(kind: UnitKind, palette: TeamPalette): THREE.Gro
       turret.name = "turret";
       parts(turret, cylinder(14, 15, 10, 8), team, 0, 0, 0);
       parts(turret, box(8, 7, 10), dark, -8, 2, 0);
-      parts(turret, cylinder(2.2, 2.2, 36, 6), dark, 22, 3, 6, { z: Math.PI / 2 });
-      parts(turret, cylinder(2.2, 2.2, 36, 6), dark, 22, 3, -6, { z: Math.PI / 2 });
+      parts(turret, cylinder(2.2, 2.2, 36, 6), steel, 22, 3, 6, { z: Math.PI / 2 });
+      parts(turret, cylinder(2.2, 2.2, 36, 6), steel, 22, 3, -6, { z: Math.PI / 2 });
       turret.position.set(0, 15, 0);
       group.add(turret);
       addTeamStripe(group, palette, 20, 17, 10);
@@ -209,7 +271,7 @@ export function createUnitModel(kind: UnitKind, palette: TeamPalette): THREE.Gro
       parts(turret, cylinder(11, 12, 7, 8), team, 0, 0, 0);
       parts(turret, box(10, 6, 10), dark, 0, 4, 0);
       parts(turret, new THREE.OctahedronGeometry(6, 0), glow, 4, 9, 0);
-      parts(turret, cylinder(1.6, 2.6, 22, 6), metal, 14, 3, 0, { z: Math.PI / 2 });
+      parts(turret, cylinder(1.6, 2.6, 22, 6), steel, 14, 3, 0, { z: Math.PI / 2 });
       turret.position.set(0, 13, 0);
       group.add(turret);
       break;
@@ -221,7 +283,7 @@ export function createUnitModel(kind: UnitKind, palette: TeamPalette): THREE.Gro
       launcher.name = "turret";
       parts(launcher, box(16, 8, 18), team, 0, 0, 0);
       for (const z of [-5, 0, 5]) {
-        parts(launcher, cylinder(1.8, 1.8, 20, 6), dark, 8, 5, z, { z: Math.PI / 2 - 0.5 });
+        parts(launcher, cylinder(1.8, 1.8, 20, 6), steel, 8, 5, z, { z: Math.PI / 2 - 0.5 });
         parts(launcher, cone(1.8, 4, 6), glow, 18, 10, z, { z: -Math.PI / 2 });
       }
       launcher.position.set(0, 10, 0);
@@ -253,7 +315,7 @@ export function createUnitModel(kind: UnitKind, palette: TeamPalette): THREE.Gro
       rotor.position.set(0, 27, -4);
       group.add(rotor);
       parts(group, box(4, 8, 4), dark, 0, 8, 8);
-      parts(group, cylinder(1.4, 1.4, 16, 6), dark, 0, 10, 14, { x: Math.PI / 2 });
+      parts(group, cylinder(1.4, 1.4, 16, 6), steel, 0, 10, 14, { x: Math.PI / 2 });
       parts(group, box(6, 3, 6), glow, 0, 14, -13);
       addTeamStripe(group, palette, 10, 12, 18);
       break;
@@ -312,8 +374,9 @@ export function createUnitModel(kind: UnitKind, palette: TeamPalette): THREE.Gro
 export function createBuildingModel(kind: BuildingKind, palette: TeamPalette): THREE.Group {
   const group = new THREE.Group();
   const metal = metalMaterial(0x565b5e);
-  const dark = metalMaterial(0x2e3134);
-  const rust = metalMaterial(0x74452c);
+  const steel = steelMaterial();
+  const dark = darkMaterial(0x2e3134);
+  const rust = paintMaterial(0x74452c);
   const team = teamMaterial(palette);
   const glow = teamMaterial(palette, true);
 
@@ -325,7 +388,7 @@ export function createBuildingModel(kind: BuildingKind, palette: TeamPalette): T
       parts(group, box(60, 66, 60), team, 0, 121, 0);
       parts(group, box(50, 10, 50), dark, 0, 158, 0);
       parts(group, cylinder(16, 22, 22, 8), metal, 0, 174, 0);
-      parts(group, cylinder(1.4, 1.4, 40, 4), dark, 0, 200, 0);
+      parts(group, cylinder(1.4, 1.4, 40, 4), steel, 0, 200, 0);
       parts(group, new THREE.OctahedronGeometry(6, 0), glow, 0, 224, 0);
       for (const [x, z] of [[-110, 110], [110, 110], [-110, -110], [110, -110]]) {
         parts(group, box(34, 26, 34), metal, x, 13, z);
@@ -359,7 +422,7 @@ export function createBuildingModel(kind: BuildingKind, palette: TeamPalette): T
       parts(rig, box(10, 8, 110), metal, -50, 58, 0);
       parts(rig, box(10, 8, 110), metal, 50, 58, 0);
       // Drill pipe hanging into the excavation.
-      parts(rig, cylinder(5, 7, 80, 8), dark, 0, 20, 0);
+      parts(rig, cylinder(5, 7, 80, 8), steel, 0, 20, 0);
       parts(rig, cylinder(9, 7, 18, 8), metal, 0, 54, 0);
       // Pump and lifting frame stay above the deck.
       const pump = new THREE.Group();
@@ -426,13 +489,28 @@ export function createBuildingModel(kind: BuildingKind, palette: TeamPalette): T
       turret.name = "turret";
       parts(turret, box(40, 26, 44), team, 0, 0, 0);
       parts(turret, box(14, 16, 20), dark, -18, 4, 0);
-      const singleBarrel = parts(turret, cylinder(4, 4, 56, 6), metal, 30, 2, 0, { z: Math.PI / 2 });
+      // Barrel groups per upgrade path: single, twin (Gun 2), triple
+      // (Gun 3 adds the centre tube), artillery mantlet and flame nozzle.
+      const singleBarrel = parts(turret, cylinder(4, 4, 56, 6), steel, 30, 2, 0, { z: Math.PI / 2 });
       singleBarrel.name = "barrel-single";
-      for (const z of [-8, 8]) {
-        const barrel = parts(turret, cylinder(4, 4, 56, 6), metal, 30, 2, z, { z: Math.PI / 2 });
+      for (const z of [-9, 9]) {
+        const barrel = parts(turret, cylinder(4, 4, 56, 6), steel, 30, 2, z, { z: Math.PI / 2 });
         barrel.name = "barrel-multi";
         barrel.visible = false;
       }
+      const centreBarrel = parts(turret, cylinder(3.6, 3.6, 58, 6), steel, 31, 2, 0, { z: Math.PI / 2 });
+      centreBarrel.name = "barrel-centre";
+      centreBarrel.visible = false;
+      // Elevated long gun: children inherit the barrel's recoil, so the muzzle
+      // brake rides with it instead of being a separately animated part.
+      const artyBarrel = parts(turret, cylinder(6.5, 6.5, 64, 8), steel, 26, 7, 0, { z: Math.PI / 2 + 0.18 });
+      artyBarrel.name = "barrel-arty";
+      artyBarrel.visible = false;
+      parts(artyBarrel, cylinder(8.5, 8.5, 12, 8), dark, 0, -36, 0);
+      const flameNozzle = parts(turret, cylinder(5, 8, 32, 8), steel, 24, 2, 0, { z: Math.PI / 2 });
+      flameNozzle.name = "barrel-flame";
+      flameNozzle.visible = false;
+      parts(flameNozzle, cylinder(9, 9, 5, 8), dark, 0, -16, 0);
       turret.position.set(0, 36, 0);
       group.add(turret);
       break;
@@ -444,7 +522,7 @@ export function createBuildingModel(kind: BuildingKind, palette: TeamPalette): T
       launcher.name = "turret";
       parts(launcher, box(44, 20, 36), team, 0, 0, 0);
       for (const z of [-10, 0, 10]) {
-        parts(launcher, cylinder(3, 3, 38, 6), dark, 12, 8, z, { z: -0.7 });
+        parts(launcher, cylinder(3, 3, 38, 6), steel, 12, 8, z, { z: -0.7 });
         parts(launcher, cone(3, 6, 6), glow, 28, 20, z, { z: -0.7 });
       }
       launcher.position.set(0, 32, 0);
@@ -460,7 +538,7 @@ export function createBuildingModel(kind: BuildingKind, palette: TeamPalette): T
       parts(group, box(130, 8, 16), rust, 0, 62, 0);
       parts(group, box(120, 3, 120), glow, 0, 13, 6);
       for (const x of [-30, 0, 30]) {
-        parts(group, cylinder(3, 3, 50, 6), dark, x, 34, 40, { x: Math.PI / 2 });
+        parts(group, cylinder(3, 3, 50, 6), steel, x, 34, 40, { x: Math.PI / 2 });
       }
       addTeamStripe(group, palette, 90, 62, 30);
       break;
@@ -491,13 +569,35 @@ export function createBuildingModel(kind: BuildingKind, palette: TeamPalette): T
 
 /**
  * Applies upgrade-level details that differ only in silhouette. The turret
- * starts with a single centred barrel; its first upgrade swaps that for the
- * twin cannon.
+ * walks a small upgrade tree: Gun 2 fits the twin cannon (alternating
+ * barrels), Gun 3 adds a centre tube, Artillery swaps in the long elevated
+ * mount, and Fire fits the short splash projector. Levels outside those paths
+ * leave the single barrel in place.
  */
 export function applyBuildingLevelVisuals(group: THREE.Object3D, level: number): void {
-  const twin = level >= 2;
+  const twin = level === 2 || level === 3;
+  const triple = level === 3;
+  const arty = level === 4;
+  const flame = level === 5;
   group.traverse((child) => {
-    if (child.name === "barrel-single") child.visible = !twin;
-    else if (child.name === "barrel-multi") child.visible = twin;
+    switch (child.name) {
+      case "barrel-single":
+        child.visible = level <= 1;
+        break;
+      case "barrel-multi":
+        child.visible = twin;
+        break;
+      case "barrel-centre":
+        child.visible = triple;
+        break;
+      case "barrel-arty":
+        child.visible = arty;
+        break;
+      case "barrel-flame":
+        child.visible = flame;
+        break;
+      default:
+        break;
+    }
   });
 }
