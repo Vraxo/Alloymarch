@@ -3164,3 +3164,71 @@ select.text-input {
     animation: none;
   }
 }
+
+/* ==========================================================================
+   Minimal battle chrome
+   Only credits stay at the top left; the minimap owns the top right. The
+   command panel exists only while something is selected or being placed.
+   ========================================================================== */
+
+.battle-topbar {
+  top: 14px;
+  left: 18px;
+  right: auto;
+  bottom: auto;
+  width: auto;
+  height: auto;
+  display: block;
+  gap: 0;
+  padding: 0;
+  background: none;
+  border: 0;
+}
+
+.battle-topbar .resource-block {
+  min-width: 0;
+}
+
+.battle-topbar .resource-value {
+  font-size: 24px;
+  text-shadow:
+    0 2px 10px rgba(0, 0, 0, 0.9),
+    0 0 18px rgba(239, 182, 74, 0.2);
+}
+
+.minimap-wrap {
+  top: 16px;
+  right: 16px;
+  left: auto;
+  bottom: auto;
+}
+
+.alert-list {
+  top: 222px;
+  right: 16px;
+}
+
+.battle-ui.no-selection .minimap-wrap {
+  top: 16px;
+  right: 16px;
+  bottom: auto;
+}
+
+@media (max-width: 860px) {
+  .minimap-wrap {
+    top: 12px;
+    right: 12px;
+    left: auto;
+    bottom: auto;
+  }
+
+  .alert-list {
+    top: 140px;
+    right: 12px;
+  }
+
+  .battle-topbar {
+    top: 12px;
+    left: 12px;
+  }
+}

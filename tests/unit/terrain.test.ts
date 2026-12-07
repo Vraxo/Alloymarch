@@ -51,6 +51,9 @@ describe("battlefield terrain", () => {
       const bounds = new THREE.Box3().setFromObject(pits);
       expect(bounds.min.y).toBeLessThan(-6);
       const size = new THREE.Vector3();
+      // Five six-corner rings plus the floor centre: a stepped hex pit.
+      const pitGeometry = (pits.children[0] as THREE.Mesh).geometry as THREE.BufferGeometry;
+      expect(pitGeometry.getAttribute("position").count).toBe(31);
       for (const child of pits.children) {
         const material = (child as THREE.Mesh).material as THREE.MeshStandardMaterial;
         expect(material.vertexColors).toBe(true);

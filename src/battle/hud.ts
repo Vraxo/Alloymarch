@@ -1,6 +1,5 @@
 import { BUILDING_DEFINITIONS, BUILDABLE_BUILDINGS, buildingDefinition, buildingLevel } from "../content/buildings";
 import { UNIT_DEFINITIONS, unitDefinition } from "../content/units";
-import { FOG_MODE_LABELS } from "../game/fog";
 import type {
   BuildingKind,
   BuildingState,
@@ -18,7 +17,7 @@ import { clear, el, formatNumber } from "../app/dom";
 import { formatClock } from "../game/util";
 import { iconMarkup, type IconKey } from "./icons";
 import { buildingPreviewMarkup } from "./render3d/buildingPreview";
-import { isFullscreen, toggleFullscreen } from "../app/fullscreen";
+import { toggleFullscreen } from "../app/fullscreen";
 
 /**
  * Battlefield HUD.
@@ -57,11 +56,6 @@ export class BattleHud {
   private readonly overlayContext: CanvasRenderingContext2D;
   private readonly topbar: HTMLElement;
   private readonly creditsValue: HTMLElement;
-  private readonly incomeValue: HTMLElement;
-  private readonly clockValue: HTMLElement;
-  private readonly armyValue: HTMLElement;
-  private readonly factionName: HTMLElement;
-  private readonly opponentName: HTMLElement;
   private readonly alertList: HTMLElement;
   private readonly minimap: HTMLCanvasElement;
   private readonly minimapLabel: HTMLElement;
@@ -79,7 +73,6 @@ export class BattleHud {
   private readonly commandFooter: HTMLElement;
   private readonly pauseOverlay: HTMLElement;
   private readonly resultsOverlay: HTMLElement;
-  private readonly statusPill: HTMLElement;
   private dragRect: { x0: number; y0: number; x1: number; y1: number } | null = null;
   private alerts: AlertEntry[] = [];
   private alertId = 1;
@@ -91,7 +84,6 @@ export class BattleHud {
   private selection: Set<number> = new Set();
   private toastTimer: number | null = null;
   private readonly toast: HTMLElement;
-  private readonly fullscreenButton: HTMLButtonElement;
 
   constructor(host: HTMLElement, scene: BattleScene, callbacks: HudCallbacks) {
     this.host = host;
@@ -107,46 +99,12 @@ export class BattleHud {
     if (!overlayContext) throw new Error("2D canvas unavailable");
     this.overlayContext = overlayContext;
 
-    /* top bar */
+    /* credits only */
     this.topbar = el("div", "battle-topbar");
-    const faction = el("div", "faction-block");
-    const crest = el("div", "faction-crest");
-    crest.innerHTML = "<span></span>";
-    this.factionName = el("div", "faction-name", "CRIMSON PACT");
-    const factionText = el("div", "faction-text");
-    factionText.append(this.factionName);
-    faction.append(crest, factionText);
-
     const resources = el("div", "resource-block");
     this.creditsValue = el("div", "resource-value", "$0");
-    this.incomeValue = el("div", "resource-income", "+0/s");
-    const resourceText = el("div", "resource-text");
-    resourceText.append(this.creditsValue, this.incomeValue);
-    resources.append(resourceText);
-
-    this.armyValue = el("div", "army-block", "0 UNITS");
-    this.armyValue.title = "Owned units and structures";
-
-    const clockBlock = el("div", "clock-block");
-    clockBlock.title = "Mission time";
-    this.clockValue = el("div", "clock-value", "0:00");
-    clockBlock.append(this.clockValue);
-
-    const opponent = el("div", "opponent-block");
-    this.opponentName = el("div", "opponent-name", "AZURE COMPACT");
-    opponent.append(el("span", "opponent-label", "VS"), this.opponentName);
-
-    const actions = el("div", "top-actions");
-    this.fullscreenButton = el("button", "ghost-button fullscreen-button", "FULL");
-    this.fullscreenButton.type = "button";
-    this.fullscreenButton.title = "Toggle fullscreen (Alt+Enter)";
-    this.fullscreenButton.addEventListener("click", () => void this.toggleFullscreen());
-    const pauseButton = el("button", "ghost-button", "MENU");
-    pauseButton.type = "button";
-    pauseButton.addEventListener("click", () => this.callbacks.onTogglePause());
-    actions.append(this.fullscreenButton, pauseButton);
-
-    this.topbar.append(faction, resources, this.armyValue, clockBlock, opponent, actions);
+    resources.append(this.creditsValue);
+    this.topbar.append(resources);
 
     this.alertList = el("div", "alert-list");
     const minimapWrap = el("div", "minimap-wrap");
@@ -174,7 +132,7 @@ export class BattleHud {
     this.selectionBody = el(
       "div",
       "selection-body",
-      "Drag to select. Right-click to move or attack. Click an enemy to inspect. Left-click empty ground to clear a unit selection or set a factory rally."
+      "Drag to select. Right-click to move, attack or set a rally point. Left-click empty ground to deselect. Click an enemy to inspect."
     );
     selectionPanel.append(
       el("div", "panel-tag", "BATTALION"),
@@ -190,12 +148,8 @@ export class BattleHud {
     this.commandFooter = el("div", "command-footer", "");
     commandCard.append(this.commandHead, this.commandGrid, this.commandFooter);
 
-    const statusBar = el("div", "status-bar");
-    this.statusPill = el("div", "status-pill", "SIMULATION 30 Hz · SERVER AUTHORITATIVE");
-    statusBar.append(this.statusPill);
-
     commandPanel.append(selectionPanel, commandCard);
-    this.root.append(this.topbar, this.alertList, minimapWrap, commandPanel, statusBar);
+    this.root.append(this.topbar, this.alertList, minimapWrap, commandPanel);
 
     this.toast = el("div", "toast");
     this.root.appendChild(this.toast);
@@ -206,9 +160,7 @@ export class BattleHud {
 
     this.layout();
     window.addEventListener("resize", this.layout);
-    document.addEventListener("fullscreenchange", this.syncFullscreenLabel);
     window.addEventListener("keydown", this.onFullscreenKey);
-    this.syncFullscreenLabel();
     this.paintMinimapTerrain();
   }
 
@@ -225,18 +177,13 @@ export class BattleHud {
 
   destroy(): void {
     window.removeEventListener("resize", this.layout);
-    document.removeEventListener("fullscreenchange", this.syncFullscreenLabel);
     window.removeEventListener("keydown", this.onFullscreenKey);
     this.root.remove();
   }
 
   private toggleFullscreen(): Promise<void> {
-    return toggleFullscreen(this.host).then(() => this.syncFullscreenLabel());
+    return toggleFullscreen(this.host).then(() => undefined);
   }
-
-  private syncFullscreenLabel = (): void => {
-    this.fullscreenButton.textContent = isFullscreen() ? "EXIT FULL" : "FULL";
-  };
 
   private onFullscreenKey = (event: KeyboardEvent): void => {
     if (event.key !== "Enter" || !event.altKey) return;
@@ -265,22 +212,6 @@ export class BattleHud {
 
     const me = view.players.find((player) => player.id === view.viewerPlayerId);
     this.creditsValue.textContent = `$${formatNumber(me?.credits ?? 0)}`;
-    this.incomeValue.textContent = `+${formatNumber(me?.income ?? 0)}/s`;
-    this.clockValue.textContent = formatClock(view.time);
-    const own = [...view.entities.values()].filter((entity) => entity.team === view.viewerTeam);
-    const unitCount = own.filter((entity) => entity.category === "unit").length;
-    const buildingCount = own.filter((entity) => entity.category === "building").length;
-    this.armyValue.textContent = `${unitCount} UNITS`;
-    this.armyValue.title = `${unitCount} units · ${buildingCount} structures`;
-    this.factionName.textContent = view.viewerTeam === 0 ? "CRIMSON PACT" : "AZURE COMPACT";
-
-    const opponent = view.players.find((player) => player.team !== view.viewerTeam);
-    this.opponentName.textContent = opponent?.name.toUpperCase() ?? "UNKNOWN";
-    this.opponentName.classList.toggle("eliminated", Boolean(opponent && !opponent.alive));
-    this.statusPill.textContent =
-      view.phase === "finished"
-        ? `MATCH COMPLETE · ${FOG_MODE_LABELS[view.fogMode]}`
-        : `${options.connection ?? "LOCAL SIMULATION"} · ${FOG_MODE_LABELS[view.fogMode]} · TICK ${view.tick} · ${Math.round(view.time)}s`;
 
     this.renderAlerts(now);
     this.renderSelection(view, selection);
@@ -376,7 +307,7 @@ export class BattleHud {
       this.selectionHealth.classList.add("hidden");
       this.selectionTitle.style.color = "";
       this.selectionTitle.textContent = "NO SELECTION";
-      this.selectionBody.textContent = "Drag to select units. Right-click to move, attack or set a rally point.";
+      this.selectionBody.textContent = "Drag to select units. Right-click to move, attack or set a rally point. Left-click empty ground to deselect.";
       return;
     }
 
@@ -628,7 +559,7 @@ export class BattleHud {
         const progress = 1 - factory.upgrade.remaining / factory.upgrade.total;
         this.commandFooter.textContent = `Upgrading to tier ${factory.upgrade.targetLevel} — ${Math.round(progress * 100)}%`;
       } else {
-        this.commandFooter.textContent = "Left- or right-click the battlefield to set the destination for new units. Click a queued unit to refund it.";
+        this.commandFooter.textContent = "Right-click the battlefield to set the destination for new units. Click a queued unit to refund it.";
       }
       return;
     }
@@ -642,7 +573,7 @@ export class BattleHud {
     const hint = el(
       "div",
       "placement-copy",
-      "Right-click to move or attack · Left-click empty ground or Esc to deselect · Double-click selects a type · A + click attack-moves"
+      "Right-click to move, attack or set a rally · Left-click empty ground or Esc to deselect · Double-click selects a type · A + click attack-moves"
     );
     this.commandGrid.appendChild(hint);
     if (selected.length === 0) {
@@ -785,13 +716,29 @@ export class BattleHud {
           tile === TERRAIN_ROCK
             ? "#3b4039"
             : tile === TERRAIN_POOL
-              ? "#c99a3d"
+              ? "#4a6a35"
               : tile === TERRAIN_WATER
                 ? "#2b5f70"
                 : tile === TERRAIN_LAVA
                   ? "#c9481f"
                   : "#4a6a35";
         context.fillRect(x * cellW, y * cellH, Math.ceil(cellW), Math.ceil(cellH));
+        if (tile === TERRAIN_POOL) {
+          const centerX = (x + 0.5) * cellW;
+          const centerY = (y + 0.5) * cellH;
+          const radius = Math.min(cellW, cellH) * 0.46;
+          context.fillStyle = "#c99a3d";
+          context.beginPath();
+          for (let corner = 0; corner < 6; corner += 1) {
+            const angle = (corner / 6) * Math.PI * 2;
+            const px = centerX + Math.cos(angle) * radius;
+            const py = centerY + Math.sin(angle) * radius;
+            if (corner === 0) context.moveTo(px, py);
+            else context.lineTo(px, py);
+          }
+          context.closePath();
+          context.fill();
+        }
       }
     }
   }

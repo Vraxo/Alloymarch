@@ -302,29 +302,12 @@ export class BattleInput {
       return;
     }
 
-    // Left-clicking empty ground clears a unit selection. Movement and attacks
-    // stay on the right mouse button, so the two clicks never do the same job.
+    // Left-clicking empty ground always clears the selection, including a
+    // selected production structure. Only the right mouse button issues orders
+    // or sets a rally point.
     if (!additive) {
-      if (this.selectedUnits().length > 0) {
-        this.applySelection(new Set());
-        return;
-      }
-      // Production structures still accept a destination from the left click.
-      const world = this.options.scene.screenToWorld(event.clientX, event.clientY);
-      const factories = this.selectedProductionBuildings();
-      if (factories.length > 0 && world) {
-        for (const factory of factories) {
-          this.options.issue({
-            playerId: view.viewerPlayerId,
-            type: "set-rally",
-            buildingId: factory.id,
-            x: world.x,
-            y: world.y
-          });
-        }
-        return;
-      }
-      next.clear();
+      this.applySelection(new Set());
+      return;
     }
     this.applySelection(next);
   }
