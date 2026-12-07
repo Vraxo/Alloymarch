@@ -18,8 +18,13 @@ interface GrassField {
   time: THREE.IUniform<number>;
 }
 
-/** Tufts per ground cell. ~28 gives continuous cover without hammering the GPU. */
-const GRASS_PER_TILE = 28;
+/**
+ * A 10x10 lattice per ground cell gives a continuous, uniform lawn rather than
+ * scattered clumps. Two crossed cards per tuft keep the whole field in one
+ * instanced draw call.
+ */
+const GRASS_PER_TILE = 100;
+const GRASS_COLUMNS = 10;
 
 export function createTerrain(map: MatchMap): TerrainView {
   const group = new THREE.Group();
@@ -36,9 +41,7 @@ export function createTerrain(map: MatchMap): TerrainView {
   const colors: number[] = [];
   const position = geometry.getAttribute("position");
   const verdant = map.theme === "verdant";
-  const sand = new THREE.Color(verdant ? 0x4c7036 : 0x435a30);
-  const sandLight = new THREE.Color(verdant ? 0x53783b : 0x4b6135);
-  const sandDark = new THREE.Color(verdant ? 0x466633 : 0x3d522b);
+  const sand = new THREE.Color(verdant ? 0x4f7437 : 0x465f31);
   const rock = new THREE.Color(0x6a635a);
   // Pool-adjacent ground stays grass-toned: the pit geometry supplies the
   // darkness. Tinting shared boundary vertices black bled into a blurry halo
@@ -63,9 +66,10 @@ export function createTerrain(map: MatchMap): TerrainView {
     else if (terrain === TERRAIN_WATER) color.copy(waterBed).offsetHSL(0, 0, (noise - 0.5) * 0.03);
     else if (terrain === TERRAIN_LAVA) color.copy(lavaBed).offsetHSL(0, 0, (noise - 0.5) * 0.04);
     else {
-      // Keep the grass field even. The old high-contrast patches and diagonal
-      // banding read as giant shadows cast across the terrain.
-      color.copy(sand).lerp(noise > 0.5 ? sandLight : sandDark, Math.abs(noise - 0.5) * 0.38);
+      // The field is one continuous lawn. Patch variation at tile scale read
+      // as bald spots and banding; all surface variation now comes from the
+      // short-grass detail map and the instanced blades.
+      color.copy(sand);
     }
     colors.push(color.r, color.g, color.b);
   }
@@ -86,7 +90,7 @@ export function createTerrain(map: MatchMap): TerrainView {
     metalness: 0.05,
     flatShading: false,
     ...(poolCutout ? { alphaMap: poolCutout, alphaTest: 0.5 } : {}),
-    ...(groundDetail ? { map: groundDetail, bumpMap: groundDetail, bumpScale: 0.8, roughnessMap: groundDetail } : {})
+    ...(groundDetail ? { map: groundDetail, bumpMap: groundDetail, bumpScale: 0.45, roughnessMap: groundDetail } : {})
   });
   const ground = new THREE.Mesh(geometry, groundMaterial);
   // Geometry is centred on the origin while map/rock/pool coordinates are
@@ -313,10 +317,10 @@ export function createTerrain(map: MatchMap): TerrainView {
 }
 
 /**
- * Instanced grass tufts: three crossed alpha-tested cards per tuft, tinted per
- * instance and bent in the vertex shader. One draw call for the whole field;
- * tufts never cast shadows (the sun's shadow map cannot resolve them) but do
- * receive them.
+ * Instanced short grass: a dense lattice of two-card tufts, tinted within one
+ * narrow green range and bent in the vertex shader. One draw call for the whole
+ * field; tufts never cast shadows (the sun's shadow map cannot resolve them)
+ * but do receive them.
  */
 function createGrassField(map: MatchMap, verdant: boolean): GrassField | null {
   if (typeof document === "undefined") return null;
@@ -360,8 +364,8 @@ function createGrassField(map: MatchMap, verdant: boolean): GrassField | null {
   mesh.castShadow = false;
 
   const palettes = verdant
-    ? [0x7fa54f, 0x6f9846, 0x90b262, 0x5e853d, 0xa2ba6c]
-    : [0x8b9955, 0x798a49, 0x9da862, 0x6a7b3f, 0xaab06d];
+    ? [0x7d9b4b, 0x789447, 0x82a04f, 0x759246]
+    : [0x879852, 0x82934d, 0x8c9d57, 0x7e8e49];
   const dummy = new THREE.Object3D();
   const color = new THREE.Color();
   let index = 0;
@@ -369,21 +373,35 @@ function createGrassField(map: MatchMap, verdant: boolean): GrassField | null {
     for (let tx = 0; tx < map.width; tx += 1) {
       if (map.terrain[ty * map.width + tx] !== TERRAIN_GROUND) continue;
       for (let tuft = 0; tuft < GRASS_PER_TILE; tuft += 1) {
-        // Inset the tuft centre by more than half its widest card, so grass on
-        // a shoreline never overhangs water or lava.
-        const localX = 0.13 + hash2(tx * 149 + tuft * 17, ty * 83 + 7) * 0.74;
-        const localZ = 0.13 + hash2(tx * 61 + 5, ty * 137 + tuft * 29) * 0.74;
-        const width = 8 + hash2(tx * 31 + tuft, ty * 43 + 11) * 7;
-        const height = 6 + hash2(tx * 73 + 3, ty * 29 + tuft * 19) * 8;
-        dummy.position.set((tx + localX) * map.tileSize, 0, (ty + localZ) * map.tileSize);
+        const column = tuft % GRASS_COLUMNS;
+        const row = Math.floor(tuft / GRASS_COLUMNS);
+        const width = 5.5 + hash2(tx * 31 + tuft, ty * 43 + 11) * 2.2;
+        const height = 4 + hash2(tx * 73 + 3, ty * 29 + tuft * 19) * 3;
+        const spacing = map.tileSize / GRASS_COLUMNS;
+        let localX = (column + 0.5) * spacing + (hash2(tx * 149 + tuft * 17, ty * 83 + 7) - 0.5) * spacing * 0.7;
+        let localZ = (row + 0.5) * spacing + (hash2(tx * 61 + 5, ty * 137 + tuft * 29) - 0.5) * spacing * 0.7;
+        // Overlap neighbouring ground cells so the lawn has no tile seams, but
+        // stop a card at any shoreline instead of letting it hang over water.
+        const half = width / 2;
+        const west = tx > 0 ? map.terrain[ty * map.width + tx - 1] : -1;
+        const east = tx < map.width - 1 ? map.terrain[ty * map.width + tx + 1] : -1;
+        const north = ty > 0 ? map.terrain[(ty - 1) * map.width + tx] : -1;
+        const south = ty < map.height - 1 ? map.terrain[(ty + 1) * map.width + tx] : -1;
+        if (west !== TERRAIN_GROUND) localX = Math.max(half, localX);
+        if (east !== TERRAIN_GROUND) localX = Math.min(map.tileSize - half, localX);
+        if (north !== TERRAIN_GROUND) localZ = Math.max(half, localZ);
+        if (south !== TERRAIN_GROUND) localZ = Math.min(map.tileSize - half, localZ);
+        dummy.position.set(tx * map.tileSize + localX, 0, ty * map.tileSize + localZ);
         dummy.rotation.set(0, hash2(tx * 97 + tuft, ty * 59 + 23) * Math.PI * 2, 0);
         dummy.scale.set(width, height, width);
         dummy.updateMatrix();
         mesh.setMatrixAt(index, dummy.matrix);
-        const hueShift = hash2(tx * 11 + tuft * 3, ty * 19 + 31);
+        // Keep the tint close to one lawn green: wide per-tuft variation was
+        // what made the field read as scattered patches.
+        const shift = hash2(tx * 11 + tuft * 3, ty * 19 + 31) - 0.5;
         color
           .setHex(palettes[Math.floor(hash2(tx * 47 + tuft, ty * 71 + 37) * palettes.length)])
-          .offsetHSL((hueShift - 0.5) * 0.025, (hueShift - 0.5) * 0.16, (hash2(tx * 7 + tuft, ty * 89) - 0.5) * 0.18);
+          .offsetHSL(shift * 0.008, shift * 0.04, shift * 0.05);
         mesh.setColorAt(index, color);
         index += 1;
       }
@@ -401,7 +419,7 @@ function createGrassGeometry(): THREE.BufferGeometry {
   const uvs: number[] = [];
   const normals: number[] = [];
   const indices: number[] = [];
-  const planes = 3;
+  const planes = 2;
   for (let plane = 0; plane < planes; plane += 1) {
     const angle = (plane / planes) * Math.PI;
     const cos = Math.cos(angle);
@@ -448,12 +466,12 @@ function createGrassTexture(): { color: THREE.CanvasTexture; alpha: THREE.Canvas
     [alphaContext, true]
   ] as const) {
     context.lineCap = "round";
-    for (let blade = 0; blade < 20; blade += 1) {
+    for (let blade = 0; blade < 26; blade += 1) {
       const rootX = 8 + hash2(blade, 3) * 112;
-      const tipX = rootX + (hash2(blade, 7) - 0.5) * 46;
-      const tipY = 6 + hash2(blade, 11) * 58;
+      const tipX = rootX + (hash2(blade, 7) - 0.5) * 30;
+      const tipY = 8 + hash2(blade, 11) * 30;
       const controlX = rootX + (hash2(blade, 13) - 0.5) * 26;
-      const controlY = 40 + hash2(blade, 17) * 62;
+      const controlY = 55 + hash2(blade, 17) * 50;
       if (mask) {
         context.strokeStyle = "rgba(255, 255, 255, 1)";
       } else {
@@ -463,17 +481,11 @@ function createGrassTexture(): { color: THREE.CanvasTexture; alpha: THREE.Canvas
         gradient.addColorStop(1, "rgba(246, 249, 218, 1)");
         context.strokeStyle = gradient;
       }
-      context.lineWidth = 1.7 + hash2(blade, 19) * 1.8;
+      context.lineWidth = 1.3 + hash2(blade, 19) * 1.2;
       context.beginPath();
       context.moveTo(rootX, size);
       context.quadraticCurveTo(controlX, controlY, tipX, tipY);
       context.stroke();
-      if (blade % 5 === 0) {
-        context.fillStyle = mask ? "rgba(255, 255, 255, 1)" : "rgba(232, 231, 178, 0.98)";
-        context.beginPath();
-        context.ellipse(tipX, tipY - 2, 1.6, 4.2, (tipX - controlX) * 0.01, 0, Math.PI * 2);
-        context.fill();
-      }
     }
   }
 
@@ -542,27 +554,35 @@ function createGroundDetail(ashen: boolean): THREE.Texture | null {
   canvas.height = size;
   const context = canvas.getContext("2d");
   if (!context) return null;
-  // Neutral, slightly warm base so the map only modulates the vertex colours.
-  // Grain and pebbles are finer than a tile, which keeps the old camouflage
-  // banding from returning while still giving the field a real surface.
-  context.fillStyle = ashen ? "#eeeae0" : "#edede4";
+  // Near-white base: the ground's vertex colour supplies the green, while this
+  // map paints a continuous carpet of short blades. One repeat covers four
+  // world tiles, so blade length lands at roughly 3-6 world units.
+  context.fillStyle = ashen ? "#e7e8d6" : "#e6ead3";
   context.fillRect(0, 0, size, size);
-  for (let index = 0; index < 15000; index += 1) {
-    const x = hash2(index, 11) * size;
-    const y = hash2(index, 29) * size;
-    const value = 194 + Math.floor(hash2(index, 47) * 58);
-    context.fillStyle = `rgba(${value}, ${value}, ${value - 3}, ${0.25 + hash2(index, 53) * 0.35})`;
-    const px = hash2(index, 59) > 0.94 ? 2 : 1;
-    context.fillRect(x, y, px, px);
-  }
-  for (let index = 0; index < 260; index += 1) {
-    const x = hash2(index, 71) * size;
-    const y = hash2(index, 79) * size;
-    const radius = 1.2 + hash2(index, 83) * 2.8;
-    context.fillStyle = "rgba(118, 112, 100, 0.22)";
-    context.beginPath();
-    context.ellipse(x, y, radius, radius * 0.7, hash2(index, 89) * Math.PI, 0, Math.PI * 2);
-    context.fill();
+
+  // Dense, very short strokes. Light and dark passes overlap enough that no
+  // bare base shows through, which keeps the lawn from reading as patches.
+  context.lineCap = "round";
+  for (let pass = 0; pass < 2; pass += 1) {
+    for (let index = 0; index < 11000; index += 1) {
+      const x = hash2(index, 101 + pass * 17) * size;
+      const y = hash2(index, 137 + pass * 23) * size;
+      const length = 3.5 + hash2(index, 149 + pass) * 8;
+      const angle = hash2(index, 157 + pass * 3) * Math.PI * 2;
+      const bend = (hash2(index, 163 + pass * 7) - 0.5) * 3;
+      const value = pass === 0 ? 150 + Math.floor(hash2(index, 173) * 55) : 224 + Math.floor(hash2(index, 181) * 31);
+      context.strokeStyle = `rgba(${value}, ${value + 5}, ${value - 9}, ${0.18 + hash2(index, 191) * 0.3})`;
+      context.lineWidth = 0.8 + hash2(index, 197) * 0.9;
+      context.beginPath();
+      context.moveTo(x, y);
+      context.quadraticCurveTo(
+        x + Math.cos(angle) * length * 0.55 + bend,
+        y + Math.sin(angle) * length * 0.55,
+        x + Math.cos(angle) * length,
+        y + Math.sin(angle) * length
+      );
+      context.stroke();
+    }
   }
 
   const texture = new THREE.CanvasTexture(canvas);
