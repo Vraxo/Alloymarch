@@ -333,10 +333,18 @@ export class BattleController {
     this.playOrderSound(command);
   }
 
-  /** A short field-comm chirp for commands that commit a destination. */
+  /** A short field-comm chirp plus a ground ripple at the committed point. */
   private playOrderSound(command: Command): void {
-    if (command.type === "move" || command.type === "attack" || command.type === "set-rally") {
+    if (command.type === "move") {
       this.audio.play("order");
+      this.scene.pulseAt(command.x, command.y);
+    } else if (command.type === "set-rally") {
+      this.audio.play("order");
+      this.scene.pulseAt(command.x, command.y);
+    } else if (command.type === "attack") {
+      this.audio.play("order");
+      const target = this.view.entities.get(command.targetId);
+      if (target) this.scene.pulseAt(target.x, target.y, 0xff9a6a);
     }
   }
 

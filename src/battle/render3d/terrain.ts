@@ -1,9 +1,10 @@
 import * as THREE from "three";
 import { TERRAIN_GROUND, TERRAIN_LAVA, TERRAIN_POOL, TERRAIN_ROCK, TERRAIN_WATER, type MatchMap } from "../../game/types";
+import { isSharedSurfaceTexture, surfaceTexture } from "./textures";
 
 /**
- * Terrain is one vertex-coloured mesh plus instanced rocks and shallow dark
- * resource dents. Static geometry is built once per match; nothing here changes
+ * Terrain is one vertex-coloured mesh plus instanced rocks and recessed
+ * resource pits. Static geometry is built once per match; nothing here changes
  * per tick.
  */
 export interface TerrainView {
@@ -31,8 +32,10 @@ export function createTerrain(map: MatchMap): TerrainView {
   const sandLight = new THREE.Color(verdant ? 0x53783b : 0x4b6135);
   const sandDark = new THREE.Color(verdant ? 0x466633 : 0x3d522b);
   const rock = new THREE.Color(0x6a635a);
-  // Resource dents are almost black; no gold fill or emissive glow.
-  const pool = new THREE.Color(0x1c1a14);
+  // Pool-adjacent ground stays grass-toned: the pit geometry supplies the
+  // darkness. Tinting shared boundary vertices black bled into a blurry halo
+  // around every hole.
+  const pool = new THREE.Color(verdant ? 0x425c2f : 0x3a4d29);
   // Beds stay dark and neutral. Colouring the ground beneath water/lava teal
   // or orange bleeds through the shared shoreline vertices as a glowing halo.
   const waterBed = new THREE.Color(0x173029);
@@ -41,6 +44,25 @@ export function createTerrain(map: MatchMap): TerrainView {
     x: (pool.x + 0.5) * map.tileSize,
     y: (pool.y + 0.5) * map.tileSize
   }));
+  const isInsidePoolHole = (worldX: number, worldZ: number): boolean =>
+    poolCenters.some((center) => Math.hypot(worldX - center.x, worldZ - center.y) < map.tileSize * 0.75);
+
+  // Cut the pool tiles out of the ground so the recessed pit below is visible.
+  const groundIndex = geometry.getIndex();
+  if (groundIndex) {
+    const kept: number[] = [];
+    for (let triangle = 0; triangle < groundIndex.count; triangle += 3) {
+      const a = groundIndex.getX(triangle);
+      const b = groundIndex.getX(triangle + 1);
+      const c = groundIndex.getX(triangle + 2);
+      const inPool =
+        isInsidePoolHole(position.getX(a) + width / 2, position.getZ(a) + height / 2) &&
+        isInsidePoolHole(position.getX(b) + width / 2, position.getZ(b) + height / 2) &&
+        isInsidePoolHole(position.getX(c) + width / 2, position.getZ(c) + height / 2);
+      if (!inPool) kept.push(a, b, c);
+    }
+    geometry.setIndex(kept);
+  }
 
   for (let index = 0; index < position.count; index += 1) {
     const x = position.getX(index);
@@ -61,18 +83,6 @@ export function createTerrain(map: MatchMap): TerrainView {
       // banding read as giant shadows cast across the terrain.
       color.copy(sand).lerp(noise > 0.5 ? sandLight : sandDark, Math.abs(noise - 0.5) * 0.38);
     }
-    // Carve a shallow bowl into the ground itself instead of laying a dark
-    // decal over it. The extractor base spans the lip, so machinery reads as
-    // sitting over a genuine hole rather than a stacked sprite.
-    let dent = 0;
-    for (const center of poolCenters) {
-      const distance = Math.hypot(worldX - center.x, worldZ - center.y);
-      const reach = map.tileSize * 0.72;
-      if (distance < reach) {
-        dent = Math.max(dent, 12 * Math.pow(1 - distance / reach, 1.5));
-      }
-    }
-    if (dent > 0) position.setY(index, position.getY(index) - dent);
     colors.push(color.r, color.g, color.b);
   }
   geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
@@ -84,10 +94,10 @@ export function createTerrain(map: MatchMap): TerrainView {
   }
   const groundMaterial = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    map: groundDetail,
     roughness: 1,
     metalness: 0.05,
-    flatShading: false
+    flatShading: false,
+    ...(groundDetail ? { map: groundDetail, bumpMap: groundDetail, bumpScale: 0.8, roughnessMap: groundDetail } : {})
   });
   const ground = new THREE.Mesh(geometry, groundMaterial);
   // Geometry is centred on the origin while map/rock/pool coordinates are
@@ -97,9 +107,14 @@ export function createTerrain(map: MatchMap): TerrainView {
   group.add(ground);
 
   // Outer apron so the map does not end in a void.
+  const apronDetail = surfaceTexture("ground", 18, 18);
   const apron = new THREE.Mesh(
     new THREE.PlaneGeometry(width * 2.4, height * 2.4),
-    new THREE.MeshStandardMaterial({ color: verdant ? 0x2b3b22 : 0x293522, roughness: 1 })
+    new THREE.MeshStandardMaterial({
+      color: verdant ? 0x2b3b22 : 0x293522,
+      roughness: 1,
+      ...(apronDetail ? { map: apronDetail, bumpMap: apronDetail, bumpScale: 1.4 } : {})
+    })
   );
   apron.rotation.x = -Math.PI / 2;
   apron.position.set(width / 2, -2.5, height / 2);
@@ -131,13 +146,15 @@ export function createTerrain(map: MatchMap): TerrainView {
   surfaceGeometry.rotateX(-Math.PI / 2);
   const surfaceMatrix = new THREE.Matrix4();
   if (lavaTiles.length > 0) {
+    const lavaDetail = surfaceTexture("rock", 1);
     const lavaMesh = new THREE.InstancedMesh(
       surfaceGeometry,
       new THREE.MeshStandardMaterial({
         color: 0xd5531e,
         emissive: 0x9a2600,
         emissiveIntensity: 1.35,
-        roughness: 0.74
+        roughness: 0.74,
+        ...(lavaDetail ? { map: lavaDetail, bumpMap: lavaDetail, bumpScale: 1.2 } : {})
       }),
       lavaTiles.length
     );
@@ -160,7 +177,14 @@ export function createTerrain(map: MatchMap): TerrainView {
   }
 
   const rockGeometry = new THREE.IcosahedronGeometry(1, 0);
-  const rockMaterial = new THREE.MeshStandardMaterial({ color: 0x67605a, roughness: 0.95, metalness: 0.08, flatShading: true });
+  const rockDetail = surfaceTexture("rock", 1);
+  const rockMaterial = new THREE.MeshStandardMaterial({
+    color: 0x67605a,
+    roughness: 0.95,
+    metalness: 0.08,
+    flatShading: true,
+    ...(rockDetail ? { map: rockDetail, bumpMap: rockDetail, bumpScale: 2.2 } : {})
+  });
   const rockMesh = new THREE.InstancedMesh(rockGeometry, rockMaterial, Math.max(1, rockTiles.length * 2));
   const matrix = new THREE.Matrix4();
   const quaternion = new THREE.Quaternion();
@@ -189,15 +213,62 @@ export function createTerrain(map: MatchMap): TerrainView {
   rockMesh.castShadow = true;
   group.add(rockMesh);
 
-  /* ---------------- resource pools ----------------
-     The dark pool tiles are carved directly into the ground mesh above; there
-     is deliberately no second decal mesh hovering over the terrain.
-     ------------------------------------------------------------------ */
+  /* ---------------- resource pools ---------------- */
+
+  const poolPits = new THREE.Group();
+  poolPits.name = "resource-pits";
+  const pitDetail = surfaceTexture("rock", 2);
+  const pitMaterial = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.96,
+    metalness: 0.02,
+    flatShading: true,
+    side: THREE.DoubleSide,
+    ...(pitDetail ? { map: pitDetail, bumpMap: pitDetail, bumpScale: 1.8 } : {})
+  });
+  for (const anchor of map.pools) {
+    const pit = new THREE.Mesh(createPoolPitGeometry(map.tileSize * 0.78, anchor.x, anchor.y), pitMaterial);
+    pit.position.set((anchor.x + 0.5) * map.tileSize, 0, (anchor.y + 0.5) * map.tileSize);
+    pit.receiveShadow = true;
+    poolPits.add(pit);
+  }
+  group.add(poolPits);
+
+  // Broken spoil around the lip sells the excavation and breaks the perfect
+  // circular silhouette without pasting a sprite on the ground.
+  const poolRubble = new THREE.InstancedMesh(rockGeometry, rockMaterial, Math.max(1, map.pools.length * 7));
+  let rubbleCount = 0;
+  for (const anchor of map.pools) {
+    for (let shard = 0; shard < 7; shard += 1) {
+      const angle = (shard / 7) * Math.PI * 2 + hash2(anchor.x + shard, anchor.y + 41) * 0.65;
+      const radius = map.tileSize * (0.58 + hash2(anchor.y + shard, anchor.x) * 0.16);
+      const size = 3 + hash2(anchor.x + shard * 5, anchor.y + 7) * 5;
+      positionVector.set(
+        (anchor.x + 0.5) * map.tileSize + Math.cos(angle) * radius,
+        size * 0.35,
+        (anchor.y + 0.5) * map.tileSize + Math.sin(angle) * radius
+      );
+      quaternion.setFromEuler(new THREE.Euler(hash2(anchor.x, anchor.y) * 0.5, angle, 0));
+      scale.set(size, size * 0.55, size);
+      matrix.compose(positionVector, quaternion, scale);
+      poolRubble.setMatrixAt(rubbleCount++, matrix);
+    }
+  }
+  poolRubble.count = rubbleCount;
+  poolRubble.instanceMatrix.needsUpdate = true;
+  poolRubble.castShadow = true;
+  poolRubble.receiveShadow = true;
+  group.add(poolRubble);
 
   /* ---------------- scattered debris ---------------- */
 
   const debrisGeometry = new THREE.BoxGeometry(1, 1, 1);
-  const debrisMaterial = new THREE.MeshStandardMaterial({ color: 0x5d564c, roughness: 0.9 });
+  const debrisDetail = surfaceTexture("rock", 1);
+  const debrisMaterial = new THREE.MeshStandardMaterial({
+    color: 0x5d564c,
+    roughness: 0.9,
+    ...(debrisDetail ? { map: debrisDetail, bumpMap: debrisDetail, bumpScale: 1.5 } : {})
+  });
   const debris = new THREE.InstancedMesh(debrisGeometry, debrisMaterial, 260);
   let debrisCount = 0;
   for (let attempt = 0; attempt < 1200 && debrisCount < 260; attempt += 1) {
@@ -227,9 +298,9 @@ export function createTerrain(map: MatchMap): TerrainView {
         const material = mesh.material as THREE.Material | THREE.Material[] | undefined;
         const disposeMaterial = (entry: THREE.Material): void => {
           const standard = entry as THREE.MeshStandardMaterial;
-          standard.map?.dispose();
-          standard.alphaMap?.dispose();
-          standard.bumpMap?.dispose();
+          if (!isSharedSurfaceTexture(standard.map)) standard.map?.dispose();
+          if (!isSharedSurfaceTexture(standard.alphaMap)) standard.alphaMap?.dispose();
+          if (!isSharedSurfaceTexture(standard.bumpMap)) standard.bumpMap?.dispose();
           entry.dispose();
         };
         if (Array.isArray(material)) material.forEach(disposeMaterial);
@@ -246,23 +317,33 @@ export function createTerrain(map: MatchMap): TerrainView {
  */
 function createGroundDetail(ashen: boolean): THREE.Texture | null {
   if (typeof document === "undefined") return null;
-  const size = 256;
+  const size = 512;
   const canvas = document.createElement("canvas");
   canvas.width = size;
   canvas.height = size;
   const context = canvas.getContext("2d");
   if (!context) return null;
-  // Near-white so the map only modulates the vertex colours very slightly.
-  // The previous dark blade strokes and grit tiles tiled into a visible
-  // camouflage-like shadow pattern, which fought the clean grass field.
-  context.fillStyle = ashen ? "#f7f4ec" : "#f8f8f2";
+  // Neutral, slightly warm base so the map only modulates the vertex colours.
+  // Grain and pebbles are finer than a tile, which keeps the old camouflage
+  // banding from returning while still giving the field a real surface.
+  context.fillStyle = ashen ? "#eeeae0" : "#edede4";
   context.fillRect(0, 0, size, size);
-  for (let index = 0; index < 3200; index += 1) {
+  for (let index = 0; index < 15000; index += 1) {
     const x = hash2(index, 11) * size;
     const y = hash2(index, 29) * size;
-    const value = 238 + Math.floor(hash2(index, 47) * 16);
-    context.fillStyle = `rgb(${value}, ${value}, ${value})`;
-    context.fillRect(x, y, 1, 1);
+    const value = 194 + Math.floor(hash2(index, 47) * 58);
+    context.fillStyle = `rgba(${value}, ${value}, ${value - 3}, ${0.25 + hash2(index, 53) * 0.35})`;
+    const px = hash2(index, 59) > 0.94 ? 2 : 1;
+    context.fillRect(x, y, px, px);
+  }
+  for (let index = 0; index < 260; index += 1) {
+    const x = hash2(index, 71) * size;
+    const y = hash2(index, 79) * size;
+    const radius = 1.2 + hash2(index, 83) * 2.8;
+    context.fillStyle = "rgba(118, 112, 100, 0.22)";
+    context.beginPath();
+    context.ellipse(x, y, radius, radius * 0.7, hash2(index, 89) * Math.PI, 0, Math.PI * 2);
+    context.fill();
   }
 
   const texture = new THREE.CanvasTexture(canvas);
@@ -465,6 +546,63 @@ function createShoreFoam(maskCanvas: HTMLCanvasElement, maskData: ImageData): TH
   return texture;
 }
 
+
+/**
+ * Irregular excavated pit. The outer lip overlaps the hole cut in the ground,
+ * then four rings step down to a dark floor. The extractor base covers the
+ * centre, leaving a readable lip and wall around it.
+ */
+function createPoolPitGeometry(radius: number, seedX: number, seedY: number): THREE.BufferGeometry {
+  const segments = 22;
+  const rings = [
+    { radius: 1, y: 0.7, color: new THREE.Color(0x6c6255), seed: 11 },
+    { radius: 0.82, y: 0.15, color: new THREE.Color(0x4b4134), seed: 23 },
+    { radius: 0.62, y: -5.2, color: new THREE.Color(0x2a2218), seed: 37 },
+    { radius: 0.42, y: -8.2, color: new THREE.Color(0x15110c), seed: 53 },
+    { radius: 0.16, y: -9.1, color: new THREE.Color(0x080604), seed: 71 }
+  ];
+  const positions: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+  for (const [ringIndex, ring] of rings.entries()) {
+    for (let point = 0; point < segments; point += 1) {
+      const angle = (point / segments) * Math.PI * 2;
+      const wobble = 0.88 + hash2(seedX + ring.seed + point, seedY + ringIndex * 13) * 0.2;
+      const r = radius * ring.radius * wobble;
+      positions.push(Math.cos(angle) * r, ring.y, Math.sin(angle) * r);
+      colors.push(ring.color.r, ring.color.g, ring.color.b);
+    }
+  }
+  const uvs: number[] = [];
+  for (let point = 0; point < positions.length / 3; point += 1) {
+    uvs.push(0.5 + positions[point * 3] / (radius * 2), 0.5 + positions[point * 3 + 2] / (radius * 2));
+  }
+  const centerIndex = positions.length / 3;
+  positions.push(0, -9.4, 0);
+  uvs.push(0.5, 0.5);
+  colors.push(0.02, 0.017, 0.012);
+  for (let ringIndex = 0; ringIndex < rings.length - 1; ringIndex += 1) {
+    for (let point = 0; point < segments; point += 1) {
+      const next = (point + 1) % segments;
+      const a = ringIndex * segments + point;
+      const b = ringIndex * segments + next;
+      const c = (ringIndex + 1) * segments + point;
+      const d = (ringIndex + 1) * segments + next;
+      indices.push(a, c, b, b, c, d);
+    }
+  }
+  const lastRing = (rings.length - 1) * segments;
+  for (let point = 0; point < segments; point += 1) {
+    indices.push(lastRing + point, centerIndex, lastRing + ((point + 1) % segments));
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+  geometry.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+}
 
 function hash2(x: number, y: number): number {
   let value = Math.imul(x | 0, 374761393) ^ Math.imul(y | 0, 668265263);

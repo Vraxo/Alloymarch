@@ -32,38 +32,27 @@ describe("battlefield terrain", () => {
     }
   });
 
-  it("carves resource pools directly into the ground instead of stacking a decal", () => {
+  it("cuts real pits into the ground and fills them with recessed geometry", () => {
     const map = createMap(20261205, "dust-basin");
     const terrain = createTerrain(map);
     try {
       const ground = terrain.group.children[0] as THREE.Mesh;
       const geometry = ground.geometry as THREE.PlaneGeometry;
-      const position = geometry.getAttribute("position");
-      const color = geometry.getAttribute("color");
-      const width = map.width * map.tileSize;
-      const height = map.height * map.tileSize;
-      const pool = map.pools[0];
-      const centerX = (pool.x + 0.5) * map.tileSize;
-      const centerZ = (pool.y + 0.5) * map.tileSize;
-      let nearest = -1;
-      let nearestDistance = Infinity;
-      for (let index = 0; index < position.count; index += 1) {
-        const distance = Math.hypot(
-          position.getX(index) + width / 2 - centerX,
-          position.getZ(index) + height / 2 - centerZ
-        );
-        if (distance < nearestDistance) {
-          nearestDistance = distance;
-          nearest = index;
-        }
+      const index = geometry.getIndex();
+      expect(index).toBeTruthy();
+      const fullTriangles = geometry.parameters.widthSegments * geometry.parameters.heightSegments * 6;
+      expect(index!.count).toBeLessThan(fullTriangles);
+
+      const pits = terrain.group.getObjectByName("resource-pits") as THREE.Group;
+      expect(pits).toBeTruthy();
+      expect(pits.children).toHaveLength(map.pools.length);
+      const bounds = new THREE.Box3().setFromObject(pits);
+      expect(bounds.min.y).toBeLessThan(-6);
+      for (const child of pits.children) {
+        const material = (child as THREE.Mesh).material as THREE.MeshStandardMaterial;
+        expect(material.vertexColors).toBe(true);
+        expect(material.emissive.getHex()).toBe(0);
       }
-      expect(nearest).toBeGreaterThanOrEqual(0);
-      expect(nearestDistance).toBeLessThan(1);
-      expect(position.getY(nearest)).toBeLessThan(-8);
-      expect(color.getX(nearest)).toBeLessThan(0.2);
-      expect(color.getY(nearest)).toBeLessThan(0.2);
-      expect(color.getZ(nearest)).toBeLessThan(0.2);
-      expect(terrain.group.getObjectByName("resource-dents")).toBeUndefined();
     } finally {
       terrain.dispose();
     }
