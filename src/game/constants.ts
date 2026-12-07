@@ -29,7 +29,11 @@ export const EFFECT_TTL: Record<string, number> = {
   intercept: 0.24,
   build: 0.2,
   death: 0.7,
-  repair: 0.25
+  repair: 0.25,
+  flame: 0.22,
+  // Corpses linger: long enough to read as a battlefield, short enough that
+  // the ground does not fill with permanent clutter.
+  wreck: 9
 };
 
 /**

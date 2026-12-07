@@ -510,37 +510,41 @@ export function createBuildingModel(kind: BuildingKind, palette: TeamPalette): T
       break;
     }
     case "turret": {
-      parts(group, cylinder(34, 42, 16, 8), dark, 0, 8, 0);
-      parts(group, cylinder(24, 30, 14, 8), metal, 0, 22, 0);
+      // Simplified silhouette: one wide fixed base, one rotating head, and the
+      // barrel group that the upgrade tree swaps in. No external greebles, so
+      // the level change reads instantly at battle zoom.
+      parts(group, cylinder(46, 56, 14, 10), dark, 0, 7, 0);
+      parts(group, cylinder(36, 44, 12, 10), concrete, 0, 19, 0);
       const turret = new THREE.Group();
       turret.name = "turret";
-      parts(turret, box(40, 26, 44), concrete, 0, 0, 0);
-      // Faction paint survives only as a hood stripe on the mantlet cover.
-      parts(turret, box(20, 2.4, 12), team, -4, 14, 0);
-      parts(turret, box(14, 16, 20), dark, -18, 4, 0);
+      turret.position.set(0, 30, 0);
+      // Head: a faceted block with a painted hood stripe.
+      parts(turret, box(52, 28, 48), concrete, 0, 0, 0);
+      parts(turret, box(56, 8, 30), shade, 0, 16, 0);
+      parts(turret, box(24, 3, 14), team, -6, 21, 0);
+      parts(turret, box(22, 12, 22), dark, -24, -2, 0);
       // Barrel groups per upgrade path: single, twin (Gun 2), triple
       // (Gun 3 adds the centre tube), artillery mantlet and flame nozzle.
-      const singleBarrel = parts(turret, cylinder(4, 4, 56, 6), steel, 30, 2, 0, { z: Math.PI / 2 });
+      const singleBarrel = parts(turret, cylinder(5, 5, 66, 8), steel, 36, 0, 0, { z: Math.PI / 2 });
       singleBarrel.name = "barrel-single";
-      for (const z of [-9, 9]) {
-        const barrel = parts(turret, cylinder(4, 4, 56, 6), steel, 30, 2, z, { z: Math.PI / 2 });
+      for (const z of [-10, 10]) {
+        const barrel = parts(turret, cylinder(4.6, 4.6, 62, 8), steel, 34, 0, z, { z: Math.PI / 2 });
         barrel.name = "barrel-multi";
         barrel.visible = false;
       }
-      const centreBarrel = parts(turret, cylinder(3.6, 3.6, 58, 6), steel, 31, 2, 0, { z: Math.PI / 2 });
+      const centreBarrel = parts(turret, cylinder(4.2, 4.2, 66, 8), steel, 36, 0, 0, { z: Math.PI / 2 });
       centreBarrel.name = "barrel-centre";
       centreBarrel.visible = false;
       // Elevated long gun: children inherit the barrel's recoil, so the muzzle
       // brake rides with it instead of being a separately animated part.
-      const artyBarrel = parts(turret, cylinder(6.5, 6.5, 64, 8), steel, 26, 7, 0, { z: Math.PI / 2 + 0.18 });
+      const artyBarrel = parts(turret, cylinder(7, 7, 74, 10), steel, 30, 8, 0, { z: Math.PI / 2 + 0.18 });
       artyBarrel.name = "barrel-arty";
       artyBarrel.visible = false;
-      parts(artyBarrel, cylinder(8.5, 8.5, 12, 8), dark, 0, -36, 0);
-      const flameNozzle = parts(turret, cylinder(5, 8, 32, 8), steel, 24, 2, 0, { z: Math.PI / 2 });
+      parts(artyBarrel, cylinder(9.5, 9.5, 13, 10), dark, 0, -41, 0);
+      const flameNozzle = parts(turret, cylinder(6, 10, 40, 10), steel, 28, 0, 0, { z: Math.PI / 2 });
       flameNozzle.name = "barrel-flame";
       flameNozzle.visible = false;
-      parts(flameNozzle, cylinder(9, 9, 5, 8), dark, 0, -16, 0);
-      turret.position.set(0, 36, 0);
+      parts(flameNozzle, cylinder(11, 11, 6, 10), dark, 0, -20, 0);
       group.add(turret);
       break;
     }

@@ -26,6 +26,17 @@ import { BUILDABLE_BUILDINGS, BUILDING_DEFINITIONS } from "../content/buildings"
 type ScreenName = "home" | "skirmish" | "lobby" | "manual" | "settings" | "battle";
 
 const PLAYER_KEY = "alloymarch.callsign";
+/** Longest username the lobby and match server accept. */
+const USERNAME_LIMIT = 18;
+
+/** Strip control characters and collapse whitespace; hard-cap the length. */
+function sanitizeUsername(raw: string): string {
+  return raw
+    .replace(/[\u0000-\u001f\u007f]/g, "")
+    .replace(/\s+/g, " ")
+    .trimStart()
+    .slice(0, USERNAME_LIMIT);
+}
 
 const DIFFICULTIES: { id: BotDifficulty; name: string; blurb: string }[] = [
   { id: "easy", name: "RECRUIT", blurb: "Slow build-up, small waves, forgiving economy." },
@@ -154,22 +165,14 @@ export class App {
     hero.append(el("h1", "hero-title", "ALLOYMARCH"));
 
     const actions = el("div", "home-actions");
-    actions.appendChild(
-      actionCard("secondary-button", "menu-skirmish", "SKIRMISH", "Deploy against the AI", () => this.showSkirmish())
-    );
+    actions.appendChild(actionCard("secondary-button", "menu-skirmish", "SKIRMISH", () => this.showSkirmish()));
     if (this.runtime.onlineEnabled) {
       actions.appendChild(
-        actionCard("secondary-button", "menu-multiplayer", "MULTIPLAYER", "Fight a human commander", () =>
-          this.showLobby()
-        )
+        actionCard("secondary-button", "menu-multiplayer", "MULTIPLAYER", () => this.showLobby())
       );
     }
-    actions.appendChild(
-      actionCard("secondary-button", "menu-manual", "FIELD MANUAL", "Doctrine and controls", () => this.showManual())
-    );
-    actions.appendChild(
-      actionCard("secondary-button", "menu-settings", "SETTINGS", "Audio, display and controls", () => this.showSettings())
-    );
+    actions.appendChild(actionCard("secondary-button", "menu-manual", "FIELD MANUAL", () => this.showManual()));
+    actions.appendChild(actionCard("secondary-button", "menu-settings", "SETTINGS", () => this.showSettings()));
     hero.appendChild(actions);
 
     main.appendChild(hero);
@@ -223,8 +226,13 @@ export class App {
     slider.value = String(Math.round(volume * 100));
     slider.setAttribute("aria-label", `${label} volume`);
     const output = el("output", "volume-output", `${slider.value}%`);
-    slider.addEventListener("input", () => {
+    const paint = (): void => {
+      slider.style.setProperty("--fill", `${slider.value}%`);
       output.textContent = `${slider.value}%`;
+    };
+    paint();
+    slider.addEventListener("input", () => {
+      paint();
       onVolume(Number(slider.value) / 100);
     });
     sliderLine.append(slider, output);
@@ -299,14 +307,11 @@ export class App {
     );
     layout.appendChild(panel);
 
-    const side = el("aside", "panel settings-side");
-    side.append(
-      iconLabel("panel-tag with-icon", "signal", "FIELD CONTROLS"),
-      el("p", "settings-copy", "Camera pan, selection, control groups and attack-move stay on the battlefield HUD. Open the Field Manual for the complete control ledger and live demonstrations.")
-    );
+    // The control ledger lives in the Field Manual; settings stay about
+    // preferences only, so the old "field controls" column is gone.
     const manual = iconButton("ghost-button wide", "manual", "OPEN FIELD MANUAL", () => this.showManual());
-    side.appendChild(manual);
-    layout.appendChild(side);
+    panel.appendChild(manual);
+    layout.appendChild(panel);
     screen.appendChild(layout);
 
     this.syncFullscreenLabel(fullscreen);
@@ -511,16 +516,37 @@ export class App {
     const panel = el("section", "panel lobby-panel");
     panel.append(iconLabel("panel-tag with-icon", "radar", "MATCHMAKING TERMINAL"), el("h2", "lobby-title", "FIND A WAR"));
 
-    const nameField = el("label", "field");
-    nameField.append(iconLabel("field-label with-icon", "users", "CALLSIGN"));
-    const nameInput = el("input", "text-input");
+    // Username bar: persisted, length-capped, and shown with its limit so the
+    // commander knows exactly what the server will accept.
+    const nameField = el("label", "field username-field");
+    const nameHead = el("span", "field-head");
+    nameHead.append(iconLabel("field-label with-icon", "users", "USERNAME"));
+    const nameCount = el("span", "field-count", `${this.callsign.length}/${USERNAME_LIMIT}`);
+    nameHead.append(nameCount);
+    nameField.appendChild(nameHead);
+    const nameInput = el("input", "text-input username-input");
     nameInput.type = "text";
-    nameInput.maxLength = 18;
+    nameInput.maxLength = USERNAME_LIMIT;
     nameInput.value = this.callsign;
-    nameInput.addEventListener("input", () => {
-      this.callsign = nameInput.value || "Commander";
+    nameInput.spellcheck = false;
+    nameInput.placeholder = "Commander";
+    nameInput.setAttribute("aria-label", "Multiplayer username");
+    const commit = (trimEdges: boolean): void => {
+      const clean = sanitizeUsername(nameInput.value);
+      if (trimEdges) {
+        const trimmed = clean.trim();
+        if (trimmed !== nameInput.value) nameInput.value = trimmed;
+      } else if (clean !== nameInput.value) {
+        nameInput.value = clean;
+      }
+      nameCount.textContent = `${clean.trim().length}/${USERNAME_LIMIT}`;
+      this.callsign = clean.trim() || "Commander";
       window.localStorage.setItem(PLAYER_KEY, this.callsign);
-    });
+    };
+    nameInput.addEventListener("input", () => commit(false));
+    // Trailing spaces are only tidied once the commander leaves the field, so
+    // typing "Commander Nova" never fights the cursor.
+    nameInput.addEventListener("blur", () => commit(true));
     nameField.appendChild(nameInput);
     panel.appendChild(nameField);
 
@@ -686,7 +712,7 @@ export class App {
   }
 
   private async ensureOnline(name: string): Promise<OnlineClient | null> {
-    const cleanName = (name || this.callsign || "Commander").slice(0, 18);
+    const cleanName = sanitizeUsername(name || this.callsign || "Commander").trim() || "Commander";
     this.callsign = cleanName;
     window.localStorage.setItem(PLAYER_KEY, cleanName);
     const existing = this.online;
@@ -1036,17 +1062,16 @@ export class App {
   }
 }
 
-function actionCard(
-  variant: string,
-  icon: UiIconKey,
-  title: string,
-  copy: string,
-  onClick: () => void
-): HTMLButtonElement {
+/**
+ * Title-only menu card. Descriptions were dropped deliberately: the home menu
+ * is a switchboard, not documentation, and unlabelled copy kept stealing the
+ * click target. Each card is a full-width row.
+ */
+function actionCard(variant: string, icon: UiIconKey, title: string, onClick: () => void): HTMLButtonElement {
   const card = el("button", `${variant} action-card`);
   card.type = "button";
   const text = el("span", "action-text");
-  text.append(el("strong", "action-title", title), el("span", "action-copy", copy));
+  text.append(el("strong", "action-title", title));
   card.append(uiIcon(icon, "action-icon"), text, el("span", "action-chevron", "›"));
   card.addEventListener("click", onClick);
   return card;

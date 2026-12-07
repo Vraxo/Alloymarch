@@ -202,8 +202,11 @@ export const BUILDING_DEFINITIONS: Record<BuildingKind, BuildingDefinition> = {
           damageType: "cannon",
           range: 190,
           cooldown: 0.08,
-          projectile: "shell",
-          projectileSpeed: 520,
+          // A pressurised flame jet, not a shell: the projectile renders as a
+          // fire tongue and is short-lived enough to read as a continuous
+          // stream at the turret's fire rate.
+          projectile: "flame",
+          projectileSpeed: 460,
           targets: "ground",
           splashRadius: 46
         }

@@ -6,8 +6,18 @@ import type { AudioSettings } from "../../src/audio/audioSettings";
 
 /** jsdom has no canvas backend, so hand the HUD a do-nothing 2D context. */
 function stubCanvas2d(): void {
+  const pixels = (width: number, height: number) => ({
+    data: new Uint8ClampedArray(Math.max(1, width * height * 4)),
+    width,
+    height
+  });
   const context = new Proxy(
-    { canvas: { width: 0, height: 0 } },
+    {
+      canvas: { width: 0, height: 0 },
+      createImageData: (width: number, height: number) => pixels(width, height),
+      getImageData: (_x: number, _y: number, width: number, height: number) => pixels(width, height),
+      measureText: (text: string) => ({ width: text.length * 6 })
+    },
     {
       get(target, property) {
         if (property in target) return (target as Record<string | symbol, unknown>)[property];
@@ -37,6 +47,7 @@ function harness() {
 
   const scene = {
     worldToScreen: () => ({ x: 0, y: 0 }),
+    screenToWorld: () => ({ x: 0, y: 0 }),
     setDragRect: () => undefined
   } as unknown as BattleScene;
 
@@ -116,6 +127,23 @@ describe("field pause menu", () => {
 
       (toggles[1] as HTMLButtonElement).click();
       expect(window.localStorage.getItem("alloymarch.mouseScheme")).toBe("left-orders");
+    } finally {
+      game.cleanup();
+    }
+  });
+
+  it("puts a pause button left of the credits for keyboard-free play", () => {
+    const game = harness();
+    try {
+      const topbar = game.host.querySelector(".battle-topbar")!;
+      const left = topbar.querySelector(".topbar-left")!;
+      const children = [...left.children];
+      expect(children[0]?.classList.contains("battle-menu-button")).toBe(true);
+      expect(children[1]?.classList.contains("credits-block")).toBe(true);
+      // No literal "CREDITS" label in the balance readout any more.
+      expect(left.textContent).not.toContain("CREDITS");
+      (children[0] as HTMLButtonElement).click();
+      expect(game.callbacks.onTogglePause).toHaveBeenCalledTimes(1);
     } finally {
       game.cleanup();
     }

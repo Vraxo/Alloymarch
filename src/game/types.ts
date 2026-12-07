@@ -46,7 +46,7 @@ export type EntityKind = UnitKind | BuildingKind;
 
 export type ArmorClass = "light" | "heavy" | "building" | "air";
 export type DamageType = "bullet" | "cannon" | "laser" | "missile" | "bomb";
-export type ProjectileKind = "bullet" | "shell" | "missile" | "bomb" | "beam";
+export type ProjectileKind = "bullet" | "shell" | "missile" | "bomb" | "beam" | "flame";
 
 export interface WeaponSpec {
   damage: number;
@@ -246,7 +246,11 @@ export type EffectKind =
   | "beam"
   | "intercept"
   | "death"
-  | "repair";
+  | "repair"
+  /** Short-lived tongue of fire from a flame projector. */
+  | "flame"
+  /** Burnt-out remains of a vehicle, left on the battlefield for a while. */
+  | "wreck";
 
 export interface Effect {
   id: number;
@@ -261,6 +265,10 @@ export interface Effect {
   team: TeamId;
   fromX?: number;
   fromY?: number;
+  /** Heading for corpse visuals, so a wreck lies as it fell. */
+  facing?: number;
+  /** Model to reuse for corpse visuals (a wreck shows the vehicle it was). */
+  modelKind?: EntityKind;
   fromZ?: number;
 }
 

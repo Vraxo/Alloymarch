@@ -12,6 +12,12 @@ import { TERRAIN_LAVA, TERRAIN_ROCK, TERRAIN_WATER, type EntityState, type Match
 export interface NavGrid {
   map: MatchMap;
   blocked: Uint8Array;
+  /**
+   * Soft cost multiplier per tile. Obstacle-adjacent tiles are walkable but
+   * expensive, so A* prefers lanes with clearance. Units that were brushing
+   * corner after corner in narrow obstacle fields would wedge there.
+   */
+  cost: Float32Array;
   /** Incremented whenever occupancy changes, invalidating cached paths. */
   version: number;
   cache: Map<string, Vec2[] | null>;
@@ -26,7 +32,8 @@ export function createNavGrid(map: MatchMap): NavGrid {
       blocked[y * map.width + x] = terrain === TERRAIN_ROCK || terrain === TERRAIN_WATER || terrain === TERRAIN_LAVA ? 1 : 0;
     }
   }
-  return { map, blocked, version: 1, cache: new Map(), lastSignature: 0 };
+  const cost = new Float32Array(map.width * map.height).fill(1);
+  return { map, blocked, cost, version: 1, cache: new Map(), lastSignature: 0 };
 }
 
 function tileIndex(nav: NavGrid, x: number, y: number): number {
@@ -69,6 +76,42 @@ export function rebuildNavGrid(nav: NavGrid, entities: EntityState[]): void {
     nav.lastSignature = signature;
     nav.version += 1;
     nav.cache.clear();
+    refreshTileCosts(nav);
+  }
+}
+
+/**
+ * Tiles next to an obstacle cost more to cross. The buffer is one tile wide:
+ * enough to keep columns of units out of the single-tile gaps between rocks,
+ * cheap enough to stay a table lookup.
+ */
+const OBSTACLE_BUFFER = 1.9;
+
+function refreshTileCosts(nav: NavGrid): void {
+  const { width, height } = nav.map;
+  const blocked = nav.blocked;
+  const cost = nav.cost;
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const index = y * width + x;
+      if (blocked[index] === 1) {
+        cost[index] = 1;
+        continue;
+      }
+      let near = false;
+      for (let oy = -1; oy <= 1 && !near; oy += 1) {
+        for (let ox = -1; ox <= 1; ox += 1) {
+          const nx = x + ox;
+          const ny = y + oy;
+          if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+          if (blocked[ny * width + nx] === 1) {
+            near = true;
+            break;
+          }
+        }
+      }
+      cost[index] = near ? OBSTACLE_BUFFER : 1;
+    }
   }
 }
 
@@ -268,7 +311,7 @@ export function findPath(nav: NavGrid, from: Vec2, to: Vec2): Vec2[] | null {
       }
       const next = ny * width + nx;
       if (closed[next]) continue;
-      const tentative = gScore[current.index] + cost;
+      const tentative = gScore[current.index] + cost * nav.cost[next];
       if (tentative < gScore[next]) {
         gScore[next] = tentative;
         cameFrom[next] = current.index;

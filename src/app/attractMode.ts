@@ -27,6 +27,10 @@ import { spawnUnit } from "../game/structures";
  */
 
 const PREROLL_SECONDS = 52;
+/** Steps simulated synchronously before the first attract frame is drawn. */
+const WARMUP_STEPS = 240;
+/** Steps per idle frame while the rest of the warm-up catches up. */
+const WARMUP_SLICE = 90;
 const MAX_PREVIEW_MATCH_SECONDS = 300;
 const POST_MATCH_SECONDS = 5;
 const ATTRACT_ZOOM = 0.64;
@@ -72,6 +76,8 @@ export class AttractMode {
   private accumulator = 0;
   private postMatch = 0;
   private elapsed = 0;
+  /** Deferred attract warm-up steps, drained a slice per frame. */
+  private pendingSteps = 0;
   private frameHandle = 0;
   private lastFrame = 0;
   private disposed = false;
@@ -188,15 +194,37 @@ export class AttractMode {
     }
   }
 
+  /**
+   * Fast-forward the attract match. This runs on the main thread, so the work
+   * is chunked: the first slice happens immediately (the caller only needs a
+   * populated battlefield) and the rest continues on idle frames. Returning to
+   * the menu therefore no longer blocks for seconds while 52 s of simulation
+   * are computed in one go.
+   */
   private simulate(seconds: number): void {
     const match = this.match;
     if (!match) return;
-    const steps = Math.max(1, Math.ceil(seconds / SIM_DT));
-    for (let step = 0; step < steps; step += 1) {
+    const total = Math.max(1, Math.ceil(seconds / SIM_DT));
+    this.runSteps(Math.min(total, WARMUP_STEPS));
+    this.pendingSteps = Math.max(0, total - WARMUP_STEPS);
+  }
+
+  private runSteps(count: number): void {
+    const match = this.match;
+    if (!match) return;
+    for (let step = 0; step < count; step += 1) {
       if (match.state.phase !== "playing") break;
       for (const bot of this.bots) thinkAndEnqueue(match.state, bot);
       stepMatch(match, SIM_DT);
     }
+  }
+
+  /** Continue the deferred warm-up in small slices between frames. */
+  private drainWarmup(): void {
+    if (this.pendingSteps <= 0) return;
+    this.runSteps(Math.min(this.pendingSteps, WARMUP_SLICE));
+    this.pendingSteps -= Math.min(this.pendingSteps, WARMUP_SLICE);
+    if (this.pendingSteps <= 0) this.publishState();
   }
 
   private publishState(): void {
@@ -221,6 +249,13 @@ export class AttractMode {
     const scene = this.scene;
     if (!match || !view || !scene) return;
     this.elapsed += dt;
+    // The deferred warm-up finishes here, one slice per frame.
+    if (this.pendingSteps > 0) {
+      this.drainWarmup();
+      scene.sync(view, dt);
+      scene.render();
+      return;
+    }
 
     if (match.state.phase === "playing" && match.state.time < MAX_PREVIEW_MATCH_SECONDS) {
       this.accumulator = Math.min(this.accumulator + dt, SIM_DT * 6);

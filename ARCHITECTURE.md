@@ -75,6 +75,16 @@ The same `src/game` code advances a local skirmish, the headless simulator and t
 
 All randomness comes from `nextRandom(state)`, which mutates `state.rngState` and is therefore part of the snapshot/replay state.
 
+### Movement
+
+Vehicles are steered, not teleported along a path. `steerToward(unit, desired, dt)` rotates `unit.facing` toward the travel bearing at a hull-specific rate — heavy armour turns slowest, scout chassis and aircraft fastest — and returns how much of the turn is still outstanding. `stepToward` only commits forward travel in proportion to that alignment, so a unit always drives nose-first and a reversal describes an arc instead of swapping heading in one tick. Waypoint following splits the per-tick distance budget across the remaining path, so multi-waypoint moves keep a single coherent heading.
+
+Obstacles carry a penalty instead of a hard wall. `NavGrid.cost` is a per-tile multiplier that `refreshTileCosts` raises on every tile touching a blocked one, which both discourages clipping corners and lets A* take a deliberate shortcut when it is clearly shorter. A route that fails is retried roughly three times a second rather than leaving the unit parked.
+
+### Effects
+
+`MatchState.effects` is a flat list of TTL'd visual events consumed only by the renderer. Muzzle flashes, impacts and explosions are plain entries; `flame` is a short-lived jet emit, and `wreck` is a nine-second corpse carrying the dead vehicle's `modelKind` and `facing` so the renderer can build a charred copy of the exact hull that died. Effects never influence simulation outcomes.
+
 ### Commands
 
 `Command` is a discriminated union: `move`, `attack`, `hold`, `stop`, `build`, `assist-build`, `cancel-build`, `repair`, `produce`, `cancel-production`, `upgrade` (with an optional `targetLevel` for branching trees such as the turret's), `cancel-upgrade`, `set-rally`.

@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { SVGRenderer } from "three/examples/jsm/renderers/SVGRenderer.js";
-import type { BuildingKind, TeamId } from "../../game/types";
-import { createBuildingModel, TEAM_PALETTES } from "./models";
+import type { BuildingKind, TeamId, UnitKind } from "../../game/types";
+import { createBuildingModel, createUnitModel, TEAM_PALETTES } from "./models";
 
 /**
  * Command-card structure snapshots.
@@ -31,9 +31,18 @@ function getRenderer(): SVGRenderer | null {
   return renderer;
 }
 
-export function buildingPreviewMarkup(kind: BuildingKind, team: TeamId = 0): string | null {
-  const key = `${kind}:${team}`;
-  if (cache.has(key)) return cache.get(key) ?? null;
+/**
+ * Command-card snapshots come from the same procedural models the battlefield
+ * uses, rendered once through Three's software SVG renderer. Structures and
+ * units share this path so a production button shows the real vehicle.
+ */
+export function modelPreviewMarkup(
+  key: string,
+  build: () => THREE.Object3D,
+  team: TeamId
+): string | null {
+  const cacheKey = `${key}:${team}`;
+  if (cache.has(cacheKey)) return cache.get(cacheKey) ?? null;
 
   const svgRenderer = getRenderer();
   if (!svgRenderer) {
@@ -51,7 +60,7 @@ export function buildingPreviewMarkup(kind: BuildingKind, team: TeamId = 0): str
     rim.position.set(3, 2, -2);
     scene.add(rim);
 
-    const model = createBuildingModel(kind, TEAM_PALETTES[team]);
+    const model = build();
     model.rotation.y = Math.PI / 4;
     scene.add(model);
 
@@ -73,10 +82,20 @@ export function buildingPreviewMarkup(kind: BuildingKind, team: TeamId = 0): str
     const markup = svg.outerHTML;
 
     scene.remove(model);
-    cache.set(key, markup);
+    cache.set(cacheKey, markup);
     return markup;
   } catch {
-    cache.set(key, null);
+    cache.set(cacheKey, null);
     return null;
   }
+}
+
+/** Structure snapshot for build and upgrade buttons. */
+export function buildingPreviewMarkup(kind: BuildingKind, team: TeamId = 0): string | null {
+  return modelPreviewMarkup(kind, () => createBuildingModel(kind, TEAM_PALETTES[team]), team);
+}
+
+/** Unit snapshot for production buttons. */
+export function unitPreviewMarkup(kind: UnitKind, team: TeamId = 0): string | null {
+  return modelPreviewMarkup(kind, () => createUnitModel(kind, TEAM_PALETTES[team]), team);
 }
