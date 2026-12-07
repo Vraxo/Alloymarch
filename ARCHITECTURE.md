@@ -64,6 +64,7 @@ The same `src/game` code advances a local skirmish, the headless simulator and t
 2. Drain the command queue: each command is validated, then applied in submission order.
 3. Economy: credits, income, upkeep-free production accounting and player stats.
 4. Structures: construction progress, upgrades, production queues, repair auras.
+5. `BattleHud` owns the field pause menu, including the in-battle settings panel; `BattleInput` delegates Escape to `BattleController` when wired.
 5. Laser defences: intercept eligible projectiles.
 6. Units: orders, pathing, movement, separation, target acquisition and firing.
 7. Separation pass.
