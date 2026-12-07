@@ -13,11 +13,6 @@ export interface TerrainView {
   dispose: () => void;
 }
 
-interface GrassField {
-  mesh: THREE.InstancedMesh;
-  time: THREE.IUniform<number>;
-}
-
 /**
  * A 10x10 lattice per ground cell gives a continuous, uniform lawn rather than
  * scattered clumps. Two crossed cards per tuft keep the whole field in one
@@ -209,7 +204,7 @@ export function createTerrain(map: MatchMap): TerrainView {
   /* ---------------- grass ---------------- */
 
   const grass = createGrassField(map, verdant);
-  if (grass) group.add(grass.mesh);
+  if (grass) group.add(grass);
 
   /* ---------------- resource pools ---------------- */
 
@@ -293,10 +288,7 @@ export function createTerrain(map: MatchMap): TerrainView {
 
   return {
     group,
-    update: (dt: number) => {
-      updateWater?.(dt);
-      if (grass) grass.time.value = (grass.time.value + dt) % 1000;
-    },
+    update: (dt: number) => updateWater?.(dt),
     dispose: () => {
       group.traverse((object) => {
         const mesh = object as THREE.Mesh;
@@ -317,12 +309,11 @@ export function createTerrain(map: MatchMap): TerrainView {
 }
 
 /**
- * Instanced short grass: a dense lattice of two-card tufts, tinted within one
- * narrow green range and bent in the vertex shader. One draw call for the whole
- * field; tufts never cast shadows (the sun's shadow map cannot resolve them)
- * but do receive them.
+ * Instanced short grass: a dense lattice of three-card tufts in one flat
+ * colour. Static geometry, one draw call for the whole field. Tufts never cast
+ * shadows (the sun's shadow map cannot resolve them) but do receive them.
  */
-function createGrassField(map: MatchMap, verdant: boolean): GrassField | null {
+function createGrassField(map: MatchMap, verdant: boolean): THREE.InstancedMesh | null {
   if (typeof document === "undefined") return null;
   let groundTiles = 0;
   for (const terrain of map.terrain) {
@@ -332,8 +323,8 @@ function createGrassField(map: MatchMap, verdant: boolean): GrassField | null {
 
   const texture = createGrassTexture();
   if (!texture) return null;
-  const time: THREE.IUniform<number> = { value: 0 };
   const material = new THREE.MeshStandardMaterial({
+    color: verdant ? 0x9fb26f : 0xa5a977,
     map: texture.color,
     alphaMap: texture.alpha,
     alphaTest: 0.42,
@@ -341,21 +332,6 @@ function createGrassField(map: MatchMap, verdant: boolean): GrassField | null {
     roughness: 0.92,
     metalness: 0
   });
-  material.onBeforeCompile = (shader) => {
-    shader.uniforms.uTime = time;
-    shader.vertexShader = shader.vertexShader
-      .replace("#include <common>", "#include <common>\nuniform float uTime;")
-      .replace(
-        "#include <begin_vertex>",
-        `#include <begin_vertex>
-        #ifdef USE_INSTANCING
-          float grassPhase = instanceMatrix[3].x * 0.085 + instanceMatrix[3].z * 0.062;
-          float grassBend = position.y * position.y;
-          transformed.x += (sin(uTime * 1.55 + grassPhase) * 0.16 + sin(uTime * 2.9 + grassPhase * 1.7) * 0.045) * grassBend;
-          transformed.z += cos(uTime * 1.2 + grassPhase * 0.8) * 0.07 * grassBend;
-        #endif`
-      );
-  };
 
   const mesh = new THREE.InstancedMesh(createGrassGeometry(), material, groundTiles * GRASS_PER_TILE);
   mesh.name = "grass-field";
@@ -363,11 +339,7 @@ function createGrassField(map: MatchMap, verdant: boolean): GrassField | null {
   mesh.receiveShadow = true;
   mesh.castShadow = false;
 
-  const palettes = verdant
-    ? [0x7d9b4b, 0x789447, 0x82a04f, 0x759246]
-    : [0x879852, 0x82934d, 0x8c9d57, 0x7e8e49];
   const dummy = new THREE.Object3D();
-  const color = new THREE.Color();
   let index = 0;
   for (let ty = 0; ty < map.height; ty += 1) {
     for (let tx = 0; tx < map.width; tx += 1) {
@@ -375,8 +347,8 @@ function createGrassField(map: MatchMap, verdant: boolean): GrassField | null {
       for (let tuft = 0; tuft < GRASS_PER_TILE; tuft += 1) {
         const column = tuft % GRASS_COLUMNS;
         const row = Math.floor(tuft / GRASS_COLUMNS);
-        const width = 5.5 + hash2(tx * 31 + tuft, ty * 43 + 11) * 2.2;
-        const height = 4 + hash2(tx * 73 + 3, ty * 29 + tuft * 19) * 3;
+        const width = 8;
+        const height = 5.5;
         const spacing = map.tileSize / GRASS_COLUMNS;
         let localX = (column + 0.5) * spacing + (hash2(tx * 149 + tuft * 17, ty * 83 + 7) - 0.5) * spacing * 0.7;
         let localZ = (row + 0.5) * spacing + (hash2(tx * 61 + 5, ty * 137 + tuft * 29) - 0.5) * spacing * 0.7;
@@ -396,22 +368,14 @@ function createGrassField(map: MatchMap, verdant: boolean): GrassField | null {
         dummy.scale.set(width, height, width);
         dummy.updateMatrix();
         mesh.setMatrixAt(index, dummy.matrix);
-        // Keep the tint close to one lawn green: wide per-tuft variation was
-        // what made the field read as scattered patches.
-        const shift = hash2(tx * 11 + tuft * 3, ty * 19 + 31) - 0.5;
-        color
-          .setHex(palettes[Math.floor(hash2(tx * 47 + tuft, ty * 71 + 37) * palettes.length)])
-          .offsetHSL(shift * 0.008, shift * 0.04, shift * 0.05);
-        mesh.setColorAt(index, color);
         index += 1;
       }
     }
   }
   mesh.count = index;
   mesh.instanceMatrix.needsUpdate = true;
-  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
   mesh.computeBoundingSphere();
-  return { mesh, time };
+  return mesh;
 }
 
 function createGrassGeometry(): THREE.BufferGeometry {
@@ -419,7 +383,7 @@ function createGrassGeometry(): THREE.BufferGeometry {
   const uvs: number[] = [];
   const normals: number[] = [];
   const indices: number[] = [];
-  const planes = 2;
+  const planes = 3;
   for (let plane = 0; plane < planes; plane += 1) {
     const angle = (plane / planes) * Math.PI;
     const cos = Math.cos(angle);
