@@ -79,6 +79,10 @@ All randomness comes from `nextRandom(state)`, which mutates `state.rngState` an
 
 Vehicles are steered, not teleported along a path. `steerToward(unit, desired, dt)` rotates `unit.facing` toward the travel bearing at a hull-specific rate — heavy armour turns slowest, scout chassis and aircraft fastest — and returns how much of the turn is still outstanding. `stepToward` only commits forward travel in proportion to that alignment, so a unit always drives nose-first and a reversal describes an arc instead of swapping heading in one tick. Waypoint following splits the per-tick distance budget across the remaining path, so multi-waypoint moves keep a single coherent heading.
 
+`facing` is hull heading; `aim` is weapon bearing. Only movement writes `facing`. A unit that stops to shoot tracks its target in `aim`, so the chassis holds the heading it drove in on while the turret swings — and the renderer drives the hull from actual travel rather than from either angle.
+
+Group move orders are gently re-targeted. A re-issued `move`/`attack-move` whose destination lands near a unit's current goal (within `ORDER_SLACK`) only nudges that goal instead of clearing the path and re-slotting the formation, so a column keeps driving while the front drifts. A genuinely different destination still replans. Engineers likewise use a small hysteresis band so separation shoving cannot flip them between walking and working several times a second.
+
 Obstacles carry a penalty instead of a hard wall. `NavGrid.cost` is a per-tile multiplier that `refreshTileCosts` raises on every tile touching a blocked one, which both discourages clipping corners and lets A* take a deliberate shortcut when it is clearly shorter. A route that fails is retried roughly three times a second rather than leaving the unit parked.
 
 ### Effects

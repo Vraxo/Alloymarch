@@ -243,6 +243,40 @@ function entitiesOf(state: MatchState, playerId: number): number {
   return count;
 }
 
+/**
+ * Move orders are *gently* re-targeted.
+ *
+ * A commander sweeping a selection, or the bot re-issuing its wave order as the
+ * front drifts, produces a stream of nearly identical group orders. Wiping the
+ * path and re-slotting the formation each time made columns pivot on the spot,
+ * so a re-issue that lands near the unit's current goal only nudges that goal:
+ * the path and its cached route survive, and only a real change (a different
+ * destination, a new order mode) restarts the plan.
+ */
+const ORDER_SLACK = 200;
+
+function nudgeGoal(unit: UnitState, point: Vec2): void {
+  const goal = unit.order.goal!;
+  const dx = point.x - goal.x;
+  const dy = point.y - goal.y;
+  goal.x += dx * 0.5;
+  goal.y += dy * 0.5;
+  // Stretch the current path's final waypoint to the new destination. Cached
+  // routes keep their tile endpoints, so the goal only moves between repaths.
+  const last = unit.path[unit.path.length - 1];
+  if (last) {
+    last.x = goal.x;
+    last.y = goal.y;
+  }
+}
+
+function isSameMoveOrder(unit: UnitState, point: Vec2, attackMove: boolean | undefined): boolean {
+  const target = attackMove ? "attack-move" : "move";
+  const goal = unit.order.goal;
+  if (unit.order.mode !== target || !goal) return false;
+  return Math.hypot(goal.x - point.x, goal.y - point.y) <= ORDER_SLACK;
+}
+
 export function applyCommand(state: MatchState, command: Command): CommandResult {
   const error = validateCommand(state, command);
   if (error) return { ok: false, error };
@@ -257,13 +291,23 @@ export function applyCommand(state: MatchState, command: Command): CommandResult
       const sorted = [...units].sort(
         (a, b) => Math.hypot(a.x - goal.x, a.y - goal.y) - Math.hypot(b.x - goal.x, b.y - goal.y)
       );
+      let applied = 0;
       sorted.forEach((unit, index) => {
         const offset = offsets[index];
         const point = clampToMap(state, goal.x + offset.x, goal.y + offset.y);
+        // A commander sweeping a selection, or the bot re-issuing its wave
+        // order as the front drifts, must not reset units that are already
+        // carrying out that same order. Re-slotting and re-pathing every tick
+        // is what made columns pivot on the spot.
+        if (isSameMoveOrder(unit, point, command.attackMove)) {
+          nudgeGoal(unit, point);
+          return;
+        }
         clearBuilderQueue(unit);
         setUnitGoal(unit, point, command.attackMove ? "attack-move" : "move");
+        applied += 1;
       });
-      return { ok: true, applied: units.length };
+      return { ok: true, applied: applied || units.length };
     }
     case "attack": {
       const units = gatherUnits(state, command.playerId, command.unitIds) as UnitState[];

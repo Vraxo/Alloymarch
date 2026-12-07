@@ -228,12 +228,15 @@ export function destroyEntity(ctx: SimContext, target: EntityState, source: Enti
 /* ------------------------------------------------------------------ */
 
 export function fireWeapon(ctx: SimContext, attacker: EntityState, target: EntityState, weapon: WeaponSpec): void {
-  if (attacker.category === "unit") attacker.cooldown = weapon.cooldown;
-  else attacker.cooldown = weapon.cooldown;
-  attacker.facing = Math.atan2(target.y - attacker.y, target.x - attacker.x);
+  attacker.cooldown = weapon.cooldown;
+  // Aim, not heading. Vehicles shoot where their turret points; the chassis
+  // keeps whatever direction its tracks last put it in.
+  const bearing = Math.atan2(target.y - attacker.y, target.x - attacker.x);
+  if (attacker.category === "unit") attacker.aim = bearing;
+  else attacker.facing = bearing;
 
-  const muzzleX = attacker.x + Math.cos(attacker.facing) * attacker.radius * 0.8;
-  const muzzleY = attacker.y + Math.sin(attacker.facing) * attacker.radius * 0.8;
+  const muzzleX = attacker.x + Math.cos(bearing) * attacker.radius * 0.8;
+  const muzzleY = attacker.y + Math.sin(bearing) * attacker.radius * 0.8;
   addEffect(ctx, "muzzle", muzzleX, muzzleY, attacker.radius * 0.5, attacker.team);
 
   if (weapon.projectile === "beam") {

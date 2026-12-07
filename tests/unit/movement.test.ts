@@ -3,6 +3,8 @@ import { createMatch } from "../../src/game/match";
 import { createSimContext } from "../../src/game/context";
 import { createNavGrid } from "../../src/game/pathfinding";
 import { advanceUnit, requestPath, setUnitGoal, steerToward, turnRate } from "../../src/game/movement";
+import { applyCommand } from "../../src/game/commands";
+import { updateUnits } from "../../src/game/units";
 import { spawnUnit } from "../../src/game/structures";
 import { SIM_DT } from "../../src/game/constants";
 import type { UnitState } from "../../src/game/types";
@@ -62,5 +64,60 @@ describe("vehicle steering", () => {
     const moved = { x: (unit.x - before.x) / travel, y: (unit.y - before.y) / travel };
     // Actual travel stays within ~25 degrees of the hull heading.
     expect(heading.x * moved.x + heading.y * moved.y).toBeGreaterThan(0.9);
+  });
+});
+
+describe("holding a firing position", () => {
+  it("keeps the hull heading when the turret swings to a new target", () => {
+    const { ctx, unit } = field("tank");
+    unit.facing = 0;
+    // Both targets sit well inside gun range, so the vehicle never has a
+    // reason to drive and only its turret should move.
+    const first = spawnUnit(ctx, 1, "tank", unit.x + 160, unit.y) as UnitState;
+    const second = spawnUnit(ctx, 1, "tank", unit.x, unit.y + 160) as UnitState;
+    ctx.state.entities.push(first, second);
+
+    unit.order = { mode: "attack", goal: null, targetId: first.id, nextRepathAt: 0 };
+    for (let tick = 0; tick < 40; tick += 1) {
+      ctx.state.time += SIM_DT;
+      updateUnits(ctx, SIM_DT);
+    }
+    // Facing east and shooting east.
+    expect(Math.cos(unit.aim)).toBeCloseTo(1, 1);
+    expect(Math.cos(unit.facing)).toBeCloseTo(1, 1);
+
+    // Swap to a target due south: the weapon re-aims, the chassis does not.
+    unit.order.targetId = second.id;
+    for (let tick = 0; tick < 40; tick += 1) {
+      ctx.state.time += SIM_DT;
+      updateUnits(ctx, SIM_DT);
+    }
+    expect(Math.sin(unit.aim)).toBeCloseTo(1, 1);
+    expect(Math.cos(unit.facing)).toBeCloseTo(1, 1);
+  });
+
+  it("does not pivot when the group order is re-issued as the line drifts", () => {
+    const { ctx, unit } = field("tank");
+    unit.facing = 0.4;
+    const goal = { x: unit.x + 900, y: unit.y + 120 };
+    const goalB = { x: goal.x + 180, y: goal.y + 40 };
+    applyCommand(ctx.state, { playerId: 0, type: "move", unitIds: [unit.id], x: goal.x, y: goal.y, attackMove: true });
+    expect(unit.order.goal).not.toBeNull();
+
+    for (let tick = 0; tick < 20; tick += 1) {
+      ctx.state.time += SIM_DT;
+      advanceUnit(ctx, unit, SIM_DT);
+    }
+    const pathBefore = unit.path.length;
+    const headingBefore = unit.facing;
+
+    // Same order, slightly different destination: the plan survives.
+    applyCommand(ctx.state, { playerId: 0, type: "move", unitIds: [unit.id], x: goalB.x, y: goalB.y, attackMove: true });
+    expect(unit.path.length).toBe(pathBefore);
+    expect(unit.facing).toBeCloseTo(headingBefore, 5);
+
+    // A genuinely different destination still restarts the plan.
+    applyCommand(ctx.state, { playerId: 0, type: "move", unitIds: [unit.id], x: goal.x - 1400, y: goal.y - 1400, attackMove: true });
+    expect(unit.path.length).toBe(0);
   });
 });

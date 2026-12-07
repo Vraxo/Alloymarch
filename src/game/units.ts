@@ -21,8 +21,13 @@ export function updateUnits(ctx: SimContext, dt: number): void {
   }
 }
 
-function facePoint(unit: UnitState, target: { x: number; y: number }): void {
-  unit.facing = Math.atan2(target.y - unit.y, target.x - unit.x);
+/**
+ * Point the weapon at a target. This writes `aim`, never `facing`: a tank that
+ * stops to shoot keeps the heading it drove in on instead of pirouetting
+ * toward whatever it is currently firing at.
+ */
+function aimAt(unit: UnitState, target: { x: number; y: number }): void {
+  unit.aim = Math.atan2(target.y - unit.y, target.x - unit.x);
 }
 
 function updateUnit(ctx: SimContext, unit: UnitState, dt: number): void {
@@ -83,7 +88,7 @@ function handleAttackOrder(ctx: SimContext, unit: UnitState, weapon: WeaponSpec 
 
   if (targetInRange(unit, target, weapon)) {
     unit.path = [];
-    facePoint(unit, target);
+    aimAt(unit, target);
     tryFireAtTarget(ctx, unit, target, weapon);
     return;
   }
@@ -114,15 +119,19 @@ function handleEngineeringOrder(
   const builder = def.builder;
   if (!builder) return "done";
 
+  // Hysteresis: an engineer that has stopped to work only resumes walking once
+  // the target slips clearly out of range. Without the buffer, separation
+  // shoving it a few units made it stutter between walking and working.
   const workRange = builder.range + target.radius;
-  if (distance(unit, target) > workRange) {
+  const approachLeg = unit.path.length > 0;
+  if (distance(unit, target) > workRange + (approachLeg ? 0 : 18)) {
     moveGoalNear(ctx, unit, target, mode === "build" ? "build" : "repair");
     advanceUnit(ctx, unit, dt);
     return "working";
   }
 
   unit.path = [];
-  facePoint(unit, target);
+  aimAt(unit, target);
 
   if (mode === "repair") {
     target.hp = Math.min(target.maxHp, target.hp + builder.repairRate * dt);
@@ -148,7 +157,7 @@ function fireAtAcquiredTarget(ctx: SimContext, unit: UnitState, weapon: WeaponSp
 
   if (!targetInRange(unit, target, weapon)) return false;
   const fired = tryFireAtTarget(ctx, unit, target, weapon);
-  if (fired) facePoint(unit, target);
+  if (fired) aimAt(unit, target);
   return fired;
 }
 

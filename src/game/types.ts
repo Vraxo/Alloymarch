@@ -165,7 +165,14 @@ export interface UnitState {
   maxHp: number;
   radius: number;
   vision: number;
+  /** Hull heading. Only movement turns it, at the hull's own turn rate. */
   facing: number;
+  /**
+   * Weapon aim. Tracks whatever the unit is shooting at, so a hull facing one
+   * way can fire somewhere else. Kept separate from `facing` so a stationary
+   * unit does not pivot its chassis every time it picks a new target.
+   */
+  aim: number;
   cooldown: number;
   kills: number;
   order: UnitOrderState;
