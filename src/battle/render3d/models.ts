@@ -15,9 +15,14 @@ export interface TeamPalette {
   name: string;
 }
 
+/**
+ * The local commander always plays team 0, so team 0 is the friendly green and
+ * team 1 is the hostile red. Both are saturated so they stay readable against
+ * the concrete-grey structures and the olive terrain.
+ */
 export const TEAM_PALETTES: Record<TeamId, TeamPalette> = {
-  0: { primary: 0x9e3226, glow: 0xff6a44, trim: 0x2a1a16, name: "Crimson" },
-  1: { primary: 0x22508f, glow: 0x63a9ff, trim: 0x121c2e, name: "Azure" }
+  0: { primary: 0x2f7d3c, glow: 0x6ee06a, trim: 0x18241a, name: "Verdant" },
+  1: { primary: 0x9a2f26, glow: 0xff5a44, trim: 0x2a1614, name: "Ember" }
 };
 
 const geometryCache = new Map<string, THREE.BufferGeometry>();
@@ -373,26 +378,30 @@ export function createUnitModel(kind: UnitKind, palette: TeamPalette): THREE.Gro
 
 export function createBuildingModel(kind: BuildingKind, palette: TeamPalette): THREE.Group {
   const group = new THREE.Group();
-  const metal = metalMaterial(0x565b5e);
+  // Structures are poured concrete and plated alloy: light-to-dark grey
+  // dominates, and the faction colour is reserved for stripes, trims and
+  // emblems so a base never reads as a solid block of team paint.
+  const metal = metalMaterial(0x6c7276);
+  const concrete = paintMaterial(0x8d9296);
   const steel = steelMaterial();
-  const dark = darkMaterial(0x2e3134);
-  const rust = paintMaterial(0x74452c);
+  const dark = darkMaterial(0x33373a);
+  const shade = paintMaterial(0x4a4f53);
   const team = teamMaterial(palette);
   const glow = teamMaterial(palette, true);
 
   switch (kind) {
     case "command-center": {
       parts(group, box(250, 18, 250), dark, 0, 9, 0);
-      parts(group, box(170, 46, 170), rust, 0, 41, 0);
+      parts(group, box(170, 46, 170), concrete, 0, 41, 0);
       parts(group, box(120, 24, 120), metal, 0, 76, 0);
-      parts(group, box(60, 66, 60), team, 0, 121, 0);
+      parts(group, box(60, 66, 60), shade, 0, 121, 0);
       parts(group, box(50, 10, 50), dark, 0, 158, 0);
       parts(group, cylinder(16, 22, 22, 8), metal, 0, 174, 0);
       parts(group, cylinder(1.4, 1.4, 40, 4), steel, 0, 200, 0);
       parts(group, new THREE.OctahedronGeometry(6, 0), glow, 0, 224, 0);
       for (const [x, z] of [[-110, 110], [110, 110], [-110, -110], [110, -110]]) {
         parts(group, box(34, 26, 34), metal, x, 13, z);
-        parts(group, cylinder(7, 9, 12, 6), team, x, 28, z);
+        parts(group, box(26, 3, 26), team, x, 28, z);
       }
       // Defensive missile pods.
       for (const x of [-70, 70]) {
@@ -431,7 +440,7 @@ export function createBuildingModel(kind: BuildingKind, palette: TeamPalette): T
       parts(pump, box(9, 9, 32), metal, 0, 0, 0);
       pump.position.set(0, 66, 0);
       rig.add(pump);
-      parts(rig, cylinder(8, 12, 16, 8), team, 0, 70, 0);
+      parts(rig, cylinder(8, 12, 16, 8), shade, 0, 70, 0);
       parts(rig, cylinder(9, 9, 7, 10), glow, 0, 84, 0);
       parts(rig, box(78, 9, 11), metal, 0, 89, 0);
       addTeamStripe(rig, palette, 44, 54, 58);
@@ -440,7 +449,7 @@ export function createBuildingModel(kind: BuildingKind, palette: TeamPalette): T
     }
     case "fabricator": {
       parts(group, box(150, 12, 150), dark, 0, 6, 0);
-      parts(group, box(110, 44, 110), rust, 0, 34, 0);
+      parts(group, box(110, 44, 110), concrete, 0, 34, 0);
       parts(group, box(80, 18, 80), metal, 0, 65, 0);
       parts(group, cylinder(16, 20, 30, 8), metal, 0, 82, 0);
       parts(group, cylinder(6, 6, 40, 6), dark, 0, 110, 0);
@@ -452,33 +461,51 @@ export function createBuildingModel(kind: BuildingKind, palette: TeamPalette): T
       break;
     }
     case "land-factory": {
-      parts(group, box(250, 14, 250), dark, 0, 7, 0);
-      parts(group, box(230, 56, 230), metal, 0, 42, 0);
-      parts(group, box(210, 20, 210), rust, 0, 78, 0);
-      parts(group, box(170, 12, 170), team, 0, 94, 0);
-      parts(group, box(90, 40, 30), dark, 0, 34, 118);
-      parts(group, box(100, 8, 40), metal, 0, 58, 118);
-      parts(group, box(24, 8, 130), rust, -94, 96, 0);
-      parts(group, box(8, 60, 8), dark, -94, 70, -40);
-      parts(group, cylinder(6, 6, 48, 6), glow, 0, 32, 124, { z: Math.PI / 2 });
-      for (const z of [-70, -20, 30]) {
-        parts(group, box(200, 4, 16), metal, 0, 90, z);
+      // One cell wide, two deep — a narrow assembly hall, not a city block.
+      // The line runs north-south and the bay mouth faces +Z, the direction
+      // finished units drive out of.
+      parts(group, box(56, 10, 122), dark, 0, 5, 0);
+      parts(group, box(46, 34, 110), concrete, 0, 27, -2);
+      parts(group, box(40, 10, 98), shade, 0, 49, -2);
+      parts(group, box(30, 4, 64), metal, 0, 55, -10);
+      // Raised gantry rails on both flanks and the crane spanning them.
+      for (const x of [-22, 22]) {
+        parts(group, box(6, 40, 6), dark, x, 22, -48);
+        parts(group, box(6, 40, 6), dark, x, 22, 34);
       }
-      addTeamStripe(group, palette, 120, 120, 40);
+      parts(group, box(50, 5, 8), steel, 0, 66, -48);
+      parts(group, cylinder(3, 3, 16, 5), steel, 0, 58, -30);
+      // Bay mouth: dark tunnel, lit lintel and hazard teeth.
+      parts(group, box(34, 24, 10), dark, 0, 22, 56);
+      parts(group, box(42, 6, 8), metal, 0, 38, 56);
+      for (const x of [-13, 0, 13]) {
+        parts(group, box(7, 14, 2), team, x, 20, 62);
+      }
+      parts(group, cylinder(3, 3, 92, 5), glow, -25, 12, 4, { x: Math.PI / 2 });
+      parts(group, box(40, 2.4, 5), team, 0, 53, 40);
       break;
     }
     case "air-factory": {
-      parts(group, box(240, 12, 240), dark, 0, 6, 0);
-      parts(group, new THREE.CircleGeometry(100, 24), metal, 0, 12.5, 0, { x: -Math.PI / 2 });
-      parts(group, new THREE.RingGeometry(84, 96, 24), team, 0, 13, 0, { x: -Math.PI / 2 });
-      parts(group, new THREE.RingGeometry(40, 50, 20), glow, 0, 13, 0, { x: -Math.PI / 2 });
-      parts(group, box(60, 60, 60), rust, -86, 42, -86);
-      parts(group, box(52, 16, 52), metal, -86, 80, -86);
-      parts(group, box(10, 80, 10), dark, -86, 128, -86);
-      parts(group, new THREE.OctahedronGeometry(5, 0), glow, -86, 172, -86);
-      for (const [x, z] of [[92, 92], [92, -92]]) {
-        parts(group, box(28, 40, 28), metal, x, 26, z);
-        parts(group, box(20, 6, 20), team, x, 48, z);
+      // Two cells wide, one deep: a long apron with a tower at each end.
+      parts(group, box(122, 10, 54), dark, 0, 5, 0);
+      parts(group, box(110, 16, 46), concrete, 0, 18, 0);
+      parts(group, new THREE.CircleGeometry(22, 20), metal, 0, 26.5, 0, { x: -Math.PI / 2 });
+      parts(group, new THREE.RingGeometry(17, 21, 20), shade, 0, 27, 0, { x: -Math.PI / 2 });
+      for (const angle of [0, Math.PI / 2, Math.PI, Math.PI * 1.5]) {
+        parts(group, box(14, 2.2, 4), team, Math.cos(angle) * 13, 27.6, Math.sin(angle) * 13, { y: -angle });
+      }
+      parts(group, new THREE.RingGeometry(7, 10, 16), glow, 0, 27, 0, { x: -Math.PI / 2 });
+      for (const x of [-46, 46]) {
+        parts(group, box(18, 34, 40), concrete, x, 30, 0);
+        parts(group, box(14, 8, 32), metal, x, 50, 0);
+        parts(group, box(5, 30, 5), dark, x, 68, -10);
+        parts(group, new THREE.OctahedronGeometry(3, 0), glow, x, 84, -10);
+        parts(group, box(15, 2.4, 15), team, x, 55, 0);
+      }
+      // Apron lamps down the long edge.
+      for (const x of [-22, 0, 22]) {
+        parts(group, box(6, 14, 6), dark, x, 26, -24);
+        parts(group, box(10, 4, 10), glow, x, 35, -24);
       }
       break;
     }
@@ -487,7 +514,9 @@ export function createBuildingModel(kind: BuildingKind, palette: TeamPalette): T
       parts(group, cylinder(24, 30, 14, 8), metal, 0, 22, 0);
       const turret = new THREE.Group();
       turret.name = "turret";
-      parts(turret, box(40, 26, 44), team, 0, 0, 0);
+      parts(turret, box(40, 26, 44), concrete, 0, 0, 0);
+      // Faction paint survives only as a hood stripe on the mantlet cover.
+      parts(turret, box(20, 2.4, 12), team, -4, 14, 0);
       parts(turret, box(14, 16, 20), dark, -18, 4, 0);
       // Barrel groups per upgrade path: single, twin (Gun 2), triple
       // (Gun 3 adds the centre tube), artillery mantlet and flame nozzle.
@@ -520,7 +549,8 @@ export function createBuildingModel(kind: BuildingKind, palette: TeamPalette): T
       parts(group, cylinder(20, 26, 12, 8), metal, 0, 20, 0);
       const launcher = new THREE.Group();
       launcher.name = "turret";
-      parts(launcher, box(44, 20, 36), team, 0, 0, 0);
+      parts(launcher, box(44, 20, 36), concrete, 0, 0, 0);
+      parts(launcher, box(16, 2.4, 10), team, -8, 11, 0);
       for (const z of [-10, 0, 10]) {
         parts(launcher, cylinder(3, 3, 38, 6), steel, 12, 8, z, { z: -0.7 });
         parts(launcher, cone(3, 6, 6), glow, 28, 20, z, { z: -0.7 });
@@ -532,10 +562,10 @@ export function createBuildingModel(kind: BuildingKind, palette: TeamPalette): T
     case "repair-bay": {
       parts(group, box(170, 12, 170), dark, 0, 6, 0);
       parts(group, box(150, 46, 60), metal, 0, 35, -46);
-      parts(group, box(150, 8, 70), rust, 0, 58, -40);
+      parts(group, box(150, 8, 70), shade, 0, 58, -40);
       parts(group, box(20, 54, 130), metal, -66, 39, 0);
       parts(group, box(20, 54, 130), metal, 66, 39, 0);
-      parts(group, box(130, 8, 16), rust, 0, 62, 0);
+      parts(group, box(130, 8, 16), shade, 0, 62, 0);
       parts(group, box(120, 3, 120), glow, 0, 13, 6);
       for (const x of [-30, 0, 30]) {
         parts(group, cylinder(3, 3, 50, 6), steel, x, 34, 40, { x: Math.PI / 2 });
@@ -546,7 +576,7 @@ export function createBuildingModel(kind: BuildingKind, palette: TeamPalette): T
     case "laser-defense": {
       parts(group, cylinder(26, 34, 18, 8), dark, 0, 9, 0);
       parts(group, box(30, 70, 30), metal, 0, 50, 0);
-      parts(group, box(44, 16, 44), rust, 0, 88, 0);
+      parts(group, box(44, 16, 44), shade, 0, 88, 0);
       const lens = new THREE.Group();
       lens.name = "turret";
       parts(lens, sphere(15, 12), glow, 0, 0, 0);
@@ -560,7 +590,7 @@ export function createBuildingModel(kind: BuildingKind, palette: TeamPalette): T
       break;
     }
     default:
-      parts(group, box(100, 40, 100), team, 0, 20, 0);
+      parts(group, box(100, 40, 100), concrete, 0, 20, 0);
   }
 
   group.userData.kind = kind;

@@ -968,7 +968,7 @@ export class App {
       ["Mouse wheel", "Zoom"],
       ["F / Space", "Focus Command Center / last alert"],
       ["Alt+Enter", "Toggle fullscreen"],
-      ["Esc", "Cancel placement / attack-move, or clear the selection"],
+      ["Esc", "Open the field pause menu — cancels an armed placement or attack-move first"],
       ["P / M", "Pause menu / mute battle SFX"]
     ];
     const table = el("div", "controls-table");

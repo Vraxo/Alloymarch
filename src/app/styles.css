@@ -1422,8 +1422,9 @@ select.text-input {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  --team-color: #9e3226;
-  --team-glow: #ff6a44;
+  /* Team 0 (the local commander) is green; team 1 is red. */
+  --team-color: #2f7d3c;
+  --team-glow: #6ee06a;
   z-index: 10;
 }
 
@@ -3222,6 +3223,28 @@ select.text-input {
   min-width: 0;
 }
 
+/* Credits sit over the battlefield, so they get their own dark plate rather
+   than relying on the soft topbar gradient behind the camera. */
+.battle-topbar .credits-block {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 14px 6px 11px;
+  background: linear-gradient(180deg, rgba(9, 11, 12, 0.94), rgba(6, 7, 8, 0.86));
+  border: 1px solid rgba(239, 182, 74, 0.3);
+  box-shadow:
+    0 2px 14px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  clip-path: polygon(0 0, calc(100% - 9px) 0, 100% 9px, 100% 100%, 0 100%);
+}
+
+.credits-label {
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  letter-spacing: 0.22em;
+  color: var(--muted-2);
+}
+
 .battle-topbar .resource-value {
   font-size: 24px;
   text-shadow:
@@ -3264,4 +3287,120 @@ select.text-input {
     top: 12px;
     left: 12px;
   }
+}
+
+
+/* ==========================================================================
+   Field pause menu — settings reachable without leaving the battle
+   ========================================================================== */
+
+.pause-panel {
+  width: min(520px, 90vw);
+}
+
+.modal-copy-quiet {
+  margin-top: -10px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  color: var(--muted-2);
+}
+
+.pause-settings {
+  margin: 4px 0 22px;
+  padding: 14px 16px 16px;
+  background: rgba(6, 8, 9, 0.55);
+  border: 1px solid var(--line-soft);
+}
+
+.pause-settings-head {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.28em;
+  color: var(--accent-bright);
+  margin-bottom: 10px;
+}
+
+.pause-slider-row {
+  display: grid;
+  gap: 7px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.pause-slider-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.pause-slider-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  color: var(--muted);
+}
+
+.pause-slider-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.pause-slider {
+  flex: 1;
+  min-width: 0;
+  height: 16px;
+  margin: 0;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.pause-slider::-webkit-slider-runnable-track {
+  height: 3px;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.pause-slider::-moz-range-track {
+  height: 3px;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.pause-slider::-webkit-slider-thumb {
+  appearance: none;
+  width: 10px;
+  height: 14px;
+  margin-top: -6px;
+  background: var(--amber);
+  border: 0;
+}
+
+.pause-slider::-moz-range-thumb {
+  width: 10px;
+  height: 14px;
+  background: var(--amber);
+  border: 0;
+}
+
+.pause-slider-output {
+  min-width: 34px;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: var(--text);
+}
+
+.pause-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.pause-settings .ghost-button.wide {
+  margin-top: 12px;
 }

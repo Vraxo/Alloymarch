@@ -242,6 +242,27 @@ describe("battle input", () => {
     }
   });
 
+  it("routes Escape to the controller when it owns the pause menu", () => {
+    const unit = builder(19, 0);
+    const game = harness([unit]);
+    let escapes = 0;
+    try {
+      game.pick(19);
+      game.click("pointerdown", 400, 300);
+      game.click("pointerup", 400, 300);
+      game.input.setEscapeHandler(() => {
+        escapes += 1;
+      });
+
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      expect(escapes).toBe(1);
+      // The controller decides what to cancel; input leaves the selection be.
+      expect(game.selection.has(19)).toBe(true);
+    } finally {
+      game.cleanup();
+    }
+  });
+
   it("clears the selection with Escape", () => {
     const unit = builder(9, 0);
     const game = harness([unit]);

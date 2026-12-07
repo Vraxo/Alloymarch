@@ -28,6 +28,8 @@ export interface InputOptions {
   mouseScheme: MouseScheme;
   onTogglePause: () => void;
   onMute: () => void;
+  /** True while the pause menu owns the screen; battlefield hotkeys pause. */
+  isSuspended?: () => boolean;
   onFocusAlert: () => void;
   onSelectionChanged?: (ids: Set<number>) => void;
 }
@@ -45,6 +47,7 @@ export class BattleInput {
   private lastUnitClick = { kind: "", time: 0 };
   private controlGroups = new Map<number, number[]>();
   private lastGroupTap = { group: -1, time: 0 };
+  private escapeHandler: (() => void) | null = null;
   private disposed = false;
   private readonly listeners: { target: EventTarget; type: string; handler: EventListener }[] = [];
 
@@ -609,6 +612,20 @@ export class BattleInput {
     return this.attackMoveArmed;
   }
 
+  /** Let the controller take over Escape (pause menu) without a remount. */
+  setEscapeHandler(handler: (() => void) | null): void {
+    this.escapeHandler = handler;
+  }
+
+  /** The pause menu can change these mid-match without a remount. */
+  setEdgeScroll(enabled: boolean): void {
+    this.options.edgeScroll = enabled;
+  }
+
+  setMouseScheme(scheme: MouseScheme): void {
+    this.options.mouseScheme = scheme;
+  }
+
   /* ---------------- keyboard ---------------- */
 
   private shouldIgnoreKeyboard(event: KeyboardEvent): boolean {
@@ -619,6 +636,9 @@ export class BattleInput {
 
   private onKeyDown = (event: KeyboardEvent): void => {
     if (this.shouldIgnoreKeyboard(event)) return;
+    // Escape still runs while suspended so the menu can close itself; every
+    // other battlefield hotkey is inert behind an open pause menu.
+    if (this.options.isSuspended?.() && event.key.toLowerCase() !== "escape") return;
     const key = event.key.toLowerCase();
     // Use physical digit keys so modified layouts and Alt/Option glyphs still work.
     const digitGroup = Number(/^Digit([1-9])$/.exec(event.code)?.[1] ?? 0);
@@ -665,7 +685,12 @@ export class BattleInput {
         this.options.onMute();
         break;
       case "escape":
-        if (this.options.getPlacement() || this.attackMoveArmed) this.cancelModes();
+        // The controller owns the full escape ladder (pause menu, placement
+        // cancel, selection clear); fall back to the old behaviour when it is
+        // not wired, as in the input unit tests.
+        const escape = this.escapeHandler;
+        if (escape) escape();
+        else if (this.options.getPlacement() || this.attackMoveArmed) this.cancelModes();
         else this.applySelection(new Set());
         break;
       case " ":

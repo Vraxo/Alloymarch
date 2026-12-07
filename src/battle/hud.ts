@@ -24,7 +24,8 @@ import { formatClock } from "../game/util";
 import { iconMarkup, type IconKey } from "./icons";
 import { buildingPreviewMarkup } from "./render3d/buildingPreview";
 import { toggleFullscreen } from "../app/fullscreen";
-import { loadMouseScheme, mouseButtonLabels } from "../app/controlSettings";
+import type { AudioSettings } from "../audio/audioSettings";
+import { loadMouseScheme, mouseButtonLabels, saveMouseScheme } from "../app/controlSettings";
 import { isPlannedStructure } from "../game/construction";
 
 /**
@@ -47,6 +48,13 @@ export interface HudCallbacks {
   onExit: () => void;
   onRestart: () => void;
   onTogglePause: () => void;
+  /** Desktop fullscreen, also reachable from the pause menu. */
+  onToggleFullscreen: () => void;
+  /** The pause menu can flip the mouse scheme; the input layer re-reads it. */
+  onControlSettingsChanged?: () => void;
+  /** Live audio levels read from the shared preference store. */
+  getAudioSettings: () => AudioSettings;
+  setAudioSettings: (settings: AudioSettings) => void;
 }
 
 interface AlertEntry {
@@ -65,10 +73,11 @@ export class BattleHud {
   private readonly overlayContext: CanvasRenderingContext2D;
   private readonly topbar: HTMLElement;
   private readonly creditsValue: HTMLElement;
-  private readonly mouse = mouseButtonLabels(loadMouseScheme());
+  /** Mouse button roles; the in-battle settings panel can flip the scheme. */
+  private scheme = loadMouseScheme();
+  private mouse = mouseButtonLabels(this.scheme);
   private readonly alertList: HTMLElement;
   private readonly minimap: HTMLCanvasElement;
-  private readonly minimapLabel: HTMLElement;
   private readonly minimapContext: CanvasRenderingContext2D;
   private readonly minimapTerrain: HTMLCanvasElement;
   private readonly selectionTeam: HTMLElement;
@@ -86,6 +95,7 @@ export class BattleHud {
   private dragRect: { x0: number; y0: number; x1: number; y1: number } | null = null;
   private alerts: AlertEntry[] = [];
   private alertId = 1;
+  private pauseOptions: { online: boolean } | null = null;
   private lastSignature = "";
   private lastDomUpdate = 0;
   private queueBars: { element: HTMLElement; buildingId: number; index: number }[] = [];
@@ -113,9 +123,9 @@ export class BattleHud {
 
     /* credits only */
     this.topbar = el("div", "battle-topbar");
-    const resources = el("div", "resource-block");
+    const resources = el("div", "resource-block credits-block");
     this.creditsValue = el("div", "resource-value", "$0");
-    resources.append(this.creditsValue);
+    resources.append(el("span", "credits-label", "CREDITS"), this.creditsValue);
     this.topbar.append(resources);
 
     this.alertList = el("div", "alert-list");
@@ -127,8 +137,9 @@ export class BattleHud {
     if (!minimapContext) throw new Error("2D canvas unavailable");
     this.minimapContext = minimapContext;
     this.minimapTerrain = document.createElement("canvas");
-    this.minimapLabel = el("div", "minimap-label", "BATTLEFIELD");
-    minimapWrap.append(this.minimap, this.minimapLabel);
+    // The minimap carries no caption: the battlefield name belongs to the
+    // mission briefing and the pause menu, not on the tactical picture.
+    minimapWrap.append(this.minimap);
 
     const commandPanel = el("div", "command-panel");
     const selectionPanel = el("div", "selection-panel");
@@ -668,7 +679,7 @@ export class BattleHud {
     const hint = el(
       "div",
       "placement-copy",
-      `${this.mouse.order} to move, attack or set a rally · ${this.mouse.select} empty ground or Esc to deselect · Double-click selects a type · A + click attack-moves`
+      `${this.mouse.order} to move, attack or set a rally · ${this.mouse.select} empty ground to deselect · Esc pauses · Double-click selects a type · A + click attack-moves`
     );
     this.commandGrid.appendChild(hint);
     if (selected.length === 0) {
@@ -845,7 +856,6 @@ export class BattleHud {
     if (!context) return;
     const cellW = terrain.width / map.width;
     const cellH = terrain.height / map.height;
-    this.minimapLabel.textContent = map.name.toUpperCase();
     context.fillStyle = "#131a10";
     context.fillRect(0, 0, terrain.width, terrain.height);
     for (let y = 0; y < map.height; y += 1) {
@@ -971,15 +981,26 @@ export class BattleHud {
 
   /* ---------------- overlays ---------------- */
 
-  showPause(options: { online: boolean }): void {
+  /**
+   * Field pause menu. Escape during a match opens this; it is also where the
+   * commander reaches settings without leaving the battle. The panel rebuilds
+   * itself when settings change so toggles and sliders stay truthful.
+   */
+  goToPauseMenu(): void {
+    const options = this.pauseOptions;
+    if (!options) return;
     this.pauseOverlay.classList.remove("hidden");
     clear(this.pauseOverlay);
-    const panel = el("div", "modal-panel");
+    const panel = el("div", "modal-panel pause-panel");
     panel.append(
       el("div", "modal-tag", "FIELD PAUSE"),
       el("h2", "modal-title", "OPERATION SUSPENDED"),
-      el("p", "modal-copy", options.online ? "Online matches keep running while this menu is open." : "The simulation is paused.")
+      el("p", "modal-copy", options.online ? "Online matches keep running while this menu is open." : "The simulation is paused."),
+      el("p", "modal-copy modal-copy-quiet", "Esc resumes. Settings below apply immediately and are stored on this device.")
     );
+
+    panel.appendChild(this.pauseSettings());
+
     const actions = el("div", "modal-actions");
     const resume = el("button", "primary-button", options.online ? "RETURN TO BATTLE" : "RESUME");
     resume.type = "button";
@@ -1003,6 +1024,99 @@ export class BattleHud {
     actions.append(exit);
     panel.appendChild(actions);
     this.pauseOverlay.appendChild(panel);
+  }
+
+  /** Kept for the controller's existing call sites. */
+  showPause(options: { online: boolean }): void {
+    this.pauseOptions = options;
+    this.goToPauseMenu();
+  }
+
+  /** The same settings exist in the main menu; this is the in-battle copy. */
+  private pauseSettings(): HTMLElement {
+    const section = el("section", "pause-settings");
+    section.appendChild(el("div", "pause-settings-head", "SETTINGS"));
+    const audio = this.callbacks.getAudioSettings();
+    section.append(
+      this.sliderRow("SFX", audio.sfxVolume, audio.sfxMuted, (muted) => this.callbacks.setAudioSettings({ ...this.callbacks.getAudioSettings(), sfxMuted: muted }), (volume) =>
+        this.callbacks.setAudioSettings({ ...this.callbacks.getAudioSettings(), sfxVolume: volume })
+      ),
+      this.sliderRow("MUSIC", audio.musicVolume, audio.musicMuted, (muted) => this.callbacks.setAudioSettings({ ...this.callbacks.getAudioSettings(), musicMuted: muted }), (volume) =>
+        this.callbacks.setAudioSettings({ ...this.callbacks.getAudioSettings(), musicVolume: volume })
+      ),
+      this.toggleRow("Edge scroll", edgeScrollEnabled(), (value) => {
+        setEdgeScroll(value);
+        this.callbacks.onControlSettingsChanged?.();
+      }),
+      this.toggleRow("Left-click orders", this.scheme === "left-orders", (value) => {
+        this.scheme = value ? "left-orders" : "right-orders";
+        saveMouseScheme(this.scheme);
+        this.mouse = mouseButtonLabels(this.scheme);
+        this.callbacks.onControlSettingsChanged?.();
+        this.lastSignature = "";
+        this.goToPauseMenu();
+      })
+    );
+    const fullscreen = el("button", "ghost-button wide", "TOGGLE FULLSCREEN");
+    fullscreen.type = "button";
+    fullscreen.addEventListener("click", () => this.callbacks.onToggleFullscreen());
+    section.appendChild(fullscreen);
+    return section;
+  }
+
+  private sliderRow(
+    label: string,
+    volume: number,
+    muted: boolean,
+    onMuted: (value: boolean) => void,
+    onVolume: (value: number) => void
+  ): HTMLElement {
+    const row = el("div", "pause-slider-row");
+    const head = el("div", "pause-slider-head");
+    const toggle = el("button", `toggle${muted ? "" : " on"}`);
+    toggle.type = "button";
+    toggle.setAttribute("aria-pressed", String(!muted));
+    toggle.setAttribute("aria-label", `${label} on or off`);
+    toggle.addEventListener("click", () => {
+      const next = !toggle.classList.contains("on");
+      toggle.classList.toggle("on", next);
+      toggle.setAttribute("aria-pressed", String(next));
+      onMuted(!next);
+    });
+    head.append(el("span", "pause-slider-label", label), toggle);
+
+    const line = el("div", "pause-slider-line");
+    const slider = el("input", "pause-slider");
+    slider.type = "range";
+    slider.min = "0";
+    slider.max = "100";
+    slider.step = "1";
+    slider.value = String(Math.round(volume * 100));
+    slider.setAttribute("aria-label", `${label} volume`);
+    const output = el("output", "pause-slider-output", `${slider.value}%`);
+    slider.addEventListener("input", () => {
+      output.textContent = `${slider.value}%`;
+      onVolume(Number(slider.value) / 100);
+    });
+    line.append(slider, output);
+    row.append(head, line);
+    return row;
+  }
+
+  private toggleRow(label: string, initial: boolean, onChange: (value: boolean) => void): HTMLElement {
+    const row = el("div", "pause-toggle-row");
+    row.appendChild(el("span", "pause-slider-label", label));
+    const toggle = el("button", `toggle${initial ? " on" : ""}`);
+    toggle.type = "button";
+    toggle.setAttribute("aria-pressed", String(initial));
+    toggle.addEventListener("click", () => {
+      const next = !toggle.classList.contains("on");
+      toggle.classList.toggle("on", next);
+      toggle.setAttribute("aria-pressed", String(next));
+      onChange(next);
+    });
+    row.appendChild(toggle);
+    return row;
   }
 
   hidePause(): void {
@@ -1060,8 +1174,9 @@ export class BattleHud {
   }
 }
 
+/** Faction names follow the palette: team 0 is the green side, team 1 the red. */
 function factionLabel(team: TeamId): string {
-  return team === 0 ? "CRIMSON PACT" : "AZURE COMPACT";
+  return team === 0 ? "VERDANT PACT" : "EMBER COMPACT";
 }
 
 function entityName(entity: EntityState): string {
@@ -1095,4 +1210,16 @@ function buildingCommandIcon(kind: BuildingKind, team: TeamId): HTMLElement {
   span.innerHTML = snapshot;
   span.setAttribute("aria-hidden", "true");
   return span;
+}
+
+/* ---------------- preference helpers ---------------- */
+
+const EDGE_SCROLL_KEY = "alloymarch.edgeScroll";
+
+function edgeScrollEnabled(): boolean {
+  return window.localStorage.getItem(EDGE_SCROLL_KEY) === "on";
+}
+
+function setEdgeScroll(value: boolean): void {
+  window.localStorage.setItem(EDGE_SCROLL_KEY, value ? "on" : "off");
 }

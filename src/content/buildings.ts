@@ -76,7 +76,9 @@ export const BUILDING_DEFINITIONS: Record<BuildingKind, BuildingDefinition> = {
     description: "Builds ground forces. Upgrade to Tier 2 for heavy tanks, laser tanks and engineers.",
     cost: 1400,
     buildTime: 18,
-    footprint: { w: 4, h: 4 },
+    // Narrow 1x2 pad: the hall is long, not a city block. Units exit from the
+    // long side, so a factory can be packed into a base lane.
+    footprint: { w: 1, h: 2 },
     armor: "building",
     radius: 120,
     buildable: true,
@@ -97,7 +99,7 @@ export const BUILDING_DEFINITIONS: Record<BuildingKind, BuildingDefinition> = {
     description: "Builds aircraft. Tier 2 unlocks the bomber.",
     cost: 1800,
     buildTime: 20,
-    footprint: { w: 4, h: 4 },
+    footprint: { w: 2, h: 1 },
     armor: "building",
     radius: 120,
     buildable: true,

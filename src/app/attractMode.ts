@@ -114,7 +114,7 @@ export class AttractMode {
       mapId: preset?.id,
       players: [
         { name: "Vanguard", team: 0, isBot: true, difficulty: "hard" },
-        { name: "Crimson", team: 1, isBot: true, difficulty: "hard" }
+        { name: "Ember", team: 1, isBot: true, difficulty: "hard" }
       ],
       startingCredits: 6500,
       fogMode: "none"

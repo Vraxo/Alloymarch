@@ -48,4 +48,5 @@ export const DAMAGE_MULTIPLIERS: Record<DamageType, Record<ArmorClass, number>> 
 export const MAX_MATCH_SECONDS = 60 * 45;
 
 /** Player team palette is presentation data, kept here so server and client agree. */
-export const TEAM_NAMES = ["Crimson", "Azure"] as const;
+/** Team 0 is the local/friendly side and reads green; team 1 is the enemy red. */
+export const TEAM_NAMES = ["Verdant", "Ember"] as const;

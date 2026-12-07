@@ -72,7 +72,8 @@ export function mapPreviewMarkup(presetId: string): string {
     .map((spawn, index) => {
       const x = spawn.x / map.tileSize;
       const y = spawn.y / map.tileSize;
-      const color = index === 0 ? "#ff6f4f" : "#63a9ff";
+      // Team 0 is the friendly green, team 1 the hostile red — same as battle.
+      const color = index === 0 ? "#6ee06a" : "#ff5a44";
       return `<g><circle cx="${x}" cy="${y}" r="2.7" fill="${color}" fill-opacity=".16" stroke="${color}" stroke-width=".55"/><circle cx="${x}" cy="${y}" r=".8" fill="${color}"/></g>`;
     })
     .join("");

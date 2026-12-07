@@ -10,8 +10,9 @@ describe("map previews", () => {
       expect(markup.startsWith("<svg")).toBe(true);
       expect(markup.endsWith("</svg>")).toBe(true);
       expect(markup).toContain("#1c1a14");
-      expect(markup).toContain("#ff6f4f");
-      expect(markup).toContain("#63a9ff");
+      // Spawn markers follow the battle palettes: friendly green, enemy red.
+      expect(markup).toContain("#6ee06a");
+      expect(markup).toContain("#ff5a44");
       expect(markup.includes("#3f5c2e") || markup.includes("#40502f")).toBe(true);
       if (preset.water) expect(markup).toContain("#2f6d80");
       if (preset.lava) expect(markup).toContain("#c9481f");

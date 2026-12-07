@@ -12,6 +12,7 @@ import type { OnlineClient } from "../multiplayer/onlineClient";
 import { GameAudio } from "../audio/gameAudio";
 import { loadAudioSettings, saveAudioSettings } from "../audio/audioSettings";
 import { BattleHud } from "./hud";
+import { toggleFullscreen } from "../app/fullscreen";
 import { BattleInput } from "./input";
 import { BattleScene } from "./render3d/battleScene";
 import { applySnapshot, createView, entityForSelection, type MatchView } from "./viewState";
@@ -47,6 +48,7 @@ export interface BattleCallbacks {
 }
 
 export class BattleController {
+  private readonly host: HTMLElement;
   private readonly config: BattleConfig;
   private readonly callbacks: BattleCallbacks;
   private readonly view: MatchView;
@@ -73,6 +75,7 @@ export class BattleController {
   private onlineOpponentAway = false;
 
   constructor(host: HTMLElement, config: BattleConfig, callbacks: BattleCallbacks) {
+    this.host = host;
     this.config = config;
     this.callbacks = callbacks;
 
@@ -98,7 +101,11 @@ export class BattleController {
       onSurrender: () => this.surrender(),
       onExit: () => this.exit(),
       onRestart: () => this.restart(),
-      onTogglePause: () => this.togglePause()
+      onTogglePause: () => this.togglePause(),
+      onToggleFullscreen: () => this.toggleFullscreen(),
+      onControlSettingsChanged: () => this.syncControlSettings(),
+      getAudioSettings: () => this.audioSettings,
+      setAudioSettings: (settings) => this.updateAudioSettings(settings)
     });
 
     this.input = new BattleInput({
@@ -117,10 +124,14 @@ export class BattleController {
       onTogglePause: () => this.togglePause(),
       onMute: () => this.toggleMute(),
       onFocusAlert: () => this.focusAlert(),
+      isSuspended: () => this.paused || this.menuOpen,
       onSelectionChanged: (ids) => {
         if (ids.size > 0) this.audio.play("ui");
       }
     });
+
+    // Escape belongs to the pause menu; the input layer delegates it here.
+    this.input.setEscapeHandler(() => this.onEscape());
 
     this.hud.paintTerrain(session.map);
     this.scene.focus({ x: session.map.spawns[session.viewerTeam].x, y: session.map.spawns[session.viewerTeam].y });
@@ -193,6 +204,41 @@ export class BattleController {
   private restart(): void {
     this.stop();
     this.callbacks.onRestart();
+  }
+
+  /**
+   * Escape opens the field pause menu (resume, settings, surrender, exit) and
+   * closes it again. An armed placement or attack-move is cancelled first, so
+   * Escape never drops you into the menu while you were mid-order.
+   */
+  private onEscape(): void {
+    if (this.menuOpen || this.paused) {
+      this.togglePause();
+      return;
+    }
+    if (this.placementKind || this.input.isAttacking) {
+      this.input.cancelModes();
+      return;
+    }
+    if (this.view.phase === "finished") return;
+    this.togglePause();
+  }
+
+  private toggleFullscreen(): void {
+    void toggleFullscreen(this.host);
+  }
+
+  /** Push preference changes made inside a battle to the live input layer. */
+  private syncControlSettings(): void {
+    this.input.setEdgeScroll(window.localStorage.getItem("alloymarch.edgeScroll") === "on");
+    this.input.setMouseScheme(loadMouseScheme());
+  }
+
+  private updateAudioSettings(settings: typeof this.audioSettings): void {
+    this.audioSettings = settings;
+    saveAudioSettings(settings);
+    this.audio.setVolume(settings.sfxVolume);
+    this.audio.setMuted(settings.sfxMuted);
   }
 
   private togglePause(): void {
