@@ -2,6 +2,7 @@ import { buildingDefinition, buildingLevel } from "../content/buildings";
 import { unitDefinition } from "../content/units";
 import { MAX_ENTITIES_PER_PLAYER } from "./constants";
 import { promoteBuilderJob } from "./builderJobs";
+import { isPlannedStructure } from "./construction";
 import { acquireTarget, tryFireAtTarget, weaponFor } from "./combat";
 import type { SimContext } from "./context";
 import { findSpawnPoint, isAirUnit, requestPath } from "./movement";
@@ -273,7 +274,8 @@ function updateRepairAura(ctx: SimContext, building: BuildingState, dt: number):
     if (!ctx.byId.has(entity.id)) continue;
     if ((entity.x - building.x) ** 2 + (entity.y - building.y) ** 2 > radiusSquared) continue;
     if (entity.category === "building" && !entity.built) {
-      if (aura.buildRate) {
+      // Repair bays only accelerate sites an engineer has already begun.
+      if (aura.buildRate && !isPlannedStructure(entity)) {
         advanceConstruction(ctx, entity, (dt * aura.buildRate) / Math.max(0.5, buildingDefinition(entity.kind).buildTime));
       }
       continue;

@@ -242,6 +242,36 @@ describe("construction rules", () => {
     expect(builder.jobQueue).toHaveLength(0);
   });
 
+  it("abandons the active job and the whole queue when the engineer is moved", () => {
+    const game = match();
+    const builder = unitsOf(game.state, 0, "builder")[0];
+    const [first, second] = poolAnchors(game.state);
+
+    applyCommand(game.state, {
+      playerId: 0,
+      type: "build",
+      builderIds: [builder.id],
+      buildingKind: "extractor",
+      tileX: first.tileX,
+      tileY: first.tileY
+    });
+    applyCommand(game.state, {
+      playerId: 0,
+      type: "build",
+      builderIds: [builder.id],
+      buildingKind: "extractor",
+      tileX: second.tileX,
+      tileY: second.tileY,
+      queue: true
+    });
+    expect(builder.jobQueue).toHaveLength(1);
+
+    applyCommand(game.state, { playerId: 0, type: "move", unitIds: [builder.id], x: 900, y: 900 });
+    expect(builder.order.mode).toBe("move");
+    expect(builder.order.targetId).toBeNull();
+    expect(builder.jobQueue).toHaveLength(0);
+  });
+
   it("queues repair behind active construction", () => {
     const game = match();
     const builder = unitsOf(game.state, 0, "builder")[0];

@@ -19,6 +19,7 @@ import { iconMarkup, type IconKey } from "./icons";
 import { buildingPreviewMarkup } from "./render3d/buildingPreview";
 import { toggleFullscreen } from "../app/fullscreen";
 import { loadMouseScheme, mouseButtonLabels } from "../app/controlSettings";
+import { isPlannedStructure } from "../game/construction";
 
 /**
  * Battlefield HUD.
@@ -337,8 +338,10 @@ export class BattleHud {
       const entity = first;
       const owner = view.players.find((player) => player.id === entity.ownerId);
       this.selectionTitle.textContent = `${foreign ? "ENEMY " : ""}${entityName(entity).toUpperCase()}`;
+      const planned = isPlannedStructure(entity);
+      if (planned) this.selectionTitle.style.color = "#7cc4e8";
       const lines: string[] = [];
-      lines.push(`${Math.ceil(entity.hp)} / ${Math.ceil(entity.maxHp)} HP`);
+      if (!planned) lines.push(`${Math.ceil(entity.hp)} / ${Math.ceil(entity.maxHp)} HP`);
       lines.push(`Owner: ${owner?.name ?? "Unknown commander"}`);
       if (entity.category === "unit") {
         const def = unitDefinition(entity.kind);
@@ -360,7 +363,13 @@ export class BattleHud {
         }
       } else {
         const level = buildingLevel(entity.kind, entity.level);
-        lines.push(entity.built ? `Operational · Tier ${entity.level}` : `Constructing ${Math.round(entity.buildProgress * 100)}%`);
+        lines.push(
+          planned
+            ? "Planned · awaiting an engineer"
+            : entity.built
+              ? `Operational · Tier ${entity.level}`
+              : `Constructing ${Math.round(entity.buildProgress * 100)}%`
+        );
         lines.push(`Armour: ${buildingDefinition(entity.kind).armor}`);
         if (level.income) lines.push(`Income +${level.income}/s`);
         if (level.interceptRadius) {
@@ -636,6 +645,8 @@ export class BattleHud {
       ) {
         continue;
       }
+      // Blueprints have no health bar: they are not real targets yet.
+      if (isPlannedStructure(entity)) continue;
       const selected = this.selection.has(entity.id);
       if (!selected && entity.hp >= entity.maxHp) continue;
       const air = entity.category === "unit" && unitDefinition(entity.kind).domain === "air";

@@ -12,6 +12,7 @@ import type {
   UnitState,
   Vec2
 } from "../../game/types";
+import { isPlannedStructure } from "../../game/construction";
 import { buildingTileAnchor } from "../../game/placement";
 import { createBattleCamera, placeBattleCamera, resizeBattleCamera } from "./camera";
 import { createTerrain, type TerrainView } from "./terrain";
@@ -58,7 +59,11 @@ interface EntityVisual {
   scanBlend: number;
   /** Solid materials, faded while the structure is under construction. */
   buildMaterials: THREE.MeshStandardMaterial[];
+  /** Model colours before any planned/construction tint is applied. */
+  buildColors: THREE.Color[];
   buildAlpha: number;
+  buildPlanned: boolean;
+  scaffoldMaterial: THREE.LineBasicMaterial | null;
 }
 
 interface ProjectileVisual {
@@ -100,6 +105,8 @@ const FOG_ALPHA_TAU = 0.24;
 // the terrain. Depth testing is disabled instead: fog only has alpha where the
 // player has no vision, and covering tall props there is correct.
 const FOG_PLANE_HEIGHT = 0.5;
+/** Cool blueprint colour for paid-but-not-yet-started structures. */
+const PLANNED_BLUEPRINT = 0x7cc4e8;
 
 export class BattleScene {
   readonly scene = new THREE.Scene();
@@ -667,14 +674,17 @@ export class BattleScene {
       for (const entry of list) if (entry instanceof THREE.MeshStandardMaterial) buildMaterials.add(entry);
     });
     let scaffold: THREE.Object3D | null = null;
+    let scaffoldMaterial: THREE.LineBasicMaterial | null = null;
 
     if (entity.category === "building" && !entity.built) {
       const def = buildingDefinition(entity.kind);
       const box = new THREE.BoxGeometry(def.footprint.w * this.map.tileSize * 0.8, 40, def.footprint.h * this.map.tileSize * 0.8);
-      const edges = new THREE.LineSegments(
-        new THREE.EdgesGeometry(box),
-        new THREE.LineBasicMaterial({ color: 0xffb35c, transparent: true, opacity: 0.6 })
-      );
+      scaffoldMaterial = new THREE.LineBasicMaterial({
+        color: isPlannedStructure(entity) ? PLANNED_BLUEPRINT : 0xffb35c,
+        transparent: true,
+        opacity: 0.6
+      });
+      const edges = new THREE.LineSegments(new THREE.EdgesGeometry(box), scaffoldMaterial);
       edges.position.y = 30;
       box.dispose();
       scaffold = edges;
@@ -706,7 +716,10 @@ export class BattleScene {
       height,
       scanBlend: 0,
       buildMaterials: [...buildMaterials],
-      buildAlpha: 0
+      buildColors: [...buildMaterials].map((material) => material.color.clone()),
+      buildAlpha: 0,
+      buildPlanned: false,
+      scaffoldMaterial
     };
   }
 
@@ -778,23 +791,45 @@ export class BattleScene {
     if (visual.rotor) visual.rotor.rotation.y += dt * 26;
 
     if (building) {
+      const planned = isPlannedStructure(building);
       const progress = building.built ? 1 : Math.max(0.08, building.buildProgress);
-      visual.group.scale.y = 0.25 + progress * 0.75;
-      if (visual.scaffold) visual.scaffold.visible = !building.built;
+      const scale = 0.25 + progress * 0.75;
+      visual.group.scale.y = scale;
+      if (visual.scaffold) {
+        visual.scaffold.visible = !building.built;
+        // Plans keep a full-height wireframe cage even though the ghost model
+        // is still a low stump, so a queued build reads at a glance.
+        visual.scaffold.scale.y = planned ? 1 / Math.max(0.001, scale) : 1;
+        visual.scaffold.position.y = planned ? 34 / Math.max(0.001, scale) : 30;
+      }
       visual.group.position.y = 0;
-      this.applyConstructionAppearance(visual, building.built, progress);
+      this.applyConstructionAppearance(visual, building, planned, progress);
     }
   }
 
-  private applyConstructionAppearance(visual: EntityVisual, built: boolean, progress: number): void {
-    const alpha = built ? 1 : 0.22 + progress * 0.58;
-    if (Math.abs(visual.buildAlpha - alpha) < 0.015) return;
+  private applyConstructionAppearance(
+    visual: EntityVisual,
+    building: BuildingState,
+    planned: boolean,
+    progress: number
+  ): void {
+    const built = building.built;
+    const alpha = built ? 1 : planned ? 0.14 : 0.22 + progress * 0.58;
+    if (Math.abs(visual.buildAlpha - alpha) < 0.01 && visual.buildPlanned === planned) return;
     visual.buildAlpha = alpha;
-    for (const material of visual.buildMaterials) {
+    visual.buildPlanned = planned;
+    for (let index = 0; index < visual.buildMaterials.length; index += 1) {
+      const material = visual.buildMaterials[index];
       material.transparent = !built;
       material.opacity = alpha;
       material.depthWrite = built;
+      if (planned) material.color.setHex(PLANNED_BLUEPRINT);
+      else material.color.copy(visual.buildColors[index]);
       material.needsUpdate = true;
+    }
+    if (visual.scaffoldMaterial) {
+      visual.scaffoldMaterial.color.setHex(planned ? PLANNED_BLUEPRINT : 0xffb35c);
+      visual.scaffoldMaterial.opacity = planned ? 0.5 : 0.6;
     }
   }
 

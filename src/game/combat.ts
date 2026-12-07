@@ -1,6 +1,7 @@
 import { buildingDefinition, buildingLevel } from "../content/buildings";
 import { unitDefinition } from "../content/units";
 import { DAMAGE_MULTIPLIERS, EFFECT_TTL } from "./constants";
+import { isPlannedStructure } from "./construction";
 import type { SimContext } from "./context";
 import { isWorldPointVisible } from "./visibility";
 import type {
@@ -72,6 +73,7 @@ export function acquireTarget(ctx: SimContext, attacker: EntityState, weapon: We
   for (const candidate of ctx.state.entities) {
     if (candidate.team === attacker.team) continue;
     if (!ctx.byId.has(candidate.id)) continue;
+    if (isPlannedStructure(candidate)) continue;
     if (!canWeaponTarget(weapon, candidate)) continue;
     if (!isWorldPointVisible(visibility, ctx.state.map, candidate.x, candidate.y)) continue;
     const limit = range + candidate.radius;
@@ -97,6 +99,7 @@ export function findVisibleEnemy(
   for (const candidate of ctx.state.entities) {
     if (candidate.team === team) continue;
     if (!ctx.byId.has(candidate.id)) continue;
+    if (isPlannedStructure(candidate)) continue;
     if (!isWorldPointVisible(visibility, ctx.state.map, candidate.x, candidate.y)) continue;
     const dist = distanceSquared(point, candidate);
     if (dist <= bestDistance) {
@@ -164,6 +167,8 @@ export function damageEntity(
   if (amount <= 0) return;
   if (!ctx.byId.has(target.id)) return;
   if (target.team === sourceTeam) return;
+  // Splash and stray fire cannot erase a plan that has not begun construction.
+  if (isPlannedStructure(target)) return;
   target.hp -= amount;
   target.lastDamageAt = ctx.state.time;
   if (target.hp > 0) return;
@@ -373,6 +378,7 @@ export function tryFireAtTarget(
   if (!target || attacker.cooldown > 0) return false;
   if (!ctx.byId.has(target.id)) return false;
   if (attacker.team === target.team) return false;
+  if (isPlannedStructure(target)) return false;
   if (!canWeaponTarget(weapon, target)) return false;
   if (!targetInRange(attacker, target, weapon)) return false;
   if (!isWorldPointVisible(ctx.visibility[attacker.team], ctx.state.map, target.x, target.y)) return false;

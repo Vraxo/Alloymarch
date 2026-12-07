@@ -1,6 +1,7 @@
 import { buildingDefinition } from "../content/buildings";
+import { isPlannedStructure } from "./construction";
 import { isPassableTile, worldToTile } from "./map";
-import { TERRAIN_POOL, type BuildingKind, type EntityState, type MatchMap } from "./types";
+import { TERRAIN_POOL, type BuildingKind, type EntityState, type MatchMap, type PlayerId } from "./types";
 
 /** Pure placement rules shared by command validation and the client ghost UI. */
 
@@ -19,10 +20,14 @@ export function buildingTileAnchor(
   };
 }
 
-export function occupiedTiles(map: MatchMap, entities: EntityState[]): Set<number> {
+export function occupiedTiles(map: MatchMap, entities: EntityState[], ownerId?: PlayerId): Set<number> {
   const occupied = new Set<number>();
   for (const entity of entities) {
     if (entity.category !== "building") continue;
+    // Opponents' blueprints are invisible and intangible: they must not block
+    // this player's placement or reveal where a hidden plan sits. Your own
+    // plans still reserve their footprint so you cannot stack them.
+    if (isPlannedStructure(entity) && entity.ownerId !== ownerId) continue;
     const width = entity.footprint.w;
     const height = entity.footprint.h;
     const anchor = worldToTile(map, entity.x - (width * map.tileSize) / 2, entity.y - (height * map.tileSize) / 2);
@@ -43,10 +48,12 @@ export interface PlacementRequest {
   tileY: number;
   /** Credits available; pass Infinity to skip the cost check (e.g. in tests). */
   credits: number;
+  /** Player placing the structure, used to hide opponents' invisible plans. */
+  ownerId?: PlayerId;
 }
 
 export function validatePlacement(request: PlacementRequest): string | null {
-  const { map, entities, kind, tileX, tileY, credits } = request;
+  const { map, entities, kind, tileX, tileY, credits, ownerId } = request;
   const def = buildingDefinition(kind);
   if (!def.buildable) return "That structure cannot be built.";
   if (credits < def.cost) return "Not enough credits.";
@@ -57,7 +64,7 @@ export function validatePlacement(request: PlacementRequest): string | null {
     return "Outside the map.";
   }
 
-  const occupied = occupiedTiles(map, entities);
+  const occupied = occupiedTiles(map, entities, ownerId);
   for (let ty = 0; ty < h; ty += 1) {
     for (let tx = 0; tx < w; tx += 1) {
       const worldTileX = tileX + tx;

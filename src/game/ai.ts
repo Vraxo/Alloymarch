@@ -4,6 +4,7 @@ import { validateCommand } from "./commands";
 import { nextRandom } from "./rng";
 import { MAX_PRODUCTION_QUEUE } from "./constants";
 import { isWorldPointVisible, computeTeamVisibility } from "./visibility";
+import { isPlannedStructure } from "./construction";
 import type {
   BotDifficulty,
   BuildingKind,
@@ -223,7 +224,9 @@ function visibleEnemies(state: MatchState, player: PlayerState): EntityState[] {
   const visibility = computeTeamVisibility(state.map, state.entities, player.team);
   return state.entities.filter(
     (entity) =>
-      entity.team !== player.team && isWorldPointVisible(visibility, state.map, entity.x, entity.y)
+      entity.team !== player.team &&
+      !isPlannedStructure(entity) &&
+      isWorldPointVisible(visibility, state.map, entity.x, entity.y)
   );
 }
 
