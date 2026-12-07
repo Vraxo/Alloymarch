@@ -522,14 +522,18 @@ function createPoolCutout(map: MatchMap): THREE.Texture | null {
   context.fillRect(0, 0, canvas.width, canvas.height);
   context.fillStyle = "#000000";
   for (const pool of map.pools) {
+    const centerX = (pool.x + 0.5) * pixelsPerTile;
+    const centerY = (pool.y + 0.5) * pixelsPerTile;
+    const radius = pixelsPerTile * 0.43;
     context.beginPath();
-    context.arc(
-      (pool.x + 0.5) * pixelsPerTile,
-      (pool.y + 0.5) * pixelsPerTile,
-      pixelsPerTile * 0.43,
-      0,
-      Math.PI * 2
-    );
+    for (let corner = 0; corner < 6; corner += 1) {
+      const angle = (corner / 6) * Math.PI * 2;
+      const x = centerX + Math.cos(angle) * radius;
+      const y = centerY + Math.sin(angle) * radius;
+      if (corner === 0) context.moveTo(x, y);
+      else context.lineTo(x, y);
+    }
+    context.closePath();
     context.fill();
   }
   const texture = new THREE.CanvasTexture(canvas);
@@ -792,7 +796,7 @@ function createShoreFoam(maskCanvas: HTMLCanvasElement, maskData: ImageData): TH
  * centre, leaving a readable lip and wall around it.
  */
 function createPoolPitGeometry(radius: number, seedX: number, seedY: number): THREE.BufferGeometry {
-  const segments = 22;
+  const segments = 6;
   const rings = [
     { radius: 1, y: 0.7, color: new THREE.Color(0x6c6255), seed: 11 },
     { radius: 0.82, y: 0.15, color: new THREE.Color(0x4b4134), seed: 23 },
