@@ -111,13 +111,14 @@ describe("application shell", () => {
     expect(root.querySelector(".settings-page")).toBeTruthy();
     expect(root.querySelector(".settings-overlay")).toBeNull();
     expect(root.querySelectorAll(".volume-slider")).toHaveLength(2);
-    expect(root.querySelectorAll(".settings-page .toggle")).toHaveLength(3);
+    expect(root.querySelectorAll(".settings-page .toggle")).toHaveLength(4);
 
     const sfxSlider = root.querySelectorAll(".volume-slider")[0] as HTMLInputElement;
     const musicSlider = root.querySelectorAll(".volume-slider")[1] as HTMLInputElement;
     const sfxToggle = root.querySelectorAll(".settings-page .toggle")[0] as HTMLButtonElement;
     const musicToggle = root.querySelectorAll(".settings-page .toggle")[1] as HTMLButtonElement;
     const edgeToggle = root.querySelectorAll(".settings-page .toggle")[2] as HTMLButtonElement;
+    const mouseToggle = root.querySelectorAll(".settings-page .toggle")[3] as HTMLButtonElement;
 
     sfxSlider.value = "38";
     sfxSlider.dispatchEvent(new Event("input"));
@@ -141,6 +142,15 @@ describe("application shell", () => {
     expect(window.localStorage.getItem("alloymarch.edgeScroll")).toBe("on");
     edgeToggle.click();
     expect(window.localStorage.getItem("alloymarch.edgeScroll")).toBe("off");
+
+    // Mouse scheme defaults to left-select / right-orders and can be swapped.
+    expect(mouseToggle.classList.contains("on")).toBe(false);
+    expect(window.localStorage.getItem("alloymarch.mouseScheme")).toBeNull();
+    mouseToggle.click();
+    expect(window.localStorage.getItem("alloymarch.mouseScheme")).toBe("left-orders");
+    expect(mouseToggle.classList.contains("on")).toBe(true);
+    mouseToggle.click();
+    expect(window.localStorage.getItem("alloymarch.mouseScheme")).toBe("right-orders");
 
     (root.querySelector(".back-button") as HTMLButtonElement).click();
     expect(app.currentScreen).toBe("home");

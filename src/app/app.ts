@@ -11,6 +11,7 @@ import { AttractMode } from "./attractMode";
 import { readRuntimeConfig } from "./runtimeConfig";
 import { MenuMusic, UiAudio, type UiSound } from "./uiAudio";
 import { loadAudioSettings, saveAudioSettings, type AudioSettings } from "../audio/audioSettings";
+import { loadMouseScheme, mouseButtonLabels, saveMouseScheme } from "./controlSettings";
 import { isFullscreen, toggleFullscreen } from "./fullscreen";
 import { MANUAL_SCENARIOS, ManualDemo, type ManualScenario } from "./manualDemo";
 import { UNIT_DEFINITIONS } from "../content/units";
@@ -267,9 +268,22 @@ export class App {
         (value) => {
           window.localStorage.setItem("alloymarch.edgeScroll", value ? "on" : "off");
         }
+      ),
+      this.toggleRow(
+        "crosshair",
+        "Left-click orders (right selects)",
+        loadMouseScheme() === "left-orders",
+        (value) => saveMouseScheme(value ? "left-orders" : "right-orders")
       )
     );
     panel.appendChild(rows);
+    panel.appendChild(
+      el(
+        "p",
+        "settings-note",
+        "Mouse scheme — off: left-click selects and right-click orders. On: left-click orders and right-click selects."
+      )
+    );
 
     const display = el("div", "settings-display");
     display.append(
@@ -937,14 +951,15 @@ export class App {
 
     const controls = el("section", "panel controls-panel");
     controls.append(iconLabel("panel-tag with-icon", "crosshair", "CONTROLS"));
+    const mouse = mouseButtonLabels(loadMouseScheme());
     const rows: [string, string][] = [
-      ["Left click / drag", "Select friendly assets · click an enemy to inspect · drag to box-select"],
-      ["Double left click", "Select every on-screen unit of that kind"],
-      ["Left click (engineer)", "Assist construction · repair a friendly structure or unit"],
+      [`${mouse.select} / drag`, "Select friendly assets · click an enemy to inspect · drag to box-select"],
+      [`Double ${mouse.select.toLowerCase()}`, "Select every on-screen unit of that kind"],
+      [`${mouse.order} (engineer)`, "Assist construction · repair a friendly structure or unit"],
       ["Shift + engineer job", "Queue build / assist / repair behind the current job"],
-      ["Left click (factory)", "Set the destination for newly produced units"],
-      ["Right click", "Move · attack · assist construction · repair · set rally"],
-      ["Double right click / A", "Attack-move"],
+      [`${mouse.order} (factory)`, "Set the destination for newly produced units"],
+      [mouse.order, "Move · attack · assist construction · repair · set rally"],
+      [`Double ${mouse.order.toLowerCase()} / A`, "Attack-move"],
       ["S / H", "Stop / hold position"],
       ["Ctrl/Alt + 1-9", "Assign control group"],
       ["1-9", "Recall group (double-tap to centre)"],

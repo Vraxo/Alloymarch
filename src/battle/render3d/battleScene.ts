@@ -93,6 +93,8 @@ const FOG_RESOLUTION = 6;
 const FOG_SKIRT_TILES = 3;
 /** Repaint the animated wisps at a low, deliberate cadence. */
 const FOG_ANIMATION_INTERVAL = 0.11;
+/** Time constant for tiles fading in or out as vision changes. */
+const FOG_ALPHA_TAU = 0.24;
 // The fog is a ground-aligned overlay, not a raised sheet. Raising it produced
 // parallax at the top and bottom of the screen, so the overlay visibly missed
 // the terrain. Depth testing is disabled instead: fog only has alpha where the
@@ -154,6 +156,10 @@ export class BattleScene {
   private readonly fogTexture: THREE.CanvasTexture;
   private readonly fogMesh: THREE.Mesh;
   private fogPaintedAt = -1;
+  private fogLastSync = 0;
+  private fogAlpha: Float32Array;
+  private fogAlphaReady = false;
+  private fogTransitioning = false;
   private readonly placementGrid: THREE.Group;
   private readonly ghostGroup: THREE.Group;
   private readonly ghostMaterial: THREE.MeshBasicMaterial;
@@ -257,6 +263,7 @@ export class BattleScene {
     this.builderRepairBeams = createBeamMesh(0x5dff9a, this.builderRepairBeamCapacity);
     this.scene.add(this.builderRepairBeams);
 
+    this.fogAlpha = new Float32Array(map.width * map.height);
     this.fogCanvas = document.createElement("canvas");
     this.fogCanvas.width = (map.width + FOG_SKIRT_TILES * 2) * FOG_RESOLUTION;
     this.fogCanvas.height = (map.height + FOG_SKIRT_TILES * 2) * FOG_RESOLUTION;
@@ -1344,18 +1351,41 @@ export class BattleScene {
       this.fogDirty = false;
       return;
     }
-    const animate = this.elapsed - this.fogPaintedAt >= FOG_ANIMATION_INTERVAL;
+    // Repaint faster while a vision border is dissolving, then settle back to
+    // the slow wisp cadence so the fog does not cost framerate at rest.
+    const interval = this.fogTransitioning ? 0.034 : FOG_ANIMATION_INTERVAL;
+    const animate = this.elapsed - this.fogPaintedAt >= interval;
     if (!view.fogDirty && !this.fogDirty && !animate) return;
     view.fogDirty = false;
     this.fogDirty = false;
     this.fogPaintedAt = this.elapsed;
+    const dt = Math.max(0, Math.min(0.25, this.elapsed - this.fogLastSync));
+    this.fogLastSync = this.elapsed;
     const context = this.fogCanvas.getContext("2d");
     if (!context) return;
     const width = this.map.width;
     const height = this.map.height;
-    const raw = new Float32Array(width * height);
-    for (let index = 0; index < raw.length; index += 1) {
-      raw[index] = view.visible[index] === 2 ? 0 : view.explored[index] === 1 ? FOG_EXPLORED_ALPHA : FOG_UNSEEN_ALPHA;
+    const target = new Float32Array(width * height);
+    for (let index = 0; index < target.length; index += 1) {
+      target[index] = view.visible[index] === 2 ? 0 : view.explored[index] === 1 ? FOG_EXPLORED_ALPHA : FOG_UNSEEN_ALPHA;
+    }
+
+    // Ease each tile toward its new fog level rather than snapping the whole
+    // border at once. Vision arriving and vision withdrawing both dissolve
+    // over roughly half a second, which hides the turn-by-turn grid updates.
+    const raw = this.fogAlpha;
+    if (!this.fogAlphaReady) {
+      raw.set(target);
+      this.fogAlphaReady = true;
+    } else {
+      const ease = 1 - Math.exp(-dt / FOG_ALPHA_TAU);
+      let moving = false;
+      for (let index = 0; index < raw.length; index += 1) {
+        const delta = target[index] - raw[index];
+        if (Math.abs(delta) > 0.002) moving = true;
+        raw[index] += Math.abs(delta) < 0.001 ? delta : delta * ease;
+      }
+      this.fogTransitioning = moving;
     }
 
     // Soften the tile grid with a 5x5 gaussian so vision borders read as a
@@ -1419,24 +1449,26 @@ export class BattleScene {
           alpha = edgeAlpha + (FOG_UNSEEN_ALPHA - edgeAlpha) * feather;
         }
 
-        // Two drifting octaves make the bank breathe without turning into a
-        // looping texture. It is multiplicative, so tiles the commander can
-        // actually see stay perfectly clear.
-        const nx = px * 0.052 + time * 0.11;
-        const ny = py * 0.058 - time * 0.075;
-        const wisp = 0.82 + fbm2(nx, ny) * 0.34;
-        alpha *= wisp;
+        // Broad, slow banks instead of per-pixel noise. The base wavelength is
+        // over a dozen tiles wide, so the bank reads as volume rather than a
+        // grain pattern; it creeps slowly so the fog never looks frozen. The
+        // modulation is multiplicative, so tiles the commander can actually
+        // see stay perfectly clear.
+        const wisp = fbm3(px * 0.0125 + time * 0.035, py * 0.0125 - time * 0.024);
+        alpha *= 0.9 + wisp * 0.18;
 
         const edgePixels = Math.min(px, py, this.fogCanvas.width - 1 - px, this.fogCanvas.height - 1 - py);
         const edgeFade = Math.min(1, edgePixels / (FOG_RESOLUTION * 1.4));
         alpha *= edgeFade * edgeFade;
 
+        // Ordered dithering breaks up banding in the wide, soft gradients
+        // without adding the high-frequency speckle of a random grain.
+        const dither = (BAYER_4[(py & 3) * 4 + (px & 3)] / 16 - 0.5) / 255;
         const offset = (py * this.fogCanvas.width + px) * 4;
-        const tint = fbm2(nx * 0.7 + 8, ny * 0.7 + 2);
-        image.data[offset] = 7 + Math.round(tint * 9);
-        image.data[offset + 1] = 10 + Math.round(tint * 11);
-        image.data[offset + 2] = 16 + Math.round(tint * 14);
-        image.data[offset + 3] = Math.round(Math.max(0, Math.min(0.94, alpha)) * 255);
+        image.data[offset] = 7;
+        image.data[offset + 1] = 10;
+        image.data[offset + 2] = 16;
+        image.data[offset + 3] = Math.round(Math.max(0, Math.min(0.94, alpha + dither)) * 255);
       }
     }
     context.putImageData(image, 0, 0);
@@ -1552,13 +1584,15 @@ function tintGhost(group: THREE.Group, ghost: boolean): void {
   });
 }
 
-/** Value noise with two octaves; used only for the animated fog bank. */
-function fbm2(x: number, y: number): number {
-  const octave = (value: number): number => {
-    const ix = Math.floor(value);
-    const iy = Math.floor(y);
-    const fx = value - ix;
-    const fy = y - iy;
+const BAYER_4 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+
+/** Smooth three-octave value noise; used only for the drifting fog bank. */
+function fbm3(x: number, y: number): number {
+  const octave = (x0: number, y0: number): number => {
+    const ix = Math.floor(x0);
+    const iy = Math.floor(y0);
+    const fx = x0 - ix;
+    const fy = y0 - iy;
     const u = fx * fx * (3 - 2 * fx);
     const v = fy * fy * (3 - 2 * fy);
     const a = hash2(ix, iy);
@@ -1567,7 +1601,11 @@ function fbm2(x: number, y: number): number {
     const d = hash2(ix + 1, iy + 1);
     return (a + (b - a) * u) * (1 - v) + (c + (d - c) * u) * v;
   };
-  return octave(x) * 0.64 + octave(x * 2.17 + 13.1) * 0.36;
+  return (
+    octave(x, y) * 0.56 +
+    octave(x * 2.03 + 13.1, y * 2.03 + 7.7) * 0.29 +
+    octave(x * 4.07 + 5.3, y * 4.07 + 19.4) * 0.15
+  );
 }
 
 function hash2(x: number, y: number): number {

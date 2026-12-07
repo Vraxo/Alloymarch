@@ -1,4 +1,5 @@
 import { createBot, thinkAndEnqueue, type BotController } from "../game/ai";
+import { loadMouseScheme } from "../app/controlSettings";
 import { validateCommand } from "../game/commands";
 import { SIM_DT } from "../game/constants";
 import type { FogMode } from "../game/fog";
@@ -108,6 +109,7 @@ export class BattleController {
       issue: (command) => this.issue(command),
       isOnline: config.mode === "online",
       edgeScroll: window.localStorage.getItem("alloymarch.edgeScroll") === "on",
+      mouseScheme: loadMouseScheme(),
       onTogglePause: () => this.togglePause(),
       onMute: () => this.toggleMute(),
       onFocusAlert: () => this.focusAlert(),
