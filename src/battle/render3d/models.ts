@@ -339,27 +339,39 @@ export function createBuildingModel(kind: BuildingKind, palette: TeamPalette): T
       break;
     }
     case "extractor": {
-      // Extractors occupy one cell now. Build the old rig at a smaller scale
-      // so the silhouette still reads as machinery without overflowing the
-      // pool tile onto neighbouring ground.
+      // Open gantry, not a solid slab: the rig must not cover the pit it is
+      // extracting from. Feet sit on the cell corners outside the cutout and
+      // the frame leaves the centre open down to the pit floor.
       const rig = new THREE.Group();
       rig.scale.setScalar(0.49);
-      parts(rig, box(106, 10, 106), dark, 0, 5, 0);
-      parts(rig, box(82, 8, 82), metal, 0, 14, 0);
-      for (const [x, z] of [[-34, -34], [34, -34], [-34, 34], [34, 34]]) {
-        parts(rig, box(8, 48, 8), rust, x, 38, z);
+      for (const [x, z] of [
+        [-50, -50],
+        [50, -50],
+        [-50, 50],
+        [50, 50]
+      ]) {
+        parts(rig, box(20, 6, 20), dark, x, 3, z);
+        parts(rig, box(8, 50, 8), metal, x, 31, z);
       }
-      parts(rig, box(78, 9, 11), metal, 0, 62, 0);
-      parts(rig, cylinder(8, 12, 16, 8), team, 0, 30, 0);
+      // Deck frame: four beams around an open centre.
+      parts(rig, box(110, 8, 10), metal, 0, 58, -50);
+      parts(rig, box(110, 8, 10), metal, 0, 58, 50);
+      parts(rig, box(10, 8, 110), metal, -50, 58, 0);
+      parts(rig, box(10, 8, 110), metal, 50, 58, 0);
+      // Drill pipe hanging into the excavation.
+      parts(rig, cylinder(5, 7, 80, 8), dark, 0, 20, 0);
+      parts(rig, cylinder(9, 7, 18, 8), metal, 0, 54, 0);
+      // Pump and lifting frame stay above the deck.
       const pump = new THREE.Group();
       pump.name = "rotor";
       parts(pump, box(9, 32, 9), metal, 0, 0, 0);
       parts(pump, box(9, 9, 32), metal, 0, 0, 0);
-      pump.position.set(0, 48, 0);
+      pump.position.set(0, 66, 0);
       rig.add(pump);
-      parts(rig, cylinder(9, 9, 7, 10), glow, 0, 20, 0);
-      parts(rig, cylinder(27, 31, 6, 10), dark, 0, 7, 0, { x: Math.PI / 2 });
-      addTeamStripe(rig, palette, 36, 49, 14);
+      parts(rig, cylinder(8, 12, 16, 8), team, 0, 70, 0);
+      parts(rig, cylinder(9, 9, 7, 10), glow, 0, 84, 0);
+      parts(rig, box(78, 9, 11), metal, 0, 89, 0);
+      addTeamStripe(rig, palette, 44, 54, 58);
       group.add(rig);
       break;
     }

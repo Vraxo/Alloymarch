@@ -40,30 +40,6 @@ export function createTerrain(map: MatchMap): TerrainView {
   // or orange bleeds through the shared shoreline vertices as a glowing halo.
   const waterBed = new THREE.Color(0x173029);
   const lavaBed = new THREE.Color(0x2e1c15);
-  const poolCenters = map.pools.map((pool) => ({
-    x: (pool.x + 0.5) * map.tileSize,
-    y: (pool.y + 0.5) * map.tileSize
-  }));
-  const isInsidePoolHole = (worldX: number, worldZ: number): boolean =>
-    poolCenters.some((center) => Math.hypot(worldX - center.x, worldZ - center.y) < map.tileSize * 0.75);
-
-  // Cut the pool tiles out of the ground so the recessed pit below is visible.
-  const groundIndex = geometry.getIndex();
-  if (groundIndex) {
-    const kept: number[] = [];
-    for (let triangle = 0; triangle < groundIndex.count; triangle += 3) {
-      const a = groundIndex.getX(triangle);
-      const b = groundIndex.getX(triangle + 1);
-      const c = groundIndex.getX(triangle + 2);
-      const inPool =
-        isInsidePoolHole(position.getX(a) + width / 2, position.getZ(a) + height / 2) &&
-        isInsidePoolHole(position.getX(b) + width / 2, position.getZ(b) + height / 2) &&
-        isInsidePoolHole(position.getX(c) + width / 2, position.getZ(c) + height / 2);
-      if (!inPool) kept.push(a, b, c);
-    }
-    geometry.setIndex(kept);
-  }
-
   for (let index = 0; index < position.count; index += 1) {
     const x = position.getX(index);
     const z = position.getZ(index);
@@ -92,11 +68,16 @@ export function createTerrain(map: MatchMap): TerrainView {
   if (groundDetail) {
     groundDetail.repeat.set(width / (map.tileSize * 4), height / (map.tileSize * 4));
   }
+  // The ground is an opaque mesh with alpha-tested circular holes. Unlike
+  // deleting triangles this gives a clean per-pixel cut that stays inside the
+  // pool cell and does not depend on the terrain grid resolution.
+  const poolCutout = createPoolCutout(map);
   const groundMaterial = new THREE.MeshStandardMaterial({
     vertexColors: true,
     roughness: 1,
     metalness: 0.05,
     flatShading: false,
+    ...(poolCutout ? { alphaMap: poolCutout, alphaTest: 0.5 } : {}),
     ...(groundDetail ? { map: groundDetail, bumpMap: groundDetail, bumpScale: 0.8, roughnessMap: groundDetail } : {})
   });
   const ground = new THREE.Mesh(geometry, groundMaterial);
@@ -227,7 +208,7 @@ export function createTerrain(map: MatchMap): TerrainView {
     ...(pitDetail ? { map: pitDetail, bumpMap: pitDetail, bumpScale: 1.8 } : {})
   });
   for (const anchor of map.pools) {
-    const pit = new THREE.Mesh(createPoolPitGeometry(map.tileSize * 0.78, anchor.x, anchor.y), pitMaterial);
+    const pit = new THREE.Mesh(createPoolPitGeometry(map.tileSize * 0.475, anchor.x, anchor.y), pitMaterial);
     pit.position.set((anchor.x + 0.5) * map.tileSize, 0, (anchor.y + 0.5) * map.tileSize);
     pit.receiveShadow = true;
     poolPits.add(pit);
@@ -237,12 +218,17 @@ export function createTerrain(map: MatchMap): TerrainView {
   // Broken spoil around the lip sells the excavation and breaks the perfect
   // circular silhouette without pasting a sprite on the ground.
   const poolRubble = new THREE.InstancedMesh(rockGeometry, rockMaterial, Math.max(1, map.pools.length * 7));
+  poolRubble.name = "resource-spoil";
   let rubbleCount = 0;
   for (const anchor of map.pools) {
     for (let shard = 0; shard < 7; shard += 1) {
       const angle = (shard / 7) * Math.PI * 2 + hash2(anchor.x + shard, anchor.y + 41) * 0.65;
-      const radius = map.tileSize * (0.58 + hash2(anchor.y + shard, anchor.x) * 0.16);
-      const size = 3 + hash2(anchor.x + shard * 5, anchor.y + 7) * 5;
+      const size = 2.5 + hash2(anchor.x + shard * 5, anchor.y + 7) * 2.4;
+      // Keep every shard inside the pool cell, including its own radius.
+      const radius = Math.min(
+        map.tileSize * (0.34 + hash2(anchor.y + shard, anchor.x) * 0.1),
+        map.tileSize / 2 - size * 1.2
+      );
       positionVector.set(
         (anchor.x + 0.5) * map.tileSize + Math.cos(angle) * radius,
         size * 0.35,
@@ -308,6 +294,42 @@ export function createTerrain(map: MatchMap): TerrainView {
       });
     }
   };
+}
+
+/**
+ * Opaque alpha mask matching the terrain UVs: white ground, black circles over
+ * pool cells. Used with alphaTest so the mesh is still one depth-writing opaque
+ * surface, but the ground over each pit is genuinely absent.
+ */
+function createPoolCutout(map: MatchMap): THREE.Texture | null {
+  if (typeof document === "undefined" || map.pools.length === 0) return null;
+  const pixelsPerTile = 32;
+  const canvas = document.createElement("canvas");
+  canvas.width = map.width * pixelsPerTile;
+  canvas.height = map.height * pixelsPerTile;
+  const context = canvas.getContext("2d");
+  if (!context) return null;
+  context.fillStyle = "#ffffff";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.fillStyle = "#000000";
+  for (const pool of map.pools) {
+    context.beginPath();
+    context.arc(
+      (pool.x + 0.5) * pixelsPerTile,
+      (pool.y + 0.5) * pixelsPerTile,
+      pixelsPerTile * 0.43,
+      0,
+      Math.PI * 2
+    );
+    context.fill();
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.ClampToEdgeWrapping;
+  texture.wrapT = THREE.ClampToEdgeWrapping;
+  texture.colorSpace = THREE.NoColorSpace;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  return texture;
 }
 
 /**
@@ -567,7 +589,10 @@ function createPoolPitGeometry(radius: number, seedX: number, seedY: number): TH
   for (const [ringIndex, ring] of rings.entries()) {
     for (let point = 0; point < segments; point += 1) {
       const angle = (point / segments) * Math.PI * 2;
-      const wobble = 0.88 + hash2(seedX + ring.seed + point, seedY + ringIndex * 13) * 0.2;
+      const wobble =
+        ringIndex === 0
+          ? 0.96 + hash2(seedX + ring.seed + point, seedY + ringIndex * 13) * 0.08
+          : 0.88 + hash2(seedX + ring.seed + point, seedY + ringIndex * 13) * 0.2;
       const r = radius * ring.radius * wobble;
       positions.push(Math.cos(angle) * r, ring.y, Math.sin(angle) * r);
       colors.push(ring.color.r, ring.color.g, ring.color.b);
