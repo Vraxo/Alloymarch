@@ -94,8 +94,13 @@ interface EffectVisual {
     radius: number;
     flash: THREE.Mesh;
     fireball: THREE.Mesh;
+    /** Inner, hotter core that outlives the flash and keeps depth in the ball. */
+    core: THREE.Mesh;
     ring: THREE.Mesh;
     embers: THREE.Group;
+    smoke: THREE.Mesh[];
+    /** Point light so the blast actually lights the ground around it. */
+    light: THREE.PointLight;
   };
 }
 
@@ -1272,9 +1277,9 @@ export class BattleScene {
       const scale = visual.baseScale * (0.35 + t * 0.9);
       visual.object.scale.setScalar(scale);
       for (const material of visual.fade) {
-        if (material instanceof THREE.MeshBasicMaterial || material instanceof THREE.LineBasicMaterial) {
-          material.opacity = Math.max(0, 1 - t);
-        }
+        // Every effect material is transparent, so the fade is uniform; the
+        // type check only guards the properties we know exist.
+        if ("opacity" in material) material.opacity = Math.max(0, 1 - t);
       }
     }
 
@@ -1291,78 +1296,133 @@ export class BattleScene {
     const palette = TEAM_PALETTES[effect.team];
     switch (effect.kind) {
       case "explosion": {
-        // Layered blast: a hot core flash, a rolling fireball shell, a flat
-        // ground shockwave and a spray of embers. The old single icosahedron
-        // read as a floating orange blob, so every layer is now additive and
-        // scaled independently.
+        // A blast has to read as a volume, not a sticker. The old version was
+        // additive spheres only, which flatten to a bright disc from the
+        // battle camera. This build layers a light source, a lit fireball with
+        // real shading, soot that occludes it from behind, tumbling debris and
+        // a ground scorch, so the explosion keeps depth from any angle.
         const group = new THREE.Group();
-        group.position.set(effect.x, 6, effect.y);
+        group.position.set(effect.x, 0, effect.y);
+        const radius = Math.max(14, effect.radius);
 
-        const flashMaterial = new THREE.MeshBasicMaterial({
-          color: 0xfff4d0,
+        // Ground scorch: dark, depth-written, sits under everything else and
+        // never leaves a floating disc in the air.
+        const scorchMaterial = new THREE.MeshBasicMaterial({
+          color: 0x140d08,
           transparent: true,
-          opacity: 1,
+          opacity: 0.55,
           depthWrite: false,
-          blending: THREE.AdditiveBlending
+          polygonOffset: true,
+          polygonOffsetFactor: -2
         });
-        const flash = new THREE.Mesh(new THREE.SphereGeometry(1, 10, 8), flashMaterial);
-        flash.scale.setScalar(effect.radius * 0.34);
-        group.add(flash);
+        const scorch = new THREE.Mesh(new THREE.CircleGeometry(radius * 0.62, 26), scorchMaterial);
+        scorch.rotation.x = -Math.PI / 2;
+        scorch.position.y = 0.6;
+        group.add(scorch);
 
-        const fireMaterial = new THREE.MeshBasicMaterial({
-          color: 0xff8a2e,
+        // Hot core: an emissive lit sphere, so it has a lit side and a shadow
+        // side instead of a flat additive wash.
+        const coreMaterial = new THREE.MeshBasicMaterial({
+          color: 0xffd9a1,
           transparent: true,
-          opacity: 0.62,
-          depthWrite: false,
-          blending: THREE.AdditiveBlending
+          opacity: 0.95,
+          depthWrite: false
         });
-        const fireball = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 1), fireMaterial);
-        fireball.position.y = effect.radius * 0.18;
-        fireball.scale.setScalar(effect.radius * 0.4);
+        const core = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 12), coreMaterial);
+        core.position.y = radius * 0.24;
+        core.scale.setScalar(radius * 0.26);
+        group.add(core);
+
+        // Fireball: lit, not additive. That is what gives it shading and volume.
+        const fireMaterial = new THREE.MeshStandardMaterial({
+          color: 0xff7a24,
+          emissive: 0xff4d0a,
+          emissiveIntensity: 1.15,
+          roughness: 0.85,
+          metalness: 0,
+          transparent: true,
+          opacity: 0.94,
+          depthWrite: false
+        });
+        const fireball = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 2), fireMaterial);
+        fireball.position.y = radius * 0.3;
+        fireball.scale.setScalar(radius * 0.34);
         group.add(fireball);
 
-        const ringMaterial = new THREE.MeshBasicMaterial({
-          color: 0xffd7a0,
+        // Soot puffs: normal-blended dark shells expanding behind and around
+        // the fire, which is what sells the smoke plume.
+        const smoke: THREE.Mesh[] = [];
+        const smokeCount = 5;
+        for (let index = 0; index < smokeCount; index += 1) {
+          const smokeMaterial = new THREE.MeshStandardMaterial({
+            color: 0x272420,
+            roughness: 1,
+            metalness: 0,
+            transparent: true,
+            opacity: 0.5,
+            depthWrite: false
+          });
+          const puff = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 1), smokeMaterial);
+          const angle = (index / smokeCount) * Math.PI * 2;
+          puff.position.set(Math.cos(angle) * radius * 0.14, radius * 0.2, Math.sin(angle) * radius * 0.14);
+          puff.userData.travel = { x: Math.cos(angle) * 0.5, z: Math.sin(angle) * 0.5 };
+          puff.scale.setScalar(radius * 0.2);
+          smoke.push(puff);
+          group.add(puff);
+        }
+
+        // Debris: chunky fragments that tumble and fall, giving the eye real
+        // parallax against the fireball.
+        const debrisMaterial = new THREE.MeshStandardMaterial({
+          color: 0x3a332c,
+          roughness: 0.9,
+          metalness: 0.15,
           transparent: true,
-          opacity: 0.8,
+          opacity: 1
+        });
+        const embers = new THREE.Group();
+        embers.name = "embers";
+        for (let index = 0; index < 9; index += 1) {
+          const angle = (index / 9) * Math.PI * 2 + (index % 3) * 0.24;
+          const shard = new THREE.Mesh(
+            new THREE.BoxGeometry(radius * 0.07, radius * 0.05, radius * 0.09),
+            debrisMaterial
+          );
+          shard.userData.direction = { x: Math.cos(angle), z: Math.sin(angle) };
+          shard.userData.spin = { x: 2 + (index % 4), z: 1.5 + (index % 3) };
+          shard.position.set(0, radius * 0.18, 0);
+          embers.add(shard);
+        }
+        group.add(embers);
+
+        // Shockwave: thin ring on the ground, expanding past the fireball.
+        const ringMaterial = new THREE.MeshBasicMaterial({
+          color: 0xffd2a0,
+          transparent: true,
+          opacity: 0.85,
           side: THREE.DoubleSide,
           depthWrite: false,
           blending: THREE.AdditiveBlending
         });
-        const ring = new THREE.Mesh(new THREE.RingGeometry(0.82, 1, 40), ringMaterial);
+        const ring = new THREE.Mesh(new THREE.RingGeometry(0.86, 1, 44), ringMaterial);
         ring.rotation.x = -Math.PI / 2;
-        ring.position.y = -4;
-        ring.scale.setScalar(effect.radius * 0.5);
+        ring.position.y = 1.4;
+        ring.scale.setScalar(radius * 0.4);
         group.add(ring);
 
-        const emberMaterial = new THREE.MeshBasicMaterial({
-          color: 0xffc46a,
-          transparent: true,
-          opacity: 0.9,
-          depthWrite: false,
-          blending: THREE.AdditiveBlending
-        });
-        const embers = new THREE.Group();
-        embers.name = "embers";
-        for (let index = 0; index < 10; index += 1) {
-          const angle = (index / 10) * Math.PI * 2 + (index % 3) * 0.21;
-          const ember = new THREE.Mesh(new THREE.TetrahedronGeometry(1, 0), emberMaterial);
-          ember.position.set(
-            Math.cos(angle) * effect.radius * 0.22,
-            6 + Math.sin(index * 1.7) * effect.radius * 0.14,
-            Math.sin(angle) * effect.radius * 0.22
-          );
-          ember.userData.direction = { x: Math.cos(angle), z: Math.sin(angle) };
-          embers.add(ember);
-        }
-        group.add(embers);
+        // Dynamic light: the flash actually illuminates nearby hulls and the
+        // ground for a beat. Cheap, because it dies with the effect.
+        const light = new THREE.PointLight(0xffa457, 3.2, radius * 7, 2);
+        light.position.y = radius * 0.4;
+        group.add(light);
+
         return {
           object: group,
           age: 0,
-          ttl: 0.62,
+          ttl: 0.85,
           baseScale: 1,
-          fade: [flashMaterial, fireMaterial, ringMaterial, emberMaterial],
-          blast: { radius: effect.radius, flash, fireball, ring, embers }
+          fade: [coreMaterial, fireMaterial, ringMaterial, debrisMaterial, smoke[0].material as THREE.Material],
+          blast: { radius, flash: core, fireball, core, ring, embers, smoke, light }
         };
       }
       case "muzzle": {
@@ -1384,10 +1444,36 @@ export class BattleScene {
         return { object: mesh, age: 0, ttl: 0.2, baseScale: effect.radius, fade: [material] };
       }
       case "death": {
-        const material = new THREE.MeshBasicMaterial({ color: 0x2a2622, transparent: true, opacity: 0.6, depthWrite: false });
-        const mesh = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 0), material);
-        mesh.position.set(effect.x, 10, effect.y);
-        return { object: mesh, age: 0, ttl: 0.7, baseScale: effect.radius * 1.4, fade: [material] };
+        // A short, dark, normal-blended puff that sits in the wake of the
+        // blast. Deliberately not additive: the fire already covers the glow,
+        // and this is the soot left behind.
+        const group = new THREE.Group();
+        group.position.set(effect.x, effect.radius * 0.25, effect.y);
+        const materials: THREE.MeshStandardMaterial[] = [];
+        for (let index = 0; index < 3; index += 1) {
+          const material = new THREE.MeshStandardMaterial({
+            color: 0x2b2723,
+            roughness: 1,
+            metalness: 0,
+            transparent: true,
+            opacity: 0.62,
+            depthWrite: false
+          });
+          const puff = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 1), material);
+          const angle = (index / 3) * Math.PI * 2 + 0.4;
+          puff.position.set(Math.cos(angle) * effect.radius * 0.3, 0, Math.sin(angle) * effect.radius * 0.3);
+          puff.scale.setScalar(effect.radius * 0.5);
+          puff.userData.drift = { x: Math.cos(angle), z: Math.sin(angle) };
+          group.add(puff);
+          materials.push(material);
+        }
+        return {
+          object: group,
+          age: 0,
+          ttl: 1.1,
+          baseScale: 1,
+          fade: materials
+        };
       }
       case "beam": {
         const from = new THREE.Vector3(effect.fromX ?? effect.x, (effect.fromZ ?? 18) + 4, effect.fromY ?? effect.y);
@@ -1844,6 +1930,56 @@ export class BattleScene {
     this.renderer.render(this.scene, this.camera);
   }
 
+  /**
+   * Drop everything tied to one match without giving up the renderer.
+   *
+   * The field manual runs several demonstrations over the same terrain. Tearing
+   * down and rebuilding a WebGL context between them was the slow part of
+   * switching scenario, so this clears the dynamic layers and lets `sync`
+   * repopulate them from the next match's first snapshot.
+   */
+  rebind(): void {
+    for (const visual of this.entities.values()) {
+      this.entityLayer.remove(visual.group);
+      for (const material of visual.buildMaterials) material.dispose();
+      disposeGroup(visual.group, false);
+    }
+    this.entities.clear();
+    for (const visual of this.projectiles.values()) {
+      this.projectileLayer.remove(visual.mesh);
+      disposeGroup(visual.mesh, true);
+    }
+    this.projectiles.clear();
+    for (const visual of this.effectVisuals.values()) disposeGroup(visual.object, true);
+    this.effectVisuals.clear();
+    for (const wreck of this.wrecks.values()) {
+      this.effectLayer.remove(wreck.object);
+      disposeGroup(wreck.object, true);
+    }
+    this.wrecks.clear();
+    for (const pulse of this.pulses) {
+      this.effectLayer.remove(pulse.group);
+      pulse.ringMaterial.dispose();
+      pulse.discMaterial.dispose();
+      pulse.trailMaterial.dispose();
+    }
+    this.pulses.length = 0;
+    for (const ring of this.selectionRings.values()) {
+      this.selectionLayer.remove(ring);
+      ring.geometry.dispose();
+      (ring.material as THREE.Material).dispose();
+    }
+    this.selectionRings.clear();
+    for (const id of [...this.rangeRings.keys()]) this.disposeRangeRing(id);
+    this.queueMarkerGroup.clear();
+    this.clearGhostPreview();
+    // Fog is recomputed from the next view; drop the eased alpha so a fresh
+    // demonstration does not dissolve in from the previous one's vision.
+    this.fogAlphaReady = false;
+    this.fogDirty = true;
+    this.destinationLines.visible = false;
+  }
+
   dispose(): void {
     this.disposed = true;
     this.resizeObserver?.disconnect();
@@ -2011,9 +2147,9 @@ function createBeamMesh(color: number, capacity: number): THREE.InstancedMesh {
 }
 
 /**
- * Explosion timeline: the flash is gone in the first fifth, the fireball
- * billows out and cools, the shockwave races outward flat on the ground, and
- * the embers arc away under gravity.
+ * Explosion timeline: a flash spike, a fireball that billows and cools, soot
+ * that catches up from behind, tumbling debris thrown clear, a ground
+ * shockwave, and a light that dies within the first half.
  */
 function animateBlast(
   blast: NonNullable<EffectVisual["blast"]>,
@@ -2021,31 +2157,61 @@ function animateBlast(
   t: number
 ): void {
   const { radius } = blast;
-  const flashT = Math.min(1, t / 0.18);
-  blast.flash.scale.setScalar(radius * (0.34 + flashT * 0.42));
-  (blast.flash.material as THREE.MeshBasicMaterial).opacity = (1 - flashT) ** 2;
 
-  const ballT = Math.min(1, t / 0.75);
-  blast.fireball.scale.setScalar(radius * (0.32 + ballT * 0.72));
-  blast.fireball.position.y = radius * 0.18 + ballT * radius * 0.16;
-  (blast.fireball.material as THREE.MeshBasicMaterial).opacity = (1 - ballT) ** 1.5 * 0.7;
+  // Flash: a very short, very hot core spike.
+  const flashT = Math.min(1, t / 0.12);
+  blast.core.scale.setScalar(radius * (0.2 + flashT * 0.16));
+  const coreMaterial = blast.core.material as THREE.MeshBasicMaterial;
+  coreMaterial.opacity = (1 - flashT) ** 2 * 0.95;
 
-  const ringT = Math.min(1, t / 0.6);
-  blast.ring.scale.setScalar(radius * (0.45 + ringT * 0.95));
-  (blast.ring.material as THREE.MeshBasicMaterial).opacity = (1 - ringT) ** 2 * 0.85;
+  // Fireball: expands fast then slows, rising slightly as it cools.
+  const ballT = Math.min(1, t / 0.62);
+  const ease = 1 - (1 - ballT) ** 2;
+  blast.fireball.scale.setScalar(radius * (0.26 + ease * 0.42));
+  blast.fireball.position.y = radius * 0.3 + ease * radius * 0.24;
+  blast.fireball.rotation.y = ease * 0.8;
+  const fireMaterial = blast.fireball.material as THREE.MeshStandardMaterial;
+  fireMaterial.opacity = (1 - ballT) ** 1.6;
+  // Cooling: hot orange shifts toward a dull red as the fire dies.
+  fireMaterial.color.setRGB(1, 0.48 - ballT * 0.28, 0.14 - ballT * 0.1);
+  fireMaterial.emissiveIntensity = 1.15 * (1 - ballT) ** 1.2;
 
-  const emberT = Math.min(1, t / 0.9);
-  const spread = radius * (0.2 + emberT * 0.9);
-  for (const ember of blast.embers.children) {
-    const direction = ember.userData.direction as { x: number; z: number } | undefined;
-    if (!direction) continue;
-    ember.position.x = direction.x * spread;
-    ember.position.z = direction.z * spread;
-    // Ballistic arc: up fast, then pulled back down.
-    ember.position.y = 6 + Math.sin(emberT * Math.PI) * radius * 0.55 - emberT * emberT * radius * 0.3;
+  // Soot: lags behind the fire, drifts up and outward, then fades.
+  const smokeT = Math.min(1, Math.max(0, (t - 0.06) / 0.9));
+  for (const puff of blast.smoke) {
+    const travel = puff.userData.travel as { x: number; z: number };
+    puff.scale.setScalar(radius * (0.16 + smokeT * 0.42));
+    puff.position.x = travel.x * smokeT * radius * 0.55;
+    puff.position.z = travel.z * smokeT * radius * 0.55;
+    puff.position.y = radius * 0.18 + smokeT * radius * 0.55;
+    (puff.material as THREE.MeshStandardMaterial).opacity = Math.min(0.55, (1 - smokeT) * 0.9);
   }
-  const emberMaterial = (visual.fade[3] ?? null) as THREE.MeshBasicMaterial | null;
-  if (emberMaterial) emberMaterial.opacity = (1 - emberT) ** 1.4;
+
+  // Shockwave: a quick, thin ring racing along the ground.
+  const ringT = Math.min(1, t / 0.5);
+  blast.ring.scale.setScalar(radius * (0.34 + ringT * 1.15));
+  (blast.ring.material as THREE.MeshBasicMaterial).opacity = (1 - ringT) ** 2 * 0.9;
+
+  // Debris: ballistic arc with spin, so fragments catch the light as they fall.
+  const debrisT = Math.min(1, t / 0.8);
+  for (const shard of blast.embers.children) {
+    const direction = shard.userData.direction as { x: number; z: number } | undefined;
+    const spin = shard.userData.spin as { x: number; z: number } | undefined;
+    if (!direction) continue;
+    const spread = radius * (0.15 + debrisT * 0.85);
+    shard.position.x = direction.x * spread;
+    shard.position.z = direction.z * spread;
+    shard.position.y = radius * 0.2 + Math.sin(debrisT * Math.PI) * radius * 0.7 - debrisT ** 2 * radius * 0.45;
+    if (spin) {
+      shard.rotation.x += spin.x * 0.03;
+      shard.rotation.z += spin.z * 0.03;
+    }
+  }
+  const debrisMaterial = (visual.fade[3] ?? null) as THREE.MeshStandardMaterial | null;
+  if (debrisMaterial) debrisMaterial.opacity = Math.min(1, (1 - debrisT) * 2.2);
+
+  // Light: brightest at impact, gone by the time the smoke is up.
+  blast.light.intensity = Math.max(0, (1 - flashT) * 3.2 + (1 - ballT) * 1.6);
 }
 
 function createProjectileMesh(projectile: Projectile, ownPalette: TeamPalette, team: TeamId): THREE.Object3D {

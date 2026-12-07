@@ -125,11 +125,32 @@ describe("application shell", () => {
 
     app.showManual();
     expect(app.currentScreen).toBe("manual");
+    // Three short pages instead of one long scroll.
+    expect(root.querySelectorAll(".manual-tab")).toHaveLength(3);
     expect(root.querySelectorAll(".manual-card").length).toBeGreaterThan(5);
     expect(root.querySelector(".manual-live")).toBeTruthy();
     expect(root.querySelectorAll(".manual-live-tab")).toHaveLength(8);
-    expect(root.querySelectorAll(".manual-roster-row").length).toBeGreaterThan(15);
+    // Doctrine cards are bullets, not paragraphs.
+    expect(root.querySelectorAll(".manual-bullets li").length).toBeGreaterThan(20);
+    for (const card of root.querySelectorAll(".manual-card")) {
+      expect(card.querySelector(".manual-copy")).toBeNull();
+    }
+
+    const rosterTab = [...root.querySelectorAll<HTMLButtonElement>(".manual-tab")].find(
+      (tab) => tab.dataset.tab === "roster"
+    )!;
+    rosterTab.click();
+    expect(rosterTab.classList.contains("active")).toBe(true);
+    // Every unit and every buildable structure gets its own turntable card.
+    expect(root.querySelectorAll(".showcase-card").length).toBeGreaterThan(15);
+    for (const stage of root.querySelectorAll(".showcase-stage")) expect(stage.isConnected).toBe(true);
+
+    const controlsTab = [...root.querySelectorAll<HTMLButtonElement>(".manual-tab")].find(
+      (tab) => tab.dataset.tab === "controls"
+    )!;
+    controlsTab.click();
     expect(root.querySelectorAll(".controls-row").length).toBeGreaterThanOrEqual(10);
+    expect(root.querySelectorAll(".controls-group")).toHaveLength(3);
     const repairTab = [...root.querySelectorAll<HTMLButtonElement>(".manual-live-tab")].find(
       (tab) => tab.dataset.scenario === "repair"
     );

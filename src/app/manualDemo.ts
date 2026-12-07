@@ -36,21 +36,34 @@ export interface ManualScenarioInfo {
   id: ManualScenario;
   title: string;
   caption: string;
+  /** Seconds before the demonstration restarts from its opening beat. */
+  loop: number;
 }
 
 export const MANUAL_SCENARIOS: ManualScenarioInfo[] = [
-  { id: "objective", title: "BREAK THE COMPACT", caption: "Combined arms reduce an enemy outpost while both command centers remain standing." },
-  { id: "economy", title: "ECONOMY", caption: "Extractors sit on dark resource pools, Fabricators trickle income, and credits fund the next wave." },
-  { id: "construction", title: "CONSTRUCTION", caption: "Three projected beams from one engineer emitter raise a Fabricator in real time." },
-  { id: "repair", title: "FIELD REPAIR", caption: "Engineers repair a damaged tank with the same three green beams they use on structures." },
-  { id: "combat", title: "COMBAT", caption: "Tanks, laser tanks and artillery trade fire against a moving enemy line." },
-  { id: "air", title: "AIR", caption: "Gunships, interceptors and bombers fight above the terrain grid." },
-  { id: "fog", title: "FOG OF WAR", caption: "Line of sight reveals only what the scout and forward tanks can actually see." },
-  { id: "online", title: "ONLINE PLAY", caption: "Two commander armies meet under the same authoritative rules used by the match server." }
+  { id: "objective", title: "OBJECTIVE", caption: "Combined arms break an enemy outpost while both command centers stand.", loop: 26 },
+  { id: "economy", title: "ECONOMY", caption: "A builder raises an Extractor directly on a resource pool.", loop: 22 },
+  { id: "construction", title: "CONSTRUCTION", caption: "Two engineers project build beams onto a Fabricator site.", loop: 22 },
+  { id: "repair", title: "FIELD REPAIR", caption: "Green repair beams bring a battered tank back to strength.", loop: 20 },
+  { id: "combat", title: "COMBAT", caption: "Tanks, laser tanks and artillery trade fire with a moving line.", loop: 26 },
+  { id: "air", title: "AIR", caption: "Gunships and bombers strike an AA battery that shoots back.", loop: 24 },
+  { id: "fog", title: "FOG OF WAR", caption: "Vision closes in around the scout; the dark is real fog, not a caption.", loop: 30 },
+  { id: "online", title: "ONLINE PLAY", caption: "Both armies obey the same authoritative rules the server enforces.", loop: 18 }
 ];
 
-const MAX_DEMO_SECONDS = 34;
+/**
+ * Per-scenario loop length. Short scenes repeat briskly so a visitor does not
+ * sit through a stale one waiting for the beat they want to see; the long ones
+ * are the fights that genuinely need the time to develop.
+ */
+const DEFAULT_DEMO_SECONDS = 22;
 const DEMO_MAP = "dust-basin";
+/**
+ * Every demonstration uses the same terrain. A fixed seed means switching
+ * between scenarios can reuse the rendered scene and its procedural texture
+ * instead of tearing down a WebGL context and rebuilding the map.
+ */
+const DEMO_SEED = 0x5eed_1a11;
 const HOSTILE_X = 760;
 
 function webglAvailable(): boolean {
@@ -68,6 +81,12 @@ function webglAvailable(): boolean {
 export interface ManualScenarioSetup {
   match: Match;
   camera: Vec2;
+  /**
+   * Multiplier on the framed bounds. Most scenes want to fill the stage; the
+   * fog scene has to pull back past the vision radius or the fog bank sits
+   * outside the frame and the lesson is invisible.
+   */
+  framePad?: number;
 }
 
 /**
@@ -76,7 +95,7 @@ export interface ManualScenarioSetup {
  */
 export function createManualScenario(scenario: ManualScenario): ManualScenarioSetup {
   const match = createMatch({
-    seed: (Math.random() * 0xffffffff) >>> 0,
+    seed: DEMO_SEED,
     mapId: DEMO_MAP,
     startingCredits: 7000,
     fogMode: scenario === "fog" ? "los" : "none",
@@ -92,10 +111,16 @@ export function createManualScenario(scenario: ManualScenario): ManualScenarioSe
   match.state.events = [];
   match.state.effects = [];
   match.state.projectiles = [];
+  if (scenario === "fog") {
+    // Friendly buildings would floodlight the whole scene; the demonstration is
+    // about what a small patrol can see, so only units stay.
+    match.state.entities = [];
+    match.state.counts.entities = 0;
+  }
   const ctx = createSimContext(match.state, match.nav);
   const map = match.state.map;
   const camera = buildScenario(scenario, ctx, map, map.spawns[0]);
-  return { match, camera };
+  return { match, camera, framePad: scenario === "fog" ? 2.9 : 1 };
 }
 
 function buildScenario(
@@ -110,15 +135,25 @@ function buildScenario(
   };
 
   if (scenario === "economy") {
+    // The point of the demo is the *act* of building an extractor on a pool:
+    // a paid site, a builder walking to it, then charged build beams. A second
+    // extractor already online shows the finished income state next to it.
     const pool = map.pools[0];
-    addBuilding(ctx, "extractor", 0, pool.x, pool.y, true);
-    const fabricator = addBuildingNear(ctx, "fabricator", 0, spot(310, -230), true);
-    const builder = addUnit(ctx, "builder", 0, spot(240, -160));
-    builder.order.mode = "move";
-    builder.order.goal = { x: fabricator.x, y: fabricator.y };
-    addUnit(ctx, "builder", 0, spot(160, 120));
+    const second = map.pools[Math.min(1, map.pools.length - 1)];
+    const finished = addBuilding(ctx, "extractor", 0, second.x, second.y, true);
+    const site = addBuilding(ctx, "extractor", 0, pool.x, pool.y, false);
+    site.buildProgress = 0.02;
     const poolWorld = { x: (pool.x + 0.5) * map.tileSize, y: (pool.y + 0.5) * map.tileSize };
-    return { x: (poolWorld.x + fabricator.x) / 2, y: (poolWorld.y + fabricator.y) / 2 };
+    const builder = addUnit(ctx, "builder", 0, { x: poolWorld.x + 130, y: poolWorld.y + 90 });
+    assignBuild(builder, site);
+    // A fabricator nearby completes the income picture without crowding the
+    // construction the scenario is actually about.
+    const fabricator = addBuildingNear(ctx, "fabricator", 0, spot(330, -240), true);
+    void finished;
+    return {
+      x: (poolWorld.x + fabricator.x) / 2,
+      y: (poolWorld.y + fabricator.y) / 2
+    };
   }
 
   if (scenario === "construction") {
@@ -161,29 +196,50 @@ function buildScenario(
   }
 
   if (scenario === "air") {
+    // Aircraft on both sides, plus the ground answer: AA batteries on either
+    // flank so the demonstration shows flak engaging the same aircraft.
     const friendly = [
-      addUnit(ctx, "gunship", 0, spot(260, -130)),
-      addUnit(ctx, "interceptor", 0, spot(350, 60)),
-      addUnit(ctx, "bomber", 0, spot(210, 170))
+      addUnit(ctx, "gunship", 0, spot(250, -140)),
+      addUnit(ctx, "interceptor", 0, spot(340, 50)),
+      addUnit(ctx, "bomber", 0, spot(200, 160))
     ];
     const enemy = [
-      addUnit(ctx, "gunship", 1, spot(790, -120)),
-      addUnit(ctx, "interceptor", 1, spot(840, 80)),
-      addUnit(ctx, "bomber", 1, spot(760, 190))
+      addUnit(ctx, "gunship", 1, spot(800, -130)),
+      addUnit(ctx, "interceptor", 1, spot(850, 70)),
+      addUnit(ctx, "bomber", 1, spot(760, 180))
+    ];
+    const aa = [
+      addBuildingNear(ctx, "aa-turret", 0, spot(150, -250), true),
+      addBuildingNear(ctx, "aa-turret", 1, spot(900, 240), true)
     ];
     for (const unit of [...friendly, ...enemy]) {
       unit.order.mode = "attack-move";
       unit.order.goal = unit.team === 0 ? { x: base.x + 700, y: base.y } : { x: base.x + 200, y: base.y };
     }
+    for (const battery of aa) battery.cooldown = 0;
     return { x: base.x + 500, y: base.y + 40 };
   }
 
   if (scenario === "fog") {
-    addUnit(ctx, "scout", 0, spot(230, 40));
-    addUnit(ctx, "tank", 0, spot(310, -60));
-    addUnit(ctx, "tank", 1, spot(590, -30));
-    addUnit(ctx, "heavy-tank", 1, spot(650, 90));
-    return { x: base.x + 430, y: base.y };
+    // A small patrol with narrow vision, walking toward an enemy group that is
+    // mostly hidden. The camera stays wide so the fog bank is the subject.
+    const scout = addUnit(ctx, "scout", 0, spot(160, 30));
+    addUnit(ctx, "tank", 0, spot(230, -70));
+    addUnit(ctx, "tank", 0, spot(200, 140));
+    scout.order.mode = "attack-move";
+    scout.order.goal = { x: base.x + 520, y: base.y + 40 };
+    // The enemy group starts outside every friendly vision radius and walks
+    // in, so the fog bank visibly retreats as the patrol gains ground.
+    const enemy = [
+      addUnit(ctx, "tank", 1, spot(1180, -60)),
+      addUnit(ctx, "heavy-tank", 1, spot(1240, 120)),
+      addUnit(ctx, "hover-tank", 1, spot(1120, 240))
+    ];
+    for (const unit of enemy) {
+      unit.order.mode = "attack-move";
+      unit.order.goal = { x: base.x + 300, y: base.y + 40 };
+    }
+    return { x: base.x + 620, y: base.y + 60 };
   }
 
   if (scenario === "online") {
@@ -315,7 +371,8 @@ export interface ManualCameraFrame {
 export function manualScenarioCamera(
   match: Match,
   viewHeight: number,
-  aspect: number
+  aspect: number,
+  framePad = 1
 ): ManualCameraFrame | null {
   const actors = match.state.entities.filter(
     (entity) => entity.category === "unit" || (entity.category === "building" && entity.kind !== "command-center")
@@ -331,8 +388,8 @@ export function manualScenarioCamera(
     minY = Math.min(minY, entity.y);
     maxY = Math.max(maxY, entity.y);
   }
-  const spanX = Math.max(180, maxX - minX + 160);
-  const spanY = Math.max(160, maxY - minY + 120);
+  const spanX = Math.max(180, maxX - minX + 160) * framePad;
+  const spanY = Math.max(160, maxY - minY + 120) * framePad;
   const safeAspect = Math.max(0.6, Math.min(3.2, aspect));
   const zoom = Math.max(
     1,
@@ -351,6 +408,7 @@ export class ManualDemo {
   private match: Match | null = null;
   private view: MatchView | null = null;
   private scenario: ManualScenario = "objective";
+  private loopSeconds = DEFAULT_DEMO_SECONDS;
   private frameHandle = 0;
   private lastFrame = 0;
   private elapsed = 0;
@@ -390,18 +448,22 @@ export class ManualDemo {
     if (this.disposed || !webglAvailable()) return;
     this.scenario = scenario;
     cancelAnimationFrame(this.frameHandle);
-    this.scene?.dispose();
-    this.scene = null;
-    this.match = null;
-    this.view = null;
 
-    const { match, camera } = createManualScenario(scenario);
+    const { match, camera, framePad } = createManualScenario(scenario);
 
-    let scene: BattleScene;
-    try {
-      scene = new BattleScene(this.host, match.state.map, 0);
-    } catch {
-      return;
+    // Every demonstration runs on the same terrain, so the scene (and its
+    // procedural texture, lights and shadow map) is reused. Only the match and
+    // its dynamic objects are replaced.
+    let scene = this.scene;
+    if (scene) {
+      scene.rebind();
+      scene.focus(match.state.map.spawns[0]);
+    } else {
+      try {
+        scene = new BattleScene(this.host, match.state.map, 0);
+      } catch {
+        return;
+      }
     }
 
     const view = createView(match.state.map, 0, 0);
@@ -412,12 +474,15 @@ export class ManualDemo {
     this.scene = scene;
     this.elapsed = 0;
     this.accumulator = 0;
+    const info = MANUAL_SCENARIOS.find((entry) => entry.id === scenario);
+    this.loopSeconds = info?.loop ?? DEFAULT_DEMO_SECONDS;
     this.lastFrame = performance.now();
     const hostRect = this.host.getBoundingClientRect();
     const framing = manualScenarioCamera(
       match,
       scene.viewHeight,
-      hostRect.width / Math.max(1, hostRect.height)
+      hostRect.width / Math.max(1, hostRect.height),
+      framePad
     );
     scene.zoomBy((framing?.zoom ?? 1.35) / scene.zoom, 3.6);
     scene.focus(framing?.focus ?? camera);
@@ -445,7 +510,7 @@ export class ManualDemo {
     }
     this.scene.sync(this.view, dt);
     this.scene.render();
-    if (this.elapsed >= MAX_DEMO_SECONDS || this.match.state.phase !== "playing") {
+    if (this.elapsed >= this.loopSeconds || this.match.state.phase !== "playing") {
       this.start(this.scenario);
       return;
     }
