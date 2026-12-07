@@ -6,8 +6,18 @@ import type { AudioSettings } from "../../src/audio/audioSettings";
 
 /** jsdom has no canvas backend, so hand the HUD a do-nothing 2D context. */
 function stubCanvas2d(): void {
+  const pixels = (width: number, height: number) => ({
+    data: new Uint8ClampedArray(Math.max(1, width * height * 4)),
+    width,
+    height
+  });
   const context = new Proxy(
-    { canvas: { width: 0, height: 0 } },
+    {
+      canvas: { width: 0, height: 0 },
+      createImageData: (width: number, height: number) => pixels(width, height),
+      getImageData: (_x: number, _y: number, width: number, height: number) => pixels(width, height),
+      measureText: (text: string) => ({ width: text.length * 6 })
+    },
     {
       get(target, property) {
         if (property in target) return (target as Record<string | symbol, unknown>)[property];
@@ -37,6 +47,7 @@ function harness() {
 
   const scene = {
     worldToScreen: () => ({ x: 0, y: 0 }),
+    screenToWorld: () => ({ x: 0, y: 0 }),
     setDragRect: () => undefined
   } as unknown as BattleScene;
 
