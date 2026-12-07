@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type { BuildingKind, TeamId, UnitKind } from "../../game/types";
+import { surfaceTexture } from "./textures";
 
 /**
  * Procedural low-poly models. No external art is required: every unit and
@@ -66,13 +67,18 @@ export function metalMaterial(color = 0x4b4f52, emissive = 0x000000, emissiveInt
   const key = `metal:${color}:${emissive}:${emissiveIntensity}`;
   const cached = materialCache.get(key);
   if (cached) return cached as THREE.MeshStandardMaterial;
+  // Faction colour stays on the material; the greyscale map adds forged-metal
+  // pitting and scratches so hulls do not read as flat plastic primitives.
+  const detail = surfaceTexture("metal", 2);
+  const chip = surfaceTexture("paint", 2);
   const material = new THREE.MeshStandardMaterial({
     color,
     roughness: 0.78,
     metalness: 0.35,
     flatShading: true,
     emissive,
-    emissiveIntensity
+    emissiveIntensity,
+    ...(detail ? { map: detail, bumpMap: detail, bumpScale: 0.55, roughnessMap: chip ?? detail } : {})
   });
   materialCache.set(key, material);
   return material;

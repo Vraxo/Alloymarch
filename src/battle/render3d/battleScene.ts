@@ -75,6 +75,16 @@ interface EffectVisual {
   fade: THREE.Material[];
 }
 
+interface PulseVisual {
+  group: THREE.Group;
+  ring: THREE.Mesh;
+  ringMaterial: THREE.MeshBasicMaterial;
+  disc: THREE.Mesh;
+  discMaterial: THREE.MeshBasicMaterial;
+  age: number;
+  ttl: number;
+}
+
 export const AIR_VISUAL_HEIGHT = 250;
 const FOG_UNSEEN_ALPHA = 0.8;
 const FOG_EXPLORED_ALPHA = 0.36;
@@ -106,6 +116,9 @@ export class BattleScene {
   private readonly entities = new Map<number, EntityVisual>();
   private readonly projectiles = new Map<number, ProjectileVisual>();
   private readonly effectVisuals = new Map<number, EffectVisual>();
+  private readonly pulses: PulseVisual[] = [];
+  private readonly pulseRingGeometry = new THREE.RingGeometry(0.82, 1, 48);
+  private readonly pulseDiscGeometry = new THREE.CircleGeometry(1, 48);
   private readonly selectionRings = new Map<number, THREE.Mesh>();
   private readonly queueMarkerGroup = new THREE.Group();
   private readonly queueRingGeometry = new THREE.RingGeometry(0.9, 1, 28);
@@ -541,6 +554,64 @@ export class BattleScene {
     return this.pointerWorld;
   }
 
+  /**
+   * Expanding ground ripple at a committed destination. Purely visual: the
+   * controller calls it after a move/attack/rally command has been accepted.
+   */
+  pulseAt(x: number, y: number, color = 0xffd27a): void {
+    if (this.disposed) return;
+    const group = new THREE.Group();
+    group.position.set(x, 2.6, y);
+    group.renderOrder = 12;
+
+    const ringMaterial = new THREE.MeshBasicMaterial({
+      color,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending
+    });
+    const ring = new THREE.Mesh(this.pulseRingGeometry, ringMaterial);
+    ring.rotation.x = -Math.PI / 2;
+    ring.renderOrder = 13;
+
+    const discMaterial = new THREE.MeshBasicMaterial({
+      color,
+      transparent: true,
+      opacity: 0.22,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending
+    });
+    const disc = new THREE.Mesh(this.pulseDiscGeometry, discMaterial);
+    disc.rotation.x = -Math.PI / 2;
+    disc.position.y = -0.4;
+    disc.renderOrder = 12;
+
+    group.add(disc, ring);
+    this.effectLayer.add(group);
+    this.pulses.push({ group, ring, ringMaterial, disc, discMaterial, age: 0, ttl: 0.9 });
+  }
+
+  private updatePulses(dt: number): void {
+    for (let index = this.pulses.length - 1; index >= 0; index -= 1) {
+      const pulse = this.pulses[index];
+      pulse.age += dt;
+      const progress = Math.min(1, pulse.age / pulse.ttl);
+      const ease = 1 - Math.pow(1 - progress, 3);
+      pulse.ring.scale.setScalar(7 + ease * 44);
+      pulse.disc.scale.setScalar(3 + ease * 23);
+      pulse.ringMaterial.opacity = (1 - progress) * 0.95;
+      pulse.discMaterial.opacity = (1 - progress) * (1 - progress) * 0.24;
+      if (progress < 1) continue;
+      this.effectLayer.remove(pulse.group);
+      pulse.ringMaterial.dispose();
+      pulse.discMaterial.dispose();
+      this.pulses.splice(index, 1);
+    }
+  }
+
   /* ---------------- Entities ---------------- */
 
   sync(view: MatchView, dt: number): void {
@@ -582,6 +653,7 @@ export class BattleScene {
     this.updateRepairBeams(view);
     this.syncProjectiles(view);
     this.syncEffects(view, dt);
+    this.updatePulses(dt);
     this.syncSelection(view);
     this.updateDestinationLines(view);
     this.updateBuilderQueues(view);
@@ -1416,6 +1488,14 @@ export class BattleScene {
     this.projectiles.clear();
     for (const visual of this.effectVisuals.values()) disposeGroup(visual.object, true);
     this.effectVisuals.clear();
+    for (const pulse of this.pulses) {
+      this.effectLayer.remove(pulse.group);
+      pulse.ringMaterial.dispose();
+      pulse.discMaterial.dispose();
+    }
+    this.pulses.length = 0;
+    this.pulseRingGeometry.dispose();
+    this.pulseDiscGeometry.dispose();
     for (const ring of this.selectionRings.values()) {
       ring.geometry.dispose();
       (ring.material as THREE.Material).dispose();
