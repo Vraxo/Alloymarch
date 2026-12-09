@@ -92,21 +92,27 @@ export function resolveQuality(tier?: QualityTier): QualitySettings {
  */
 export class FrameBudget {
   private samples: number[] = [];
-  private downgrades = 0;
+  private triggers = 0;
 
+  /**
+   * @param repeats how many times this watcher may report a problem. Tiers are
+   * a one-way ladder, so a quality watcher stops at one; the fog watcher wants
+   * to keep listening, because a machine can be fine and then get busy.
+   */
   constructor(
     private readonly budgetMs = 28,
-    private readonly windowSize = 90
+    private readonly windowSize = 90,
+    private readonly repeats = 1
   ) {}
 
   push(frameMs: number): boolean {
-    if (this.downgrades >= 1) return false;
+    if (this.triggers >= this.repeats) return false;
     this.samples.push(frameMs);
     if (this.samples.length < this.windowSize) return false;
     const average = this.samples.reduce((sum, value) => sum + value, 0) / this.samples.length;
     this.samples = [];
     if (average > this.budgetMs) {
-      this.downgrades += 1;
+      this.triggers += 1;
       return true;
     }
     return false;

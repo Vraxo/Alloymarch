@@ -44,8 +44,8 @@ interface FogSheet {
 const FOG_RESOLUTION = 4;
 /** Extra fog beyond the playfield so its rectangle is never visible. */
 const FOG_SKIRT_TILES = 3;
-const UNSEEN_ALPHA = 0.9;
-const EXPLORED_ALPHA = 0.45;
+const UNSEEN_ALPHA = 0.94;
+const EXPLORED_ALPHA = 0.5;
 /** Time constant for tiles fading in or out as vision changes. */
 const ALPHA_TAU = 0.22;
 /**
@@ -55,6 +55,14 @@ const ALPHA_TAU = 0.22;
  */
 const ANIMATION_INTERVAL = 1 / 30;
 const TRANSITION_INTERVAL = 1 / 45;
+/**
+ * Slowest cadence the field will fall back to on a struggling device.
+ *
+ * The vapour is the most expensive thing the scene repaints, and it is the
+ * least important: if the machine cannot hold its frame time, halving the fog
+ * rate is invisible next to a stuttering match.
+ */
+const MIN_ANIMATION_INTERVAL = 1 / 12;
 
 const BAYER_4 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
 
@@ -120,6 +128,8 @@ export class FogField {
   private paintedAt = -1;
   private dirty = true;
   private elapsed = 0;
+  /** Multiplier on the repaint interval; raised when frames start slipping. */
+  private cadenceThrottle = 1;
 
   constructor(private readonly map: { width: number; height: number; tileSize: number }) {
     const pixelWidth = (map.width + FOG_SKIRT_TILES * 2) * FOG_RESOLUTION;
@@ -193,6 +203,17 @@ export class FogField {
     this.dirty = true;
   }
 
+  /**
+   * Slow the repaint cadence down (or speed it back up). Called by the scene's
+   * frame-time watcher: on a device that cannot hold its budget, the vapour is
+   * the cheapest thing to sacrifice.
+   */
+  setThrottled(throttled: boolean): void {
+    // A quarter of the rate: 30 Hz becomes ~7.5 Hz, which is still enough for
+    // a slow-drifting bank, and gives three quarters of the CPU back.
+    this.cadenceThrottle = throttled ? 4 : 1;
+  }
+
   sync(view: MatchView, dt: number): void {
     this.elapsed += Math.max(0, Math.min(0.25, dt));
     const visible = view.fogMode !== "none";
@@ -207,7 +228,8 @@ export class FogField {
     // is no settled state to go idle in. A view that has just been told its
     // vision changed skips the wait, so a sighting lands on the same frame.
     const urgent = this.dirty || view.fogDirty;
-    const interval = this.transitioning ? TRANSITION_INTERVAL : ANIMATION_INTERVAL;
+    const base = this.transitioning ? TRANSITION_INTERVAL : ANIMATION_INTERVAL;
+    const interval = Math.max(base * this.cadenceThrottle, MIN_ANIMATION_INTERVAL);
     if (!urgent && this.paintedAt >= 0 && this.elapsed - this.paintedAt < interval) return;
     this.repaintMask(view, dt);
     view.fogDirty = false;
@@ -341,14 +363,15 @@ export class FogField {
         // solid grey sheet no matter how much noise went into it.
         alpha *= 0.8 + wave * 0.3;
 
-        // Shade it like a lit mass. Crests — where the field is high, and where
-        // it is rising fastest in x — catch the light; the troughs behind them
-        // fall into shadow. This tonal spread is what sells depth, far more
-        // than the alpha wobble does.
+        // Shade it like a mass of cloud. Crests — where the field is high, and
+        // where it is rising fastest in x — catch a little light; the troughs
+        // behind them sink into shadow. The tonal span is deliberately narrow:
+        // the fog is *dark* cloud, so this reads as density, not as weather
+        // being lit from inside.
         const gradient = coarsen(cgx + 2, cgy) - coarsen(cgx - 2, cgy);
         // Gentle: a steep gradient here turns the smooth field into hard
         // blobs with dark rims, which looks like cell shading rather than fog.
-        let shade = 0.46 + (wave - 0.5) * 0.85 + gradient * 1.6;
+        let shade = 0.3 + (wave - 0.5) * 0.7 + gradient * 1.4;
         shade = shade < 0 ? 0 : shade > 1 ? 1 : shade;
         // A breath of grain, from the tiled table. Only a few levels: enough to
         // break the gradient, not enough to read as television static.
@@ -363,13 +386,13 @@ export class FogField {
         const dither = (BAYER_4[(py & 3) * 4 + (px & 3)] / 16 - 0.5) / 255;
 
         const offset = (py * canvasWidth + px) * 4;
-        // Cool, pale steam with a real tonal range: deep slate in the troughs,
-        // almost white on the lit crests. Kept below full white on purpose — the
-        // renderer tone-maps at 1.32 exposure on top, and blown-out fog reads as
-        // a whiteout rather than as weather.
-        data[offset] = 62 + shade * 128;
-        data[offset + 1] = 72 + shade * 140;
-        data[offset + 2] = 82 + shade * 138;
+        // Dark, cold cloud rather than steam: slate blue-black in the troughs,
+        // a dusty grey-blue on the shallowest crests. It must never approach
+        // white — this is unexplored ground being hidden, not lit vapour, and
+        // bright fog reads as a whiteout the moment it covers half the screen.
+        data[offset] = 16 + shade * 54;
+        data[offset + 1] = 21 + shade * 60;
+        data[offset + 2] = 30 + shade * 66;
         data[offset + 3] = Math.max(0, Math.min(1, alpha + dither)) * 255;
       }
     }

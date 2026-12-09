@@ -74,6 +74,8 @@ export class BattleInput {
   } | null = null;
   private pinch: { distance: number; midX: number; midY: number } | null = null;
   private qualityWatch: FrameBudget | null = null;
+  /** Watches frame times on every device, to give the fog's CPU cost back. */
+  private fogWatch: FrameBudget | null = null;
   private lastFrameAt = 0;
   private disposed = false;
   private readonly listeners: { target: EventTarget; type: string; handler: EventListener }[] = [];
@@ -330,6 +332,12 @@ export class BattleInput {
     this.lastFrameAt = now;
     if (last === 0) return;
     if (!this.qualityWatch && isMobileHardware()) this.qualityWatch = new FrameBudget(30, 120);
+    if (!this.fogWatch) this.fogWatch = new FrameBudget(30, 120, Infinity);
+    // Every device, not just phones. The fog is repainted on the CPU every
+    // frame, so a desktop that starts slipping has to be able to give that back
+    // — otherwise the render cost is taken straight out of the simulation.
+    const slow = this.fogWatch.push(now - last);
+    this.options.scene.setRenderPressure(slow);
     const watch = this.qualityWatch;
     if (!watch) return;
     if (!watch.push(now - last)) return;
