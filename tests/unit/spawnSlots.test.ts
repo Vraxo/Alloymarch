@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createMatch } from "../../src/game/match";
+import { createSnapshot } from "../../src/game/snapshot";
 import { createMap, SPAWN_SLOTS } from "../../src/game/map";
 
 function commandCenters(match: ReturnType<typeof createMatch>) {
@@ -78,5 +79,49 @@ describe("deployment slots", () => {
     expect(match.state.players[0].spawnSlot).toBeNull();
     expect(Math.hypot(bases[0].x - match.state.map.spawns[0].x, bases[0].y - match.state.map.spawns[0].y)).toBeLessThan(700);
     expect(Math.hypot(bases[1].x - match.state.map.spawns[1].x, bases[1].y - match.state.map.spawns[1].y)).toBeLessThan(700);
+  });
+});
+
+describe("commander colours", () => {
+  it("gives every spawn point its own colour and number", async () => {
+    const { COMMANDER_COLORS, commanderColor, commanderNumber } = await import("../../src/app/commanderColors");
+    expect(COMMANDER_COLORS).toHaveLength(4);
+    // Four visually distinct hues, no duplicates.
+    expect(new Set(COMMANDER_COLORS.map((color) => color.primary)).size).toBe(4);
+    expect(new Set(COMMANDER_COLORS.map((color) => color.css)).size).toBe(4);
+    for (let slot = 0; slot < 4; slot += 1) {
+      expect(commanderNumber(slot)).toBe(slot + 1);
+      expect(commanderColor(slot).id).toBe(COMMANDER_COLORS[slot].id);
+    }
+    // Wrapping keeps a stray index safe rather than undefined.
+    expect(commanderColor(4).id).toBe(COMMANDER_COLORS[0].id);
+  });
+
+  it("paints the battlefield palette from the spawn slot, not the alliance", async () => {
+    const { paletteForCommander, TEAM_PALETTES } = await import("../../src/battle/render3d/models");
+    // Two allies on different spawns get different colours...
+    expect(paletteForCommander(0, 0).primary).not.toBe(paletteForCommander(2, 0).primary);
+    // ...while an unknown slot falls back to the team colour.
+    expect(paletteForCommander(undefined, 1)).toEqual(TEAM_PALETTES[1]);
+  });
+
+  it("carries the spawn slot into the snapshot so the scene can colour units", () => {
+    const match = createMatch({
+      seed: 55,
+      mapId: "dust-basin",
+      players: [
+        { name: "Alpha", team: 0, spawnSlot: 0 },
+        { name: "Beta", team: 0, spawnSlot: 2 },
+        { name: "Gamma", team: 1, spawnSlot: 1, isBot: true }
+      ]
+    });
+    const snapshot = createSnapshot(match.state, 0, []);
+    expect(snapshot.players.map((player) => player.spawnSlot)).toEqual([0, 2, 1]);
+  });
+
+  it("keeps the alliances alphabetical", async () => {
+    const { ALIGNMENT_ORDER, teamName } = await import("../../src/app/commanderColors");
+    const names = ALIGNMENT_ORDER.map((team) => teamName(team));
+    expect([...names].sort()).toEqual(names);
   });
 });

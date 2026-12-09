@@ -91,6 +91,7 @@ function viewWithSelection(kind: string, owns: (entity: { kind: string }) => boo
     view.players.push({
       id: player.id,
       team: player.team,
+      spawnSlot: player.spawnSlot ?? player.id,
       name: player.name,
       credits: 5000,
       income: 10,

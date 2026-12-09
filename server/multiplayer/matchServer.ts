@@ -677,6 +677,7 @@ export class MatchServer {
       players: state.players.map((player) => ({
         id: player.id,
         team: player.team,
+        spawnSlot: player.spawnSlot ?? player.id,
         name: player.name,
         credits: player.credits,
         income: player.income,

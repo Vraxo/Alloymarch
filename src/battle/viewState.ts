@@ -24,6 +24,8 @@ import type {
 export interface ViewPlayer {
   id: number;
   team: TeamId;
+  /** Deployment pad, which decides this commander's colour on the field. */
+  spawnSlot: number;
   name: string;
   credits: number;
   income: number;

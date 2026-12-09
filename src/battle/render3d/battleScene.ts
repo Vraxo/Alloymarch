@@ -15,6 +15,7 @@ import type {
 } from "../../game/types";
 import { isPlannedStructure } from "../../game/construction";
 import { buildingTileAnchor } from "../../game/placement";
+import { paletteForCommander } from "./models";
 import { createBattleCamera, placeBattleCamera, resizeBattleCamera } from "./camera";
 import { resolveQuality, type QualitySettings, type QualityTier } from "../quality";
 import { createTerrain, type TerrainView } from "./terrain";
@@ -44,6 +45,8 @@ interface EntityVisual {
   rotor: THREE.Object3D | null;
   category: "unit" | "building";
   team: TeamId;
+  /** Deployment pad of the owner, which decides the selection ring colour. */
+  spawnSlot: number | null;
   kind: string;
   level: number;
   x: number;
@@ -144,7 +147,8 @@ export class BattleScene {
   quality: QualitySettings;
   readonly viewHeight = 1080;
 
-  private readonly container: HTMLElement;
+  /** The element the canvas lives in; re-parented by the cached menu backdrop. */
+  private container: HTMLElement;
   private readonly map: MatchMap;
   private readonly team: TeamId;
   private readonly palette: TeamPalette;
@@ -238,7 +242,14 @@ export class BattleScene {
     // Cap the pixel ratio: on a phone the device ratio can be 3, which triples
     // the pixels the GPU has to shade for every single frame.
     this.renderer.setPixelRatio(this.quality.pixelRatio);
-    this.renderer.setSize(container.clientWidth, container.clientHeight);
+    // `updateStyle: false` matters: the stylesheet already sizes the canvas to
+    // 100% of its host, and letting three write inline width/height in pixels
+    // would pin the drawing surface to whatever size it had on the first frame.
+    // Subsequent `resize()` calls deliberately skip the style update, so the
+    // canvas would never grow with the window.
+    this.renderer.setSize(container.clientWidth, container.clientHeight, false);
+    this.renderer.domElement.style.width = "100%";
+    this.renderer.domElement.style.height = "100%";
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     // Lift the exposure: the battlefield was reading almost black at the
     // default camera height, which buried the unit silhouettes.
@@ -387,6 +398,21 @@ export class BattleScene {
       this.sunLight.shadow.map = null;
     }
     if (this.scene.fog instanceof THREE.Fog) this.scene.fog.far = this.quality.viewDistance;
+    this.resize();
+  }
+
+  /**
+   * Adopt a new host element. The menu reuses one attract scene across screens
+   * by moving its canvas, so the size observer has to follow it — otherwise it
+   * keeps watching a detached node and the canvas stops reacting to the window.
+   */
+  setHost(host: HTMLElement): void {
+    if (this.container === host) return;
+    this.container = host;
+    if (this.resizeObserver) {
+      this.resizeObserver.disconnect();
+      this.resizeObserver.observe(host);
+    }
     this.resize();
   }
 
@@ -771,7 +797,7 @@ export class BattleScene {
       let visual = this.entities.get(entity.id);
       const ghost = !view.entities.has(entity.id);
       if (!visual) {
-        visual = this.createVisual(entity, ghost);
+        visual = this.createVisual(entity, ghost, this.commanderSlot(entity, view));
         this.entities.set(entity.id, visual);
         this.entityLayer.add(visual.group);
       }
@@ -815,8 +841,18 @@ export class BattleScene {
     void this.ghostValid;
   }
 
-  private createVisual(entity: EntityState, ghost: boolean): EntityVisual {
-    const palette = TEAM_PALETTES[entity.team];
+  /**
+   * Which deployment pad an entity's owner holds. Drives the per-commander
+   * colour, so two commanders on the same alignment still read as separate
+   * armies. Falls back to the viewer's own slot, then to the team palette.
+   */
+  private commanderSlot(entity: EntityState, view: MatchView): number | undefined {
+    const owner = view.players.find((player) => player.id === entity.ownerId);
+    return owner?.spawnSlot;
+  }
+
+  private createVisual(entity: EntityState, ghost: boolean, spawnSlot?: number): EntityVisual {
+    const palette = paletteForCommander(spawnSlot, entity.team);
     const group =
       entity.category === "unit"
         ? createUnitModel(entity.kind, palette)
@@ -870,6 +906,7 @@ export class BattleScene {
       rotor,
       category: entity.category,
       team: entity.team,
+      spawnSlot: spawnSlot ?? null,
       kind: entity.kind,
       level: entity.category === "building" ? entity.level : 0,
       x: entity.x,
@@ -1576,7 +1613,9 @@ export class BattleScene {
       const ring = new THREE.Mesh(
         new THREE.RingGeometry(entityRadius * 0.85, entityRadius, 24),
         new THREE.MeshBasicMaterial({
-          color: TEAM_PALETTES[visual.team].glow,
+          // The ring matches the commander's own colour, which is how you tell
+          // two allied armies apart at a glance.
+          color: paletteForCommander(visual.spawnSlot, visual.team).glow,
           transparent: true,
           opacity: 0.9,
           side: THREE.DoubleSide,
@@ -1633,7 +1672,8 @@ export class BattleScene {
 
       let entry = this.rangeRings.get(id);
       if (!entry) {
-        const color = TEAM_PALETTES[entity.team].glow;
+        // Rings belong to the commander, matching their selection ring.
+        const color = paletteForCommander(this.commanderSlot(entity, view), entity.team).glow;
         const ring = new THREE.Mesh(
           this.rangeRingGeometry,
           new THREE.MeshBasicMaterial({

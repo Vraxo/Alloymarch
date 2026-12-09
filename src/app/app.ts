@@ -25,8 +25,11 @@ import {
   deploymentProblem,
   describeSeats,
   refreshDeploymentBoard,
+  DEPLOYMENT_PADS,
+  nextTeam,
   type DeploymentSeat
 } from "./deploymentBoard";
+import { commanderColor, teamName } from "./commanderColors";
 import { isFullscreen, toggleFullscreen } from "./fullscreen";
 import { MANUAL_SCENARIOS, ManualDemo, type ManualScenario } from "./manualDemo";
 import { ShowcaseBoard, type ShowcaseSpec } from "./modelShowcase";
@@ -461,7 +464,10 @@ export class App {
     let board: HTMLElement | null = null;
     const repaint = (): void => {
       if (board) refreshDeploymentBoard(board);
+      syncBriefing?.();
     };
+    // Assigned after the briefing panel exists; the table repaint calls it.
+    let syncBriefing: (() => void) | null = null;
 
     screen.appendChild(this.pageHeader("SKIRMISH", "Deployment order", () => this.showHome()));
 
@@ -522,8 +528,7 @@ export class App {
       card.addEventListener("click", () => {
         state.difficulty = difficulty.id;
         // Every AI seat takes the new rank, so a 2v2 never mixes ranks by accident.
-        const botName = difficulty.name === "RECRUIT" ? "Recruit AI" : difficulty.name === "VETERAN" ? "Veteran AI" : "Marshal AI";
-        for (const seat of state.seats.values()) if (seat.kind === "bot") seat.name = botName;
+        for (const seat of state.seats.values()) if (seat.kind === "bot") seat.name = botNameFor(difficulty.id);
         repaint();
         difficultyRow.querySelectorAll(".difficulty-card").forEach((entry) => entry.classList.remove("selected"));
         card.classList.add("selected");
@@ -532,44 +537,65 @@ export class App {
     }
     form.appendChild(difficultyRow);
 
-    // Deployment: pick your pad, the AI's pads and each pad's alignment.
-    form.append(iconLabel("field-label with-icon", "flag", "DEPLOYMENT"));
+    // Deployment table: every commander, their spawn number in their own
+    // colour, their name and their allegiance. Rows are editable, and an AI can
+    // be added from the footer.
+    form.append(iconLabel("field-label with-icon", "flag", "COMMANDERS"));
     board = createDeploymentBoard({
       getSeats: () => [...state.seats.values()],
-      canTakeSlot: (slot) => {
-        const seat = state.seats.get(slot);
-        return !seat || seat.kind === "player";
-      },
+      canTakeSlot: () => false,
       takeSlot: (slot) => {
+        // Move the human onto `slot`, evicting nobody: their old pad simply
+        // closes. Only offered for pads that are already free.
         const previous = state.seats.get(humanSlot);
         if (previous) state.seats.delete(humanSlot);
         humanSlot = slot;
-        // A pad's default alignment follows its column: slots 0 and 2 are green,
-        // 1 and 3 are rust. The board can still change it afterwards.
         state.seats.set(slot, {
           slot,
           name: state.callsign || "Commander",
-          team: (slot === 0 || slot === 2 ? 0 : 1) as 0 | 1,
+          team: previous?.team ?? nextTeam([...state.seats.values()]),
           kind: "player"
         });
       },
-      canAddBot: () => state.seats.size < 4,
+      freeSlots: () => {
+        const free: number[] = [];
+        for (let slot = 0; slot < DEPLOYMENT_PADS; slot += 1) if (!state.seats.has(slot)) free.push(slot);
+        return free;
+      },
+      canAddBot: () => state.seats.size < DEPLOYMENT_PADS,
       addBot: (slot, team) => {
-        const botName = state.difficulty === "easy" ? "Recruit AI" : state.difficulty === "hard" ? "Veteran AI" : "Marshal AI";
-        state.seats.set(slot, { slot, name: botName, team, kind: "bot" });
+        state.seats.set(slot, { slot, name: botNameFor(state.difficulty), team, kind: "bot" });
       },
       canRemoveSeat: (seat) => seat.kind !== "player",
       removeSeat: (seat) => {
         state.seats.delete(seat.slot);
       },
-      // In a local skirmish the human may pick either colour; only the AI's
-      // alignment is theirs to move around freely.
-      canSetTeam: () => true,
-      setTeam: (seat, team) => {
-        const current = state.seats.get(seat.slot);
-        if (current) current.team = team;
+      // In a local skirmish every row is yours to arrange, including your own.
+      canEditSeat: () => true,
+      setSeat: (seat, change) => {
+        // Look the row up by slot *or* identity, because two seats can briefly
+        // share a slot mid-swap and the map key would resolve to the wrong one.
+        const current =
+          [...state.seats.values()].find((entry) => entry === seat) ?? state.seats.get(seat.slot);
+        if (!current) return;
+        if (change.team !== undefined) {
+          current.team = change.team;
+          return;
+        }
+        if (change.slot === undefined || change.slot === current.slot) return;
+        // Swapping onto an occupied spawn exchanges the two commanders, which
+        // is the only interpretation that leaves the table in a legal state.
+        const occupant = state.seats.get(change.slot);
+        if (occupant) {
+          occupant.slot = current.slot;
+          state.seats.set(occupant.slot, occupant);
+        }
+        current.slot = change.slot;
+        state.seats.set(change.slot, current);
+        if (current.kind === "player") humanSlot = change.slot;
       },
-      describe: () => describeSeats([...state.seats.values()])
+      describe: () => describeSeats([...state.seats.values()]),
+      onChange: () => syncBriefing?.()
     });
     form.appendChild(board);
 
@@ -637,8 +663,7 @@ export class App {
         seed,
         mapId: state.mapId,
         playerName: this.callsign,
-        opponentName:
-          state.difficulty === "easy" ? "Recruit AI" : state.difficulty === "hard" ? "Veteran AI" : "Marshal AI",
+        opponentName: botNameFor(state.difficulty),
         difficulty: state.difficulty,
         startingCredits: state.credits,
         fogMode: state.fogMode,
@@ -651,10 +676,30 @@ export class App {
     layout.appendChild(form);
 
     const briefing = el("aside", "panel briefing-panel");
+    // Your army wears the colour of the spawn you picked; naming it here means
+    // the user can connect "spawn 3" on the table to "amber tanks" on the field.
+    const yourArmy = el("p", "briefing-army");
+    const paintArmy = (): void => {
+      const seat = state.seats.get(humanSlot);
+      const color = commanderColor(humanSlot);
+      yourArmy.replaceChildren();
+      yourArmy.style.setProperty("--commander-color", color.css);
+      yourArmy.append(
+        el("span", "briefing-army-swatch", ""),
+        el(
+          "span",
+          "",
+          `Spawn ${humanSlot + 1} · ${color.name} · ${teamName(seat?.team ?? 0)}`
+        )
+      );
+    };
+    paintArmy();
+    syncBriefing = paintArmy;
     briefing.append(
       iconLabel("panel-tag with-icon", "flag", "BRIEFING"),
       el("h2", "briefing-title", "BREAK THE COMPACT"),
       el("p", "briefing-copy", "Destroy every enemy structure to claim the basin. Builders are unarmed: escort them while they raise extractors and factories."),
+      yourArmy,
       el("div", "briefing-divider")
     );
     const steps = el("ol", "briefing-steps");
@@ -901,38 +946,49 @@ export class App {
     roomMap.addEventListener("change", () => this.online?.setMap(roomMap.value));
     roomMapField.appendChild(roomMap);
     roomPanel.appendChild(roomMapField);
-    roomPanel.appendChild(iconLabel("field-label with-icon", "flag", "DEPLOYMENT"));
+    roomPanel.appendChild(iconLabel("field-label with-icon", "flag", "COMMANDERS"));
 
     let roomSeats: LobbyPlayerInfo[] = [];
     let roomHostId: number | null = null;
     let roomViewerId: number | null = null;
     let roomBoard: HTMLElement | null = null;
 
+    // The lobby table is a mirror of server state: every edit is a request, and
+    // the next `room` message is what actually repaints it.
+    const isHost = (): boolean => roomViewerId !== null && roomViewerId === roomHostId;
     const roomSeatAdapter = {
       getSeats: (): DeploymentSeat[] =>
         roomSeats.map((player) => ({
           slot: player.spawnSlot,
           name: player.name,
           team: player.team,
-          kind: player.isBot ? ("bot" as const) : player.playerId === roomViewerId ? ("player" as const) : ("remote" as const),
+          kind: player.isBot
+            ? ("bot" as const)
+            : player.playerId === roomViewerId
+              ? ("player" as const)
+              : ("remote" as const),
           playerId: player.playerId
         })),
       canTakeSlot: () => false,
       takeSlot: () => undefined,
-      canAddBot: () => roomViewerId !== null && roomViewerId === roomHostId && roomSeats.length < 4,
+      freeSlots: () => {
+        const used = new Set(roomSeats.map((player) => player.spawnSlot));
+        const free: number[] = [];
+        for (let slot = 0; slot < DEPLOYMENT_PADS; slot += 1) if (!used.has(slot)) free.push(slot);
+        return free;
+      },
+      canAddBot: () => isHost() && roomSeats.length < DEPLOYMENT_PADS,
       addBot: (slot: number, team: 0 | 1) => this.online?.addBot({ spawnSlot: slot, team }),
-      canRemoveSeat: (seat: DeploymentSeat) =>
-        roomViewerId !== null && roomViewerId === roomHostId && seat.kind === "bot",
+      canRemoveSeat: (seat: DeploymentSeat) => isHost() && seat.kind === "bot",
       removeSeat: (seat: DeploymentSeat) => {
         if (seat.playerId !== undefined) this.online?.removeBot(seat.playerId);
       },
-      canSetTeam: (seat: DeploymentSeat) =>
-        roomViewerId !== null &&
-        roomViewerId === roomHostId &&
-        seat.kind !== "player" &&
-        seat.playerId !== undefined,
-      setTeam: (seat: DeploymentSeat, team: 0 | 1) => {
-        if (seat.playerId !== undefined) this.online?.setSeat(seat.playerId, { team });
+      // Only the host rearranges. Guests keep their name and pad on screen but
+      // get plain text instead of selects.
+      canEditSeat: (seat: DeploymentSeat) => isHost() && seat.playerId !== undefined,
+      setSeat: (seat: DeploymentSeat, change: { team?: 0 | 1; slot?: number }) => {
+        if (seat.playerId === undefined) return;
+        this.online?.setSeat(seat.playerId, change);
       },
       describe: () => describeSeats(roomSeatAdapter.getSeats()),
       refresh: () => {
@@ -1472,6 +1528,11 @@ function actionCard(variant: string, icon: UiIconKey, title: string, onClick: ()
   card.append(uiIcon(icon, "action-icon"), text, el("span", "action-chevron", "›"));
   card.addEventListener("click", onClick);
   return card;
+}
+
+/** Display name for an AI commander of a given rank. */
+function botNameFor(difficulty: BotDifficulty): string {
+  return difficulty === "easy" ? "Recruit AI" : difficulty === "hard" ? "Veteran AI" : "Marshal AI";
 }
 
 function iconButton(className: string, icon: UiIconKey, label: string, onClick: () => void): HTMLButtonElement {

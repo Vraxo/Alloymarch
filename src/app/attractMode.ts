@@ -110,7 +110,9 @@ export class AttractMode {
     this.host = host;
     const canvas = this.scene?.renderer.domElement;
     if (canvas && canvas.parentElement !== host) host.appendChild(canvas);
-    if (this.scene) this.scene.resize();
+    // The scene must adopt the new host so its ResizeObserver follows the canvas
+    // instead of watching the element that was just detached.
+    if (this.scene) this.scene.setHost(host);
   }
 
   /** Pause the frame loop and simulation without giving up the scene. */

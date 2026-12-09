@@ -70,6 +70,7 @@ export function createSnapshot(state: MatchState, viewerTeam: TeamId | null, eve
     players: state.players.map((player) => ({
       id: player.id,
       team: player.team,
+      spawnSlot: player.spawnSlot ?? player.id,
       name: player.name,
       credits: viewerTeam === null || player.team === viewerTeam ? player.credits : 0,
       income: viewerTeam === null || player.team === viewerTeam ? player.income : 0,
