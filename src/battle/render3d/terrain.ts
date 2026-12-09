@@ -175,29 +175,34 @@ export function createTerrain(map: MatchMap): TerrainView {
     flatShading: true,
     ...(rockDetail ? { map: rockDetail, bumpMap: rockDetail, bumpScale: 2.2 } : {})
   });
-  const rockMesh = new THREE.InstancedMesh(rockGeometry, rockMaterial, Math.max(1, rockTiles.length * 2));
+  // One boulder per rock cell, sized so its footprint stays inside that cell.
+  // Grouping two or three per cell made the obstacle look like a rock pile
+  // spanning several tiles; a single uniform rock reads as a wall of small
+  // blockers, which is what the terrain grid actually is.
+  const rockMesh = new THREE.InstancedMesh(rockGeometry, rockMaterial, Math.max(1, rockTiles.length));
   const matrix = new THREE.Matrix4();
   const quaternion = new THREE.Quaternion();
   const scale = new THREE.Vector3();
   const positionVector = new THREE.Vector3();
   let instance = 0;
   for (const tile of rockTiles) {
-    for (let sub = 0; sub < 2; sub += 1) {
-      const jitterX = (hash2(tile.x + sub * 7, tile.y) - 0.5) * map.tileSize * 0.75;
-      const jitterZ = (hash2(tile.x, tile.y + sub * 13) - 0.5) * map.tileSize * 0.75;
-      const size = 18 + hash2(tile.x * 3 + sub, tile.y * 5) * 26;
-      positionVector.set(
-        (tile.x + 0.5) * map.tileSize + jitterX,
-        size * 0.35,
-        (tile.y + 0.5) * map.tileSize + jitterZ
-      );
-      quaternion.setFromEuler(new THREE.Euler(hash2(tile.x, tile.y) * 0.4, hash2(tile.y, tile.x) * Math.PI, 0));
-      scale.set(size, size * (0.5 + hash2(tile.x, tile.y + 9) * 0.5), size);
-      matrix.compose(positionVector, quaternion, scale);
-      rockMesh.setMatrixAt(instance++, matrix);
-    }
+    const cell = map.tileSize;
+    // Radius well inside half a cell, so neighbours never overlap.
+    const size = cell * (0.34 + hash2(tile.x * 7, tile.y * 11) * 0.06);
+    positionVector.set(
+      (tile.x + 0.5) * cell,
+      size * 0.42,
+      (tile.y + 0.5) * cell
+    );
+    // Yaw only: a tilted boulder breaks the grid silhouette.
+    quaternion.setFromEuler(new THREE.Euler(0, hash2(tile.y, tile.x) * Math.PI, 0));
+    scale.set(size, size * (0.72 + hash2(tile.x, tile.y + 9) * 0.2), size);
+    matrix.compose(positionVector, quaternion, scale);
+    rockMesh.setMatrixAt(instance, matrix);
+    instance += 1;
   }
   rockMesh.count = instance;
+  rockMesh.name = "rock-field";
   rockMesh.instanceMatrix.needsUpdate = true;
   rockMesh.receiveShadow = true;
   rockMesh.castShadow = true;
@@ -205,8 +210,16 @@ export function createTerrain(map: MatchMap): TerrainView {
 
   /* ---------------- grass ---------------- */
 
-  const grass = createGrassField(map, verdant);
+  // One plan feeds both grass meshes: the short lawn and the tall verge around
+  // each pit. Planning is the quadratic part, so it happens once.
+  const grassPlan = planGrassCells(map);
+  const grass = createGrassField(map, verdant, grassPlan);
   if (grass) group.add(grass);
+  // A taller, sparser fringe around every extraction pool. The lawn alone left
+  // a bald-looking ring where the map generator clears its apron; a rim of
+  // longer blades makes the pit sit *in* the field instead of on a dirt pad.
+  const poolFringe = createPoolFringe(map, verdant, grassPlan);
+  if (poolFringe) group.add(poolFringe);
 
   /* ---------------- resource pools ---------------- */
 
@@ -282,12 +295,56 @@ export function createTerrain(map: MatchMap): TerrainView {
   };
 }
 
+export interface GrassCellPlan {
+  /** Every open ground cell; gets the dense short lawn. */
+  lawn: { x: number; y: number }[];
+  /** Ground cells in the ring just outside each pit; gets the tall verge. */
+  fringe: { x: number; y: number }[];
+}
+
+/**
+ * Decide which cells carry grass.
+ *
+ * The map generator clears a one-tile apron around every pool, so the ring
+ * around an extraction site is legal ground with nothing on it. Leaving those
+ * cells bare is what made every pool sit in a bald patch, so the apron is
+ * dressed like any other lawn cell and a band of taller blades frames the lip.
+ */
+export function planGrassCells(map: MatchMap): GrassCellPlan {
+  const plan: GrassCellPlan = { lawn: [], fringe: [] };
+  // Distance to the nearest pit mouth, painted outward from each pool rather
+  // than measured per cell. A map can carry dozens of pools, and the per-cell
+  // version made terrain construction noticeably slower.
+  const nearest = new Float32Array(map.width * map.height).fill(Infinity);
+  for (const pool of map.pools) {
+    const radius = 3;
+    for (let ty = Math.max(0, pool.y - radius); ty <= Math.min(map.height - 1, pool.y + radius); ty += 1) {
+      for (let tx = Math.max(0, pool.x - radius); tx <= Math.min(map.width - 1, pool.x + radius); tx += 1) {
+        const distance = Math.hypot(pool.x - tx, pool.y - ty);
+        const index = ty * map.width + tx;
+        if (distance < nearest[index]) nearest[index] = distance;
+      }
+    }
+  }
+  for (let ty = 0; ty < map.height; ty += 1) {
+    for (let tx = 0; tx < map.width; tx += 1) {
+      const index = ty * map.width + tx;
+      // Pools, water, lava and rock tops stay bare.
+      if (map.terrain[index] !== TERRAIN_GROUND) continue;
+      plan.lawn.push({ x: tx, y: ty });
+      // Just outside the hexagon: close enough to frame the pit mouth.
+      if (nearest[index] > 1.05 && nearest[index] < 2.2) plan.fringe.push({ x: tx, y: ty });
+    }
+  }
+  return plan;
+}
+
 /**
  * Instanced short grass: a dense lattice of three-card tufts in one flat
  * colour. Static geometry, one draw call for the whole field. Tufts never cast
  * shadows (the sun's shadow map cannot resolve them) but do receive them.
  */
-function createGrassField(map: MatchMap, verdant: boolean): THREE.InstancedMesh | null {
+function createGrassField(map: MatchMap, verdant: boolean, plan: GrassCellPlan): THREE.InstancedMesh | null {
   if (typeof document === "undefined") return null;
   let groundTiles = 0;
   for (const terrain of map.terrain) {
@@ -315,9 +372,20 @@ function createGrassField(map: MatchMap, verdant: boolean): THREE.InstancedMesh 
 
   const dummy = new THREE.Object3D();
   let index = 0;
+  const exactLawn = new Set(plan.lawn.map((cell) => cell.y * map.width + cell.x));
+  // A neighbouring cell is "turf" when it is open ground, including the apron
+  // the generator flattens around each pool, so cards overlap across seams but
+  // stop at a shoreline.
+  const turf = (tx: number, ty: number): boolean => {
+    if (tx < 0 || ty < 0 || tx >= map.width || ty >= map.height) return false;
+    const cell = map.terrain[ty * map.width + tx];
+    // Turf grows on open ground only; pools, water, lava and rock stay bare.
+    return cell === TERRAIN_GROUND;
+  };
+
   for (let ty = 0; ty < map.height; ty += 1) {
     for (let tx = 0; tx < map.width; tx += 1) {
-      if (map.terrain[ty * map.width + tx] !== TERRAIN_GROUND) continue;
+      if (!exactLawn.has(ty * map.width + tx)) continue;
       for (let tuft = 0; tuft < GRASS_PER_TILE; tuft += 1) {
         const column = tuft % GRASS_COLUMNS;
         const row = Math.floor(tuft / GRASS_COLUMNS);
@@ -329,14 +397,10 @@ function createGrassField(map: MatchMap, verdant: boolean): THREE.InstancedMesh 
         // Overlap neighbouring ground cells so the lawn has no tile seams, but
         // stop a card at any shoreline instead of letting it hang over water.
         const half = width / 2;
-        const west = tx > 0 ? map.terrain[ty * map.width + tx - 1] : -1;
-        const east = tx < map.width - 1 ? map.terrain[ty * map.width + tx + 1] : -1;
-        const north = ty > 0 ? map.terrain[(ty - 1) * map.width + tx] : -1;
-        const south = ty < map.height - 1 ? map.terrain[(ty + 1) * map.width + tx] : -1;
-        if (west !== TERRAIN_GROUND) localX = Math.max(half, localX);
-        if (east !== TERRAIN_GROUND) localX = Math.min(map.tileSize - half, localX);
-        if (north !== TERRAIN_GROUND) localZ = Math.max(half, localZ);
-        if (south !== TERRAIN_GROUND) localZ = Math.min(map.tileSize - half, localZ);
+        if (!turf(tx - 1, ty)) localX = Math.max(half, localX);
+        if (!turf(tx + 1, ty)) localX = Math.min(map.tileSize - half, localX);
+        if (!turf(tx, ty - 1)) localZ = Math.max(half, localZ);
+        if (!turf(tx, ty + 1)) localZ = Math.min(map.tileSize - half, localZ);
         dummy.position.set(tx * map.tileSize + localX, 0, ty * map.tileSize + localZ);
         dummy.rotation.set(0, hash2(tx * 97 + tuft, ty * 59 + 23) * Math.PI * 2, 0);
         dummy.scale.set(width, height, width);
@@ -344,6 +408,58 @@ function createGrassField(map: MatchMap, verdant: boolean): THREE.InstancedMesh 
         mesh.setMatrixAt(index, dummy.matrix);
         index += 1;
       }
+    }
+  }
+  mesh.count = index;
+  mesh.instanceMatrix.needsUpdate = true;
+  mesh.computeBoundingSphere();
+  return mesh;
+}
+
+/**
+ * Tall grass around every resource pool.
+ *
+ * The map generator flattens a one-tile apron around each pool, so the ring is
+ * legal ground with no rock or props on it — which read as a bald patch. This
+ * ring of longer, denser blades grows on the turf immediately outside each pit
+ * mouth, leaving only the hexagon itself bare.
+ */
+function createPoolFringe(map: MatchMap, verdant: boolean, plan: GrassCellPlan): THREE.InstancedMesh | null {
+  if (typeof document === "undefined") return null;
+  const targets = plan.fringe;
+  if (targets.length === 0) return null;
+
+  const texture = createGrassTexture();
+  if (!texture) return null;
+  const material = new THREE.MeshStandardMaterial({
+    // Slightly deeper than the lawn so the ring reads as a shaded verge.
+    color: verdant ? 0x50713c : 0x5c6b3f,
+    map: texture.color,
+    alphaMap: texture.alpha,
+    alphaTest: 0.32,
+    side: THREE.DoubleSide,
+    roughness: 0.94,
+    metalness: 0
+  });
+
+  const perTile = 70;
+  const mesh = new THREE.InstancedMesh(createGrassGeometry(), material, targets.length * perTile);
+  mesh.name = "pool-fringe";
+  mesh.receiveShadow = true;
+  mesh.castShadow = false;
+  const dummy = new THREE.Object3D();
+  let index = 0;
+  for (const cell of targets) {
+    for (let tuft = 0; tuft < perTile; tuft += 1) {
+      const localX = hash2(cell.x * 131 + tuft * 7, cell.y * 47 + 3) * map.tileSize;
+      const localZ = hash2(cell.x * 71 + 13, cell.y * 113 + tuft * 11) * map.tileSize;
+      dummy.position.set(cell.x * map.tileSize + localX, 0, cell.y * map.tileSize + localZ);
+      dummy.rotation.set(0, hash2(cell.x + tuft, cell.y + 5) * Math.PI * 2, 0);
+      // Longer and narrower than the lawn: a verge bending over the lip.
+      dummy.scale.set(6.2, 9 + hash2(tuft, cell.x + cell.y) * 4, 6.2);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(index, dummy.matrix);
+      index += 1;
     }
   }
   mesh.count = index;

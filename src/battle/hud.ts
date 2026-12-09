@@ -42,8 +42,6 @@ export interface HudCallbacks {
   onCancelProduction: (buildingId: number, index: number) => void;
   onUpgrade: (buildingId: number, targetLevel: number) => void;
   onCancelUpgrade: (buildingId: number) => void;
-  onStop: () => void;
-  onHold: () => void;
   onSurrender: () => void;
   onExit: () => void;
   onRestart: () => void;
@@ -562,13 +560,7 @@ export class BattleHud {
         });
         this.commandGrid.appendChild(node);
       }
-      const discipline = el("div", "cmd-row");
-      discipline.append(
-        this.commandButton("Hold position", "hold", () => this.callbacks.onHold()),
-        this.commandButton("Stop", "stop", () => this.callbacks.onStop())
-      );
-      this.commandGrid.appendChild(discipline);
-      this.commandFooter.textContent = "Shift-place or Shift-click a site/ally to queue work · Stop clears the queue";
+      this.commandFooter.textContent = "Shift-place or Shift-click a site/ally to queue work";
       return;
     }
 
@@ -684,12 +676,6 @@ export class BattleHud {
       return;
     }
 
-    const row = el("div", "cmd-row");
-    row.append(
-      this.commandButton("Stop", "stop", () => this.callbacks.onStop()),
-      this.commandButton("Hold position", "hold", () => this.callbacks.onHold())
-    );
-    this.commandGrid.appendChild(row);
     const hint = el(
       "div",
       "placement-copy",
@@ -716,14 +702,6 @@ export class BattleHud {
     const fraction = Math.max(0, Math.min(1, 1 - building.upgrade.remaining / Math.max(0.001, building.upgrade.total)));
     this.upgradeProgress.element.style.setProperty("--progress", `${(fraction * 100).toFixed(2)}%`);
     this.commandFooter.textContent = `Upgrading ${upgradeLabel(building)} — ${Math.round(fraction * 100)}% · cancel refunds $${formatNumber(building.upgrade.cost)}`;
-  }
-
-  private commandButton(label: string, icon: IconKey, handler: () => void): HTMLElement {
-    const node = el("button", "cmd-btn short");
-    node.type = "button";
-    node.append(commandIcon(icon, "action"), el("span", "cmd-name", label));
-    node.addEventListener("click", handler);
-    return node;
   }
 
   /* ---------------- overlay drawing ---------------- */

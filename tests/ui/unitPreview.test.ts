@@ -61,8 +61,6 @@ function harness() {
     onCancelProduction: () => undefined,
     onUpgrade: () => undefined,
     onCancelUpgrade: () => undefined,
-    onStop: () => undefined,
-    onHold: () => undefined,
     onSurrender: () => undefined,
     onExit: () => undefined,
     onRestart: () => undefined,
@@ -141,6 +139,32 @@ describe("command-card production previews", () => {
       expect(icons[0]?.getAttribute("data-kind")).toBe("unit-builder");
     } finally {
       game.cleanup();
+    }
+  });
+
+  it("offers no Stop or Hold buttons on units or builders", () => {
+    // Both commands were dead weight on the command card: holding position is
+    // what a unit already does, and stopping is whatever the next order says.
+    // They took a whole row away from the build and production buttons.
+    const game = harness();
+    try {
+      const { view, target } = viewWithSelection("land-factory", (entity) => entity.kind === "land-factory");
+      game.hud.update(view, new Set([target.id]), { placementKind: null });
+      const barText = game.host.querySelector(".command-card")!.textContent ?? "";
+      expect(barText).not.toContain("Hold position");
+      expect(barText).not.toContain("Stop");
+
+      // Builders are the other place the pair used to sit.
+      const builderMatch = viewWithSelection("command-center", (entity) => entity.kind === "command-center");
+      const builder = [...builderMatch.view.entities.values()].find((entity) => entity.kind === "command-center");
+      if (builder) {
+        game.hud.update(builderMatch.view, new Set([builder.id]), { placementKind: "extractor" });
+        const placementText = game.host.querySelector(".command-card")!.textContent ?? "";
+        expect(placementText).not.toContain("Hold position");
+      }
+    } finally {
+      game.cleanup();
+      document.body.innerHTML = "";
     }
   });
 });

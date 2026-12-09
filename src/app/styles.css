@@ -1870,7 +1870,7 @@ select.text-input {
 .minimap-wrap {
   position: absolute;
   left: 16px;
-  bottom: 216px;
+  bottom: 132px;
   width: 224px;
   border: 1px solid rgba(255, 255, 255, 0.14);
   background: #0a0c0e;
@@ -1903,13 +1903,18 @@ select.text-input {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: 20px;
-  height: 184px;
+  /* Flush to the bottom edge and only as tall as its content. A fixed height
+     with vertical padding left a dead black band above and below the cards,
+     which threw away battlefield without showing anything. */
+  bottom: 0;
+  /* Content-sized, but bounded: a long build list scrolls inside the card
+     instead of growing the bar over the battlefield. */
+  max-height: 188px;
   display: grid;
   grid-template-columns: 320px minmax(0, 1fr);
   gap: 12px;
-  padding: 12px 16px 14px;
-  background: linear-gradient(180deg, rgba(9, 10, 12, 0.6), rgba(9, 10, 12, 0.97) 28%);
+  padding: 8px 16px;
+  background: linear-gradient(180deg, rgba(9, 10, 12, 0.94), rgba(9, 10, 12, 0.98));
   border-top: 1px solid rgba(255, 255, 255, 0.08);
   pointer-events: auto;
 }
@@ -1919,7 +1924,7 @@ select.text-input {
   position: relative;
   border: 1px solid var(--line);
   background: rgba(15, 17, 20, 0.92);
-  padding: 12px 14px;
+  padding: 8px 12px;
   overflow: hidden;
   min-width: 0;
 }
@@ -1952,7 +1957,7 @@ select.text-input {
   font-size: 12px;
   letter-spacing: 0.18em;
   color: var(--team-glow);
-  margin-bottom: 8px;
+  margin-bottom: 4px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1969,7 +1974,10 @@ select.text-input {
 .command-card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  /* Top-aligned: with the panel hugging its content there is no spare height
+     to distribute, and a gap here only pushed the hint line down. */
+  justify-content: flex-start;
+  gap: 6px;
 }
 
 .inspection-card {
@@ -1999,6 +2007,9 @@ select.text-input {
   gap: 7px;
   overflow-y: auto;
   flex: 1 1 auto;
+  /* Without this a flex child refuses to shrink below its content, so the
+     panel's max-height would be ignored and nothing would ever scroll. */
+  min-height: 0;
   align-content: start;
   padding-right: 2px;
 }
@@ -2266,7 +2277,7 @@ select.text-input {
 .toast {
   position: absolute;
   left: 50%;
-  bottom: 232px;
+  bottom: 148px;
   transform: translate(-50%, 8px);
   padding: 9px 16px;
   background: rgba(10, 12, 14, 0.96);
@@ -2482,7 +2493,7 @@ select.text-input {
 
 .minimap-wrap {
   width: 244px;
-  bottom: 238px;
+  bottom: 150px;
 }
 
 .minimap-label {
@@ -2490,10 +2501,10 @@ select.text-input {
 }
 
 .command-panel {
-  height: 204px;
+  max-height: 208px;
   grid-template-columns: 360px minmax(0, 1fr);
   gap: 14px;
-  padding: 14px 18px 16px;
+  padding: 10px 18px;
 }
 
 .battle-ui.no-selection .command-panel {
@@ -2510,7 +2521,7 @@ select.text-input {
 
 .selection-panel,
 .command-card {
-  padding: 14px 16px;
+  padding: 10px 14px;
 }
 
 .selection-team {
@@ -2657,7 +2668,7 @@ select.text-input {
 }
 
 .toast {
-  bottom: 258px;
+  bottom: 168px;
   padding: 10px 18px;
   font-size: 12px;
 }
@@ -2678,7 +2689,6 @@ select.text-input {
 
   .command-panel {
     grid-template-columns: 250px minmax(0, 1fr);
-    height: 198px;
   }
 
   .cmd-btn {
@@ -2693,7 +2703,7 @@ select.text-input {
 
   .minimap-wrap {
     width: 186px;
-    bottom: 232px;
+    bottom: 150px;
   }
 }
 
@@ -2755,13 +2765,14 @@ select.text-input {
 
   .minimap-wrap {
     width: 144px;
-    bottom: 208px;
+    bottom: 132px;
     left: 10px;
   }
 
   .command-panel {
+    /* Bounded rather than fixed: the grid scrolls, the bar does not. */
+    max-height: 168px;
     grid-template-columns: 1fr;
-    height: 180px;
     padding: 8px 10px;
   }
 

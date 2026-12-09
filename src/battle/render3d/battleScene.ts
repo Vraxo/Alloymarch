@@ -16,6 +16,7 @@ import type {
 import { isPlannedStructure } from "../../game/construction";
 import { buildingTileAnchor } from "../../game/placement";
 import { paletteForCommander } from "./models";
+import { createFogField, type FogField } from "./fogField";
 import { createBattleCamera, placeBattleCamera, resizeBattleCamera } from "./camera";
 import { resolveQuality, type QualitySettings, type QualityTier } from "../quality";
 import { createTerrain, type TerrainView } from "./terrain";
@@ -122,20 +123,11 @@ interface PulseVisual {
 }
 
 export const AIR_VISUAL_HEIGHT = 250;
-const FOG_UNSEEN_ALPHA = 0.8;
-const FOG_EXPLORED_ALPHA = 0.36;
-const FOG_RESOLUTION = 6;
-/** Extra fog beyond the playfield so its rectangle is never visible. */
-const FOG_SKIRT_TILES = 3;
-/** Repaint the animated wisps at a low, deliberate cadence. */
-const FOG_ANIMATION_INTERVAL = 0.11;
-/** Time constant for tiles fading in or out as vision changes. */
-const FOG_ALPHA_TAU = 0.24;
-// The fog is a ground-aligned overlay, not a raised sheet. Raising it produced
-// parallax at the top and bottom of the screen, so the overlay visibly missed
-// the terrain. Depth testing is disabled instead: fog only has alpha where the
-// player has no vision, and covering tall props there is correct.
-const FOG_PLANE_HEIGHT = 0.5;
+// Beam width is a *radius* in world units, and the camera maps roughly 1.2 of
+// them per pixel at the default view height. A laser wants to be about a pixel
+// and a half across: thinner than that and additive blending swallows it whole.
+export const BUILD_BEAM_RADIUS = 0.75;
+export const REPAIR_BEAM_RADIUS = 0.65;
 /** Cool blueprint colour for paid-but-not-yet-started structures. */
 const PLANNED_BLUEPRINT = 0x7cc4e8;
 
@@ -199,14 +191,15 @@ export class BattleScene {
   private readonly beamMid = new THREE.Vector3();
   private readonly beamScale = new THREE.Vector3();
   private readonly beamUp = new THREE.Vector3(0, 1, 0);
-  private readonly fogCanvas: HTMLCanvasElement;
-  private readonly fogTexture: THREE.CanvasTexture;
-  private readonly fogMesh: THREE.Mesh;
-  private fogPaintedAt = -1;
-  private fogLastSync = 0;
-  private fogAlpha: Float32Array;
-  private fogAlphaReady = false;
-  private fogTransitioning = false;
+  /** Scratch objects for snapping beam tips onto the target's real surface. */
+  private readonly beamRaycaster = new THREE.Raycaster();
+  private readonly beamOrigin = new THREE.Vector3();
+  private readonly beamAim = new THREE.Vector3();
+  private readonly beamRay = new THREE.Vector3();
+  private readonly beamTargets: THREE.Object3D[] = [];
+  private readonly beamHits: THREE.Intersection[] = [];
+  private readonly beamTip = new THREE.Vector3();
+  private readonly fog: FogField;
   private readonly placementGrid: THREE.Group;
   private readonly ghostGroup: THREE.Group;
   private readonly ghostMaterial: THREE.MeshBasicMaterial;
@@ -330,41 +323,19 @@ export class BattleScene {
     this.queueMarkerGroup.visible = false;
     this.selectionLayer.add(this.queueMarkerGroup);
 
-    this.buildBeams = createBeamMesh(0xffc47a, this.buildBeamCapacity);
+    // Builder tooling is green: construction and field repair both read as the
+    // same engineering laser, so the colour tells you *who* is working.
+    this.buildBeams = createBeamMesh(0x00ff44, this.buildBeamCapacity);
     this.scene.add(this.buildBeams);
     this.repairBeams = createBeamMesh(0x7dffb0, this.repairBeamCapacity);
     this.scene.add(this.repairBeams);
-    this.builderRepairBeams = createBeamMesh(0x5dff9a, this.builderRepairBeamCapacity);
+    this.builderRepairBeams = createBeamMesh(0x00ff44, this.builderRepairBeamCapacity);
     this.scene.add(this.builderRepairBeams);
 
-    this.fogAlpha = new Float32Array(map.width * map.height);
-    this.fogCanvas = document.createElement("canvas");
-    this.fogCanvas.width = (map.width + FOG_SKIRT_TILES * 2) * FOG_RESOLUTION;
-    this.fogCanvas.height = (map.height + FOG_SKIRT_TILES * 2) * FOG_RESOLUTION;
-    this.fogTexture = new THREE.CanvasTexture(this.fogCanvas);
-    this.fogTexture.minFilter = THREE.LinearFilter;
-    this.fogTexture.magFilter = THREE.LinearFilter;
-    this.fogMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(
-        (map.width + FOG_SKIRT_TILES * 2) * map.tileSize,
-        (map.height + FOG_SKIRT_TILES * 2) * map.tileSize
-      ),
-      new THREE.MeshBasicMaterial({
-        map: this.fogTexture,
-        transparent: true,
-        depthWrite: false,
-        depthTest: false,
-        opacity: 1
-      })
-    );
-    this.fogMesh.rotation.x = -Math.PI / 2;
-    this.fogMesh.position.set(
-      (map.width * map.tileSize) / 2,
-      FOG_PLANE_HEIGHT,
-      (map.height * map.tileSize) / 2
-    );
-    this.fogMesh.renderOrder = 5;
-    this.scene.add(this.fogMesh);
+    // Layered steam bank; see fogField.ts. It owns its own canvas so the
+    // visibility mask and the vapour detail can evolve at different rates.
+    this.fog = createFogField(map);
+    this.scene.add(this.fog.object);
 
     this.ghostGroup = new THREE.Group();
     this.ghostGroup.visible = false;
@@ -833,7 +804,7 @@ export class BattleScene {
     for (const marker of this.queueMarkerGroup.children) {
       if (marker.userData.kind === "ring") marker.rotation.z = this.elapsed * 0.55;
     }
-    this.syncFog(view);
+    this.syncFog(view, dt);
     this.ghostGroup.visible = this.ghostKind !== null && this.pointerWorld !== null;
     this.ghostMaterial.opacity = 0.22 + Math.sin(this.elapsed * 4) * 0.05;
     const ghostOpacity = 0.38 + Math.sin(this.elapsed * 4) * 0.05;
@@ -1094,6 +1065,71 @@ export class BattleScene {
     return true;
   }
 
+  /**
+   * Snap a beam tip onto the target's *surface*.
+   *
+   * Aiming at a point derived from the entity's radius meant the tip could sit
+   * above the shell or off to one side of it, so the laser visibly ended in
+   * empty air. Instead a ray is cast from the emitter toward the target and the
+   * tip is placed exactly where that ray first touches the model. If the ray
+   * misses — the target is edge-on, or the builder is far off-axis — the ray is
+   * swept inward by a few degrees until it lands, and only then does a beam get
+   * drawn. A beam that cannot touch the model is not drawn at all.
+   */
+  private aimBeamAtModel(
+    visual: EntityVisual,
+    fromX: number,
+    fromY: number,
+    fromZ: number,
+    yaw: number,
+    pitch: number,
+    out: THREE.Vector3
+  ): boolean {
+    this.beamTargets.length = 0;
+    this.beamTargets.push(visual.group);
+    // `visual.y` is the entity's ground *Z*, not a height; aiming with it as Y
+    // sent the ray far above the structure and every cast missed.
+    // Everything in the model is a child of the visual's group, which already
+    // carries the eased position, scale and rotation the player can see.
+    visual.group.updateMatrixWorld(true);
+    for (let sweep = 0; sweep < 7; sweep += 1) {
+      const spread = sweep * 0.075;
+      this.beamOrigin.set(fromX, fromY, fromZ);
+      this.beamAim
+        .set(
+          visual.x + Math.cos(yaw + spread) * 100,
+          // Mid-height of the structure as it currently stands; the pitch bias
+          // then fans the individual lasers up and down its faces.
+          this.beamAimHeight(visual),
+          visual.y + Math.sin(yaw + spread) * 100
+        )
+        .sub(this.beamOrigin);
+      this.beamRay.copy(this.beamAim).normalize();
+      // Bias the shot up or down the shell so beams fan across the faces
+      // instead of all converging on one point.
+      this.beamRay.y += pitch;
+      this.beamRay.normalize();
+      this.beamRaycaster.set(this.beamOrigin, this.beamRay);
+      this.beamRaycaster.far = this.beamAim.length() + 40;
+      this.beamHits.length = 0;
+      this.beamRaycaster.intersectObjects(this.beamTargets, true, this.beamHits);
+      // Meshes only: the wireframe scaffold is a child of the same group, and a
+      // beam landing on a cage edge would still read as missing the structure.
+      const hit = this.beamHits.find((candidate) => (candidate.object as THREE.Mesh).isMesh);
+      if (!hit) continue;
+      out.copy(hit.point);
+      return true;
+    }
+    return false;
+  }
+
+  /** Roughly the middle of whatever the target currently looks like. */
+  private beamAimHeight(visual: EntityVisual): number {
+    const box = new THREE.Box3().setFromObject(visual.group);
+    if (!Number.isFinite(box.min.y)) return visual.height + 20;
+    return (box.min.y + box.max.y) / 2;
+  }
+
   private updateConstructionBeams(view: MatchView): void {
     const buildersByTarget = new Map<number, UnitState[]>();
     const renderables = renderableEntities(view);
@@ -1109,7 +1145,8 @@ export class BattleScene {
       if (building.category !== "building" || building.built) continue;
       const builders = buildersByTarget.get(building.id);
       if (!builders) continue;
-      const progress = Math.max(0.08, building.buildProgress);
+      const target = this.entities.get(building.id);
+      if (!target) continue;
       for (const builder of builders) {
         const spec = unitDefinition(builder.kind).builder;
         if (!spec) continue;
@@ -1117,24 +1154,24 @@ export class BattleScene {
         const origin = this.entities.get(builder.id);
         const sx = origin?.x ?? builder.x;
         const sz = origin?.y ?? builder.y;
-        // The three beams share one emitter, then trace a slow helical scan
-        // across the unfinished shell so they read as a projection sweep.
+        // Three thin lasers per builder, fanning across the shell. Each tip is
+        // resolved against the actual geometry, so none of them float.
         for (let beam = 0; beam < 3; beam += 1) {
           if (count >= this.buildBeamCapacity) break search;
-          const phase = this.elapsed * 2.6 + builder.id * 1.37 + beam * 2.094;
-          const orbit = phase + Math.sin(this.elapsed * 0.9 + beam) * 0.35;
-          const spread = building.radius * (0.34 + beam * 0.08);
-          const height = 16 + progress * Math.min(112, building.radius * 0.9) + Math.sin(phase * 1.3) * 7;
+          const phase = this.elapsed * 1.6 + builder.id * 1.37 + beam * 2.094;
+          const yaw = phase;
+          const pitch = -0.05 + beam * 0.05 + Math.sin(phase * 0.7) * 0.03;
+          if (!this.aimBeamAtModel(target, sx, 30, sz, yaw, pitch, this.beamTip)) continue;
           const added = this.setBeam(
             this.buildBeams,
             count,
             sx,
             30,
             sz,
-            building.x + Math.cos(orbit) * spread,
-            height,
-            building.y + Math.sin(orbit) * spread,
-            0.62
+            this.beamTip.x,
+            this.beamTip.y,
+            this.beamTip.z,
+            BUILD_BEAM_RADIUS
           );
           if (added) count += 1;
         }
@@ -1143,7 +1180,9 @@ export class BattleScene {
 
     this.buildBeams.count = count;
     this.buildBeams.instanceMatrix.needsUpdate = true;
-    (this.buildBeams.material as THREE.MeshBasicMaterial).opacity = 0.62 + Math.sin(this.elapsed * 9) * 0.16;
+    // Hard pulse, shallow floor: a laser should never look like a fog bank.
+    (this.buildBeams.material as THREE.MeshBasicMaterial).opacity =
+      0.72 + Math.sin(this.elapsed * 11) * 0.16;
   }
 
   /**
@@ -1166,37 +1205,36 @@ export class BattleScene {
       if (!spec) continue;
       if (Math.hypot(builder.x - target.x, builder.y - target.y) > spec.range + target.radius + 8) continue;
       const origin = this.entities.get(builder.id);
+      const visual = this.entities.get(target.id);
+      if (!visual) continue;
       const sx = origin?.x ?? builder.x;
       const sz = origin?.y ?? builder.y;
-      // Follow the renderer's smoothed target transform so the beam tip stays
-      // on the hull even while the repaired unit is being eased between ticks.
-      const targetVisual = this.entities.get(target.id);
-      const targetX = targetVisual?.x ?? target.x;
-      const targetZ = targetVisual?.y ?? target.y;
-      const targetIsAir = target.category === "unit" && unitDefinition(target.kind).domain === "air";
-      const targetY = target.category === "unit" ? (targetIsAir ? 46 : 18) : 20 + Math.min(70, target.radius * 0.4);
-      const spread = target.radius * 0.5;
+      // Same surface-resolved aim as construction: the tip lands on the hull
+      // the player can see, never beside it.
       for (let beam = 0; beam < 3; beam += 1) {
         if (count >= this.builderRepairBeamCapacity) break search;
-        const phase = this.elapsed * 3.6 + builder.id * 0.9 + beam * 2.094;
-        const orbit = phase + Math.sin(this.elapsed * 1.4 + beam) * 0.45;
+        const phase = this.elapsed * 2.2 + builder.id * 0.9 + beam * 2.094;
+        const yaw = phase + Math.sin(this.elapsed * 1.4 + beam) * 0.12;
+        const pitch = -0.03 + beam * 0.04;
+        if (!this.aimBeamAtModel(visual, sx, 28, sz, yaw, pitch, this.beamTip)) continue;
         const added = this.setBeam(
           this.builderRepairBeams,
           count,
           sx,
           28,
           sz,
-          targetX + Math.cos(orbit) * spread,
-          targetY + Math.sin(orbit * 1.6 + beam) * (target.radius * 0.22),
-          targetZ + Math.sin(orbit) * spread,
-          0.5
+          this.beamTip.x,
+          this.beamTip.y,
+          this.beamTip.z,
+          REPAIR_BEAM_RADIUS
         );
         if (added) count += 1;
       }
     }
     this.builderRepairBeams.count = count;
     this.builderRepairBeams.instanceMatrix.needsUpdate = true;
-    (this.builderRepairBeams.material as THREE.MeshBasicMaterial).opacity = 0.64 + Math.sin(this.elapsed * 7.5) * 0.16;
+    (this.builderRepairBeams.material as THREE.MeshBasicMaterial).opacity =
+      0.7 + Math.sin(this.elapsed * 9) * 0.16;
   }
 
   private updateRepairBeams(view: MatchView): void {
@@ -1871,135 +1909,13 @@ export class BattleScene {
     return texture;
   }
 
-  private syncFog(view: MatchView): void {
-    this.fogMesh.visible = view.fogMode !== "none";
-    if (view.fogMode === "none") {
-      view.fogDirty = false;
-      this.fogDirty = false;
-      return;
-    }
-    // Repaint faster while a vision border is dissolving, then settle back to
-    // the slow wisp cadence so the fog does not cost framerate at rest.
-    const interval = this.fogTransitioning ? 0.034 : FOG_ANIMATION_INTERVAL;
-    const animate = this.elapsed - this.fogPaintedAt >= interval;
-    if (!view.fogDirty && !this.fogDirty && !animate) return;
-    view.fogDirty = false;
+  private syncFog(view: MatchView, dt: number): void {
+    // The fog field owns its own repaint cadence; the scene only has to say
+    // whether the visibility mask changed.
+    if (this.fogDirty) this.fog.markDirty();
+    this.fog.sync(view, dt);
+    if (!this.fogDirty) return;
     this.fogDirty = false;
-    this.fogPaintedAt = this.elapsed;
-    const dt = Math.max(0, Math.min(0.25, this.elapsed - this.fogLastSync));
-    this.fogLastSync = this.elapsed;
-    const context = this.fogCanvas.getContext("2d");
-    if (!context) return;
-    const width = this.map.width;
-    const height = this.map.height;
-    const target = new Float32Array(width * height);
-    for (let index = 0; index < target.length; index += 1) {
-      target[index] = view.visible[index] === 2 ? 0 : view.explored[index] === 1 ? FOG_EXPLORED_ALPHA : FOG_UNSEEN_ALPHA;
-    }
-
-    // Ease each tile toward its new fog level rather than snapping the whole
-    // border at once. Vision arriving and vision withdrawing both dissolve
-    // over roughly half a second, which hides the turn-by-turn grid updates.
-    const raw = this.fogAlpha;
-    if (!this.fogAlphaReady) {
-      raw.set(target);
-      this.fogAlphaReady = true;
-    } else {
-      const ease = 1 - Math.exp(-dt / FOG_ALPHA_TAU);
-      let moving = false;
-      for (let index = 0; index < raw.length; index += 1) {
-        const delta = target[index] - raw[index];
-        if (Math.abs(delta) > 0.002) moving = true;
-        raw[index] += Math.abs(delta) < 0.001 ? delta : delta * ease;
-      }
-      this.fogTransitioning = moving;
-    }
-
-    // Soften the tile grid with a 5x5 gaussian so vision borders read as a
-    // rolling bank rather than a staircase. The canvas is sampled bilinearly
-    // at six pixels per tile, so this is enough at the battle camera's zoom.
-    const smooth = new Float32Array(width * height);
-    const offsets = [-2, -1, 0, 1, 2];
-    const weights = [1, 4, 6, 4, 1];
-    for (let y = 0; y < height; y += 1) {
-      for (let x = 0; x < width; x += 1) {
-        let total = 0;
-        let weight = 0;
-        for (let oy = 0; oy < offsets.length; oy += 1) {
-          const sy = Math.min(height - 1, Math.max(0, y + offsets[oy]));
-          for (let ox = 0; ox < offsets.length; ox += 1) {
-            const sx = Math.min(width - 1, Math.max(0, x + offsets[ox]));
-            const w = weights[ox] * weights[oy];
-            total += raw[sy * width + sx] * w;
-            weight += w;
-          }
-        }
-        smooth[y * width + x] = total / weight;
-      }
-    }
-
-    const mapPixelWidth = width * FOG_RESOLUTION;
-    const mapPixelHeight = height * FOG_RESOLUTION;
-    const sample = (px: number, py: number): number => {
-      const fx = Math.min(width - 1, Math.max(0, (px + 0.5) / FOG_RESOLUTION - 0.5));
-      const fy = Math.min(height - 1, Math.max(0, (py + 0.5) / FOG_RESOLUTION - 0.5));
-      const x0 = Math.floor(fx);
-      const y0 = Math.floor(fy);
-      const x1 = Math.min(width - 1, x0 + 1);
-      const y1 = Math.min(height - 1, y0 + 1);
-      const tx = fx - x0;
-      const ty = fy - y0;
-      const a = smooth[y0 * width + x0] * (1 - tx) + smooth[y0 * width + x1] * tx;
-      const b = smooth[y1 * width + x0] * (1 - tx) + smooth[y1 * width + x1] * tx;
-      return a * (1 - ty) + b * ty;
-    };
-
-    const image = context.createImageData(this.fogCanvas.width, this.fogCanvas.height);
-    const time = this.elapsed;
-    for (let py = 0; py < this.fogCanvas.height; py += 1) {
-      for (let px = 0; px < this.fogCanvas.width; px += 1) {
-        const mapX = px + 0.5 - FOG_SKIRT_TILES * FOG_RESOLUTION;
-        const mapY = py + 0.5 - FOG_SKIRT_TILES * FOG_RESOLUTION;
-        let alpha: number;
-        if (mapX >= 0 && mapY >= 0 && mapX < mapPixelWidth && mapY < mapPixelHeight) {
-          alpha = sample(mapX, mapY);
-        } else {
-          // Outside the playfield, fog rolls in from the last visible edge.
-          // It fades toward the same level as the nearest tile instead of
-          // starting with a hard rectangle.
-          const clampedX = Math.min(mapPixelWidth - 1, Math.max(0, mapX));
-          const clampedY = Math.min(mapPixelHeight - 1, Math.max(0, mapY));
-          const edgeAlpha = sample(clampedX, clampedY);
-          const outsideTiles =
-            Math.max(0, -mapX, mapX - mapPixelWidth, -mapY, mapY - mapPixelHeight) / FOG_RESOLUTION;
-          const feather = Math.min(1, outsideTiles / 2.2);
-          alpha = edgeAlpha + (FOG_UNSEEN_ALPHA - edgeAlpha) * feather;
-        }
-
-        // Broad, slow banks instead of per-pixel noise. The base wavelength is
-        // over a dozen tiles wide, so the bank reads as volume rather than a
-        // grain pattern; it creeps slowly so the fog never looks frozen. The
-        // modulation is multiplicative, so tiles the commander can actually
-        // see stay perfectly clear.
-        const wisp = fbm3(px * 0.0125 + time * 0.035, py * 0.0125 - time * 0.024);
-        alpha *= 0.9 + wisp * 0.18;
-
-        const edgePixels = Math.min(px, py, this.fogCanvas.width - 1 - px, this.fogCanvas.height - 1 - py);
-        const edgeFade = Math.min(1, edgePixels / (FOG_RESOLUTION * 1.4));
-        alpha *= edgeFade * edgeFade;
-
-        // Ordered dithering breaks up banding in the wide, soft gradients
-        // without adding the high-frequency speckle of a random grain.
-        const dither = (BAYER_4[(py & 3) * 4 + (px & 3)] / 16 - 0.5) / 255;
-        const offset = (py * this.fogCanvas.width + px) * 4;
-        image.data[offset] = 7;
-        image.data[offset + 1] = 10;
-        image.data[offset + 2] = 16;
-        image.data[offset + 3] = Math.round(Math.max(0, Math.min(0.94, alpha + dither)) * 255);
-      }
-    }
-    context.putImageData(image, 0, 0);
-    this.fogTexture.needsUpdate = true;
   }
 
   render(): void {
@@ -2050,9 +1966,9 @@ export class BattleScene {
     for (const id of [...this.rangeRings.keys()]) this.disposeRangeRing(id);
     this.queueMarkerGroup.clear();
     this.clearGhostPreview();
-    // Fog is recomputed from the next view; drop the eased alpha so a fresh
-    // demonstration does not dissolve in from the previous one's vision.
-    this.fogAlphaReady = false;
+    // Fog is recomputed from the next view; the field drops its eased alpha so
+    // a fresh demonstration does not dissolve in from the previous vision.
+    this.fog.reset();
     this.fogDirty = true;
     this.destinationLines.visible = false;
   }
@@ -2098,6 +2014,7 @@ export class BattleScene {
     for (const material of this.queueBadgeMaterials.values()) material.dispose();
     this.queueBadgeTextures.clear();
     this.queueBadgeMaterials.clear();
+    this.fog.dispose();
     this.clearGhostPreview();
     this.destinationGeometry.dispose();
     (this.destinationLines.material as THREE.Material).dispose();
@@ -2175,35 +2092,6 @@ function tintGhost(group: THREE.Group, ghost: boolean): void {
   });
 }
 
-const BAYER_4 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
-
-/** Smooth three-octave value noise; used only for the drifting fog bank. */
-function fbm3(x: number, y: number): number {
-  const octave = (x0: number, y0: number): number => {
-    const ix = Math.floor(x0);
-    const iy = Math.floor(y0);
-    const fx = x0 - ix;
-    const fy = y0 - iy;
-    const u = fx * fx * (3 - 2 * fx);
-    const v = fy * fy * (3 - 2 * fy);
-    const a = hash2(ix, iy);
-    const b = hash2(ix + 1, iy);
-    const c = hash2(ix, iy + 1);
-    const d = hash2(ix + 1, iy + 1);
-    return (a + (b - a) * u) * (1 - v) + (c + (d - c) * u) * v;
-  };
-  return (
-    octave(x, y) * 0.56 +
-    octave(x * 2.03 + 13.1, y * 2.03 + 7.7) * 0.29 +
-    octave(x * 4.07 + 5.3, y * 4.07 + 19.4) * 0.15
-  );
-}
-
-function hash2(x: number, y: number): number {
-  let value = Math.imul(x | 0, 374761393) ^ Math.imul(y | 0, 668265263);
-  value = Math.imul(value ^ (value >>> 13), 1274126177);
-  return ((value ^ (value >>> 16)) >>> 0) / 4294967296;
-}
 
 function createBeamMesh(color: number, capacity: number): THREE.InstancedMesh {
   const mesh = new THREE.InstancedMesh(
