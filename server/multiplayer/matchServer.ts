@@ -5,7 +5,13 @@ import { createSnapshot } from "../../src/game/snapshot";
 import { SIM_DT, SNAPSHOT_HZ } from "../../src/game/constants";
 import { isFogMode, normalizeFogMode, type FogMode } from "../../src/game/fog";
 import type { Command, SimEvent, TeamId } from "../../src/game/types";
-import type { ClientMessage, ServerMessage } from "../../src/multiplayer/protocol";
+import {
+  MAX_ROOM_PLAYERS,
+  type ClientMessage,
+  type ServerMessage
+} from "../../src/multiplayer/protocol";
+import { nextSeat, normalizeTeam, seatingProblem, SPAWN_SLOTS } from "../../src/multiplayer/lobby";
+import { MAP_PRESETS } from "../../src/game/map";
 import type { Client, Room, RoomPlayer } from "../core/types";
 import { MAX_DISCONNECT_SECONDS, ROOM_TTL_AFTER_FINISH_MS } from "../core/types";
 
@@ -27,6 +33,9 @@ export interface MatchServerOptions {
 interface QueueEntry {
   clientId: string;
   fogMode: FogMode;
+  mapId: string;
+  /** 2 for a 1v1, 4 for a 2v2. */
+  size: number;
 }
 
 export class MatchServer {
@@ -75,10 +84,12 @@ export class MatchServer {
       case "find-match": {
         const fogMode = this.readFogMode(client, message.fogMode);
         if (fogMode === null) return;
+        const mapId = this.readMapId(client, message.mapId);
+        if (mapId === null) return;
         if (message.practice) {
-          this.createRoom(client, true, message.difficulty ?? "normal", fogMode);
+          this.createRoom(client, true, message.difficulty ?? "normal", fogMode, mapId);
         } else {
-          this.joinQueue(client, fogMode);
+          this.joinQueue(client, fogMode, mapId, message.size === 4 ? 4 : 2);
         }
         return;
       }
@@ -88,11 +99,28 @@ export class MatchServer {
       case "create-room": {
         const fogMode = this.readFogMode(client, message.fogMode);
         if (fogMode === null) return;
-        this.createRoom(client, Boolean(message.practice), message.difficulty ?? "normal", fogMode);
+        const mapId = this.readMapId(client, message.mapId);
+        if (mapId === null) return;
+        this.createRoom(client, Boolean(message.practice), message.difficulty ?? "normal", fogMode, mapId);
         return;
       }
       case "join-room":
         this.joinRoom(client, message.code);
+        return;
+      case "set-seat":
+        this.setSeat(client, message);
+        return;
+      case "add-bot":
+        this.addBot(client, message);
+        return;
+      case "remove-bot":
+        this.removeBot(client, message.playerId);
+        return;
+      case "set-map":
+        this.setMap(client, message.mapId);
+        return;
+      case "start-match":
+        this.startFromLobby(client);
         return;
       case "leave-room":
         this.leaveRoom(client);
@@ -119,6 +147,14 @@ export class MatchServer {
       return null;
     }
     return raw;
+  }
+
+  /** Reject an unknown map id instead of quietly substituting the default. */
+  private readMapId(client: Client, raw: unknown): string | null {
+    if (raw === undefined) return MAP_PRESETS[0].id;
+    if (typeof raw === "string" && MAP_PRESETS.some((preset) => preset.id === raw)) return raw;
+    this.send(client, { type: "error", message: "Unknown map." });
+    return null;
   }
 
   handleDisconnect(client: Client): void {
@@ -149,14 +185,18 @@ export class MatchServer {
 
   /* ---------------- Queue and rooms ---------------- */
 
-  private joinQueue(client: Client, fogMode: FogMode): void {
+  private joinQueue(client: Client, fogMode: FogMode, mapId: string, size: number): void {
     if (client.roomId) {
       this.send(client, { type: "error", message: "You are already in a room." });
       return;
     }
     if (this.queue.some((entry) => entry.clientId === client.id)) return;
-    this.queue.push({ clientId: client.id, fogMode });
+    this.queue.push({ clientId: client.id, fogMode, mapId, size });
     this.pairQueue();
+    this.queue.forEach((entry, index) => {
+      const waiting = this.clients.get(entry.clientId);
+      if (waiting) this.send(waiting, { type: "queue-status", position: index + 1, size: this.queue.length });
+    });
   }
 
   private leaveQueue(client: Client): void {
@@ -164,21 +204,34 @@ export class MatchServer {
     this.send(client, { type: "queue-status", position: 0, size: this.queue.length });
   }
 
+  /**
+   * Build a match out of the queue. Public play pairs up in the smallest
+   * complete group: two players for a 1v1, four for a 2v2. Groups only mix with
+   * others that asked for the same match size and map, so nobody is dragged
+   * into a map they did not pick.
+   */
   private pairQueue(): void {
-    while (this.queue.length >= 2) {
-      const firstEntry = this.queue.shift();
-      const secondEntry = this.queue.shift();
-      if (!firstEntry || !secondEntry) break;
-      const first = this.clients.get(firstEntry.clientId);
-      const second = this.clients.get(secondEntry.clientId);
-      if (!first || !second) {
-        if (first) this.queue.unshift(firstEntry);
-        if (second) this.queue.unshift(secondEntry);
-        break;
-      }
-      // The first commander in the queue hosts the match, so their game
-      // options apply to both players just like a Rusted Warfare lobby.
-      const room = this.createRoomFor([first, second], false, firstEntry.fogMode);
+    for (const size of [2, 4] as const) {
+      const group = this.queue.filter((entry) => entry.size === size);
+      if (group.length < size) continue;
+      const bundle = group.slice(0, size);
+      // Everyone must agree on the map; the first commander's choice wins the
+      // tie-break, exactly like a Rusted Warfare public lobby.
+      const mapId = bundle[0].mapId;
+      const room = this.createRoomFor(
+        bundle.map((entry) => this.clients.get(entry.clientId)).filter((entry): entry is Client => Boolean(entry)),
+        false,
+        bundle[0].fogMode,
+        mapId
+      );
+      this.queue = this.queue.filter((entry) => !bundle.includes(entry));
+      // Public matches alternate teams so a 1v1 is green vs rust and a 2v2 is
+      // two pairs on facing corners.
+      room.players.forEach((player, index) => {
+        player.team = (index % 2) as TeamId;
+        player.spawnSlot = index;
+      });
+      this.reassignSeats(room);
       this.startMatch(room);
     }
     this.queue.forEach((entry, index) => {
@@ -187,21 +240,32 @@ export class MatchServer {
     });
   }
 
-  private createRoom(client: Client, practice: boolean, difficulty: "easy" | "normal" | "hard", fogMode: FogMode): void {
+  private createRoom(
+    client: Client,
+    practice: boolean,
+    difficulty: "easy" | "normal" | "hard",
+    fogMode: FogMode,
+    mapId: string
+  ): void {
     if (client.roomId) {
       this.send(client, { type: "error", message: "You are already in a room." });
       return;
     }
-    const room = this.createRoomFor([client], practice, fogMode);
+    const room = this.createRoomFor([client], practice, fogMode, mapId);
     if (practice) {
-      this.addBotPlayer(room, difficulty);
+      if (difficulty === "hard") {
+        this.addBotSeat(room, { team: 1, difficulty });
+        this.addBotSeat(room, { team: 1, difficulty });
+      } else {
+        this.addBotSeat(room, { team: 1, difficulty });
+      }
       this.startMatch(room);
     } else {
       this.sendRoomState(room, client);
     }
   }
 
-  private createRoomFor(clients: Client[], practice: boolean, fogMode: FogMode): Room {
+  private createRoomFor(clients: Client[], practice: boolean, fogMode: FogMode, mapId: string): Room {
     this.matchCounter += 1;
     let code = generateCode();
     while ([...this.rooms.values()].some((entry) => entry.code === code)) code = generateCode();
@@ -210,6 +274,7 @@ export class MatchServer {
       code,
       practice,
       fogMode,
+      mapId,
       players: [],
       match: null,
       status: "lobby",
@@ -218,36 +283,67 @@ export class MatchServer {
       accumulator: 0,
       snapshotAccumulator: 0,
       pendingEvents: [],
-      bot: null,
+      bots: [],
       finishedAt: null,
       startedAt: null
     };
-    clients.forEach((client, index) => {
-      const player: RoomPlayer = {
-        playerId: index,
-        name: client.name,
-        team: index as TeamId,
-        isBot: false,
-        difficulty: null,
-        resumeToken: client.resumeToken,
-        clientId: client.id,
-        disconnectedAt: null
-      };
-      room.players.push(player);
-      client.roomId = room.id;
-      client.playerId = index;
+    clients.forEach((client) => {
+      this.seatPlayer(room, client);
     });
     this.rooms.set(room.id, room);
     this.log(`room ${room.code} created (${clients.map((client) => client.name).join(", ")})`);
     return room;
   }
 
-  private addBotPlayer(room: Room, difficulty: "easy" | "normal" | "hard"): void {
-    const playerId = room.players.length;
+  /** Add a live commander to the first free seat, or report the room as full. */
+  private seatPlayer(room: Room, client: Client): RoomPlayer | null {
+    const seat = nextSeat(room.players);
+    if (!seat) return null;
+    const player: RoomPlayer = {
+      playerId: room.players.length,
+      name: client.name,
+      team: seat.team as TeamId,
+      spawnSlot: seat.spawnSlot,
+      isBot: false,
+      difficulty: null,
+      resumeToken: client.resumeToken,
+      clientId: client.id,
+      disconnectedAt: null
+    };
+    room.players.push(player);
+    client.roomId = room.id;
+    client.playerId = player.playerId;
+    return player;
+  }
+
+  private addBotSeat(
+    room: Room,
+    options: { team?: TeamId; spawnSlot?: number; difficulty?: "easy" | "normal" | "hard" }
+  ): void {
+    const difficulty = options.difficulty ?? "normal";
+    const seat = nextSeat(room.players);
+    if (!seat) return;
+    const team = options.team !== undefined ? normalizeTeam(options.team) : seat.team;
+    const taken = room.players.map((player) => player.spawnSlot);
+    const requestedSlot =
+      options.spawnSlot !== undefined &&
+      options.spawnSlot >= 0 &&
+      options.spawnSlot < SPAWN_SLOTS &&
+      !taken.includes(options.spawnSlot)
+        ? options.spawnSlot
+        : null;
+    // Respect an explicit team: fall back to that team's first free pad.
+    let spawnSlot = requestedSlot;
+    if (spawnSlot === null) {
+      const free = [0, 1, 2, 3].find((slot) => !taken.includes(slot));
+      if (free === undefined) return;
+      spawnSlot = free;
+    }
     room.players.push({
-      playerId,
+      playerId: room.players.length,
       name: `${difficulty === "hard" ? "Veteran" : difficulty === "easy" ? "Recruit" : "Marshal"} AI`,
-      team: playerId as TeamId,
+      team,
+      spawnSlot,
       isBot: true,
       difficulty,
       resumeToken: null,
@@ -271,72 +367,199 @@ export class MatchServer {
       this.send(client, { type: "error", message: "No open room with that code." });
       return;
     }
-    if (room.players.length >= 2) {
+    // A joining player takes the open human seat; AI seats do not hold the room
+    // shut, so a host preparing a 2v2 can still be joined.
+    const humanSeats = room.players.filter((player) => !player.isBot).length;
+    if (humanSeats >= MAX_ROOM_PLAYERS) {
       this.send(client, { type: "error", message: "That room is full." });
       return;
     }
-    const playerId = 1;
-    room.players.push({
-      playerId,
-      name: client.name,
-      team: playerId as TeamId,
-      isBot: false,
-      difficulty: null,
-      resumeToken: client.resumeToken,
-      clientId: client.id,
-      disconnectedAt: null
+    if (!this.seatPlayer(room, client)) {
+      this.send(client, { type: "error", message: "That room is full." });
+      return;
+    }
+    if (room.practice) {
+      // Practice rooms start as soon as the human arrives.
+      this.startMatch(room);
+      return;
+    }
+    this.sendRoomState(room);
+  }
+
+  private isHost(room: Room, client: Client): boolean {
+    const host = room.players.find((player) => !player.isBot);
+    return Boolean(host && host.clientId === client.id);
+  }
+
+  private setSeat(
+    client: Client,
+    message: { playerId: number; team?: TeamId; spawnSlot?: number }
+  ): void {
+    const room = this.clientLobby(client);
+    if (!room) return;
+    if (!this.isHost(room, client)) {
+      this.send(client, { type: "error", message: "Only the host can change seats." });
+      return;
+    }
+    const player = room.players.find((entry) => entry.playerId === message.playerId);
+    if (!player) return;
+    if (message.spawnSlot !== undefined) {
+      const slot = message.spawnSlot;
+      if (!Number.isInteger(slot) || slot < 0 || slot >= SPAWN_SLOTS) {
+        this.send(client, { type: "error", message: "That deployment slot does not exist." });
+        return;
+      }
+      const holder = room.players.find((entry) => entry.playerId !== player.playerId && entry.spawnSlot === slot);
+      // Swap rather than reject: moving onto an occupied pad exchanges seats.
+      if (holder) holder.spawnSlot = player.spawnSlot;
+      player.spawnSlot = slot;
+    }
+    if (message.team !== undefined) player.team = normalizeTeam(message.team, player.team as 0 | 1);
+    this.sendRoomState(room);
+  }
+
+  private addBot(client: Client, message: { team?: TeamId; spawnSlot?: number; difficulty?: "easy" | "normal" | "hard" }): void {
+    const room = this.clientLobby(client);
+    if (!room) return;
+    if (!this.isHost(room, client)) {
+      this.send(client, { type: "error", message: "Only the host can add AI." });
+      return;
+    }
+    if (room.players.length >= MAX_ROOM_PLAYERS) {
+      this.send(client, { type: "error", message: "That room is full." });
+      return;
+    }
+    this.addBotSeat(room, message);
+    this.sendRoomState(room);
+  }
+
+  private removeBot(client: Client, playerId: number): void {
+    const room = this.clientLobby(client);
+    if (!room) return;
+    if (!this.isHost(room, client)) {
+      this.send(client, { type: "error", message: "Only the host can remove AI." });
+      return;
+    }
+    const player = room.players.find((entry) => entry.playerId === playerId && entry.isBot);
+    if (!player) return;
+    room.players = room.players.filter((entry) => entry !== player);
+    // Player ids are positional on the wire, so renumber to close the gap.
+    room.players.forEach((entry, index) => {
+      entry.playerId = index;
     });
-    client.roomId = room.id;
-    client.playerId = playerId;
+    this.sendRoomState(room);
+  }
+
+  private setMap(client: Client, rawMapId: string): void {
+    const room = this.clientLobby(client);
+    if (!room) return;
+    if (!this.isHost(room, client)) {
+      this.send(client, { type: "error", message: "Only the host can change the map." });
+      return;
+    }
+    const mapId = this.readMapId(client, rawMapId);
+    if (mapId === null) return;
+    room.mapId = mapId;
+    this.sendRoomState(room);
+  }
+
+  private startFromLobby(client: Client): void {
+    const room = this.clientLobby(client);
+    if (!room) return;
+    if (!this.isHost(room, client)) {
+      this.send(client, { type: "error", message: "Only the host can start the match." });
+      return;
+    }
+    const problem = seatingProblem(room.players);
+    if (problem) {
+      this.send(client, { type: "error", message: problem });
+      return;
+    }
     this.startMatch(room);
   }
 
-  private startMatch(room: Room): void {
-    if (!room.match) {
-      const seed = Number.parseInt(this.bytes(4).toString("hex"), 16);
-      const match = createMatch({
-        seed,
-        mapId: "dust-basin",
-        fogMode: room.fogMode,
-        players: room.players.map((player) => ({
-          name: player.name,
-          team: player.team,
-          isBot: player.isBot,
-          difficulty: player.difficulty ?? undefined,
-          incomeMultiplier: player.difficulty === "hard" ? 1.15 : player.difficulty === "easy" ? 0.9 : 1
-        }))
-      });
-      room.match = match;
-      room.status = "playing";
-      room.startedAt = Date.now();
-      room.lastUpdate = Date.now();
-      room.accumulator = 0;
-      room.snapshotAccumulator = 0;
-      const botPlayer = room.players.find((player) => player.isBot);
-      if (botPlayer) room.bot = createBot(botPlayer.playerId, botPlayer.difficulty ?? "normal");
-      this.log(`room ${room.code} started (seed ${seed})`);
+  /** Fetch the caller's room if it is still accepting changes. */
+  private clientLobby(client: Client): Room | null {
+    const room = client.roomId ? this.rooms.get(client.roomId) : null;
+    if (!room || room.status !== "lobby") return null;
+    return room;
+  }
 
-      for (const player of room.players) {
-        if (player.isBot) continue;
-        const client = player.clientId ? this.clients.get(player.clientId) : null;
-        if (!client) continue;
-        this.send(client, {
-          type: "match-start",
-          info: {
-            matchId: room.id,
-            seed,
-            mapId: room.match.state.map.id,
-            fogMode: match.state.fogMode,
-            map: room.match.state.map,
-            players: room.players.map((entry) => ({ id: entry.playerId, name: entry.name, team: entry.team, isBot: entry.isBot })),
-            viewerPlayerId: player.playerId,
-            tick: match.state.tick,
-            snapshot: createSnapshot(match.state, player.team)
-          }
-        });
+  /** Re-derive seats so teams and pads are always unique after a queue pairing. */
+  private reassignSeats(room: Room): void {
+    const used: number[] = [];
+    for (const player of room.players) {
+      if (used.includes(player.spawnSlot)) {
+        const free = [0, 1, 2, 3].find((slot) => !used.includes(slot));
+        if (free !== undefined) player.spawnSlot = free;
       }
-    } else {
+      used.push(player.spawnSlot);
+    }
+  }
+
+  private startMatch(room: Room): void {
+    if (room.match) {
       this.sendRoomState(room);
+      return;
+    }
+    const seats = room.players.map((player) => ({ team: normalizeTeam(player.team), spawnSlot: player.spawnSlot }));
+    const problem = seatingProblem(seats);
+    if (problem) {
+      this.sendRoomState(room);
+      this.log(`room ${room.code} cannot start: ${problem}`);
+      return;
+    }
+
+    const seed = Number.parseInt(this.bytes(4).toString("hex"), 16);
+    const match = createMatch({
+      seed,
+      mapId: room.mapId,
+      fogMode: room.fogMode,
+      players: room.players.map((player) => ({
+        name: player.name,
+        team: normalizeTeam(player.team),
+        spawnSlot: player.spawnSlot,
+        isBot: player.isBot,
+        difficulty: player.difficulty ?? undefined,
+        incomeMultiplier: player.difficulty === "hard" ? 1.15 : player.difficulty === "easy" ? 0.9 : 1
+      }))
+    });
+    room.match = match;
+    room.status = "playing";
+    room.startedAt = Date.now();
+    room.lastUpdate = Date.now();
+    room.accumulator = 0;
+    room.snapshotAccumulator = 0;
+    room.bots = room.players
+      .filter((player) => player.isBot)
+      .map((player) => createBot(player.playerId, player.difficulty ?? "normal"));
+    this.log(`room ${room.code} started on ${room.mapId} (seed ${seed}, ${room.players.length} seats)`);
+
+    for (const player of room.players) {
+      if (player.isBot) continue;
+      const client = player.clientId ? this.clients.get(player.clientId) : null;
+      if (!client) continue;
+      this.send(client, {
+        type: "match-start",
+        info: {
+          matchId: room.id,
+          seed,
+          mapId: room.mapId,
+          fogMode: match.state.fogMode,
+          map: match.state.map,
+          players: room.players.map((entry) => ({
+            id: entry.playerId,
+            name: entry.name,
+            team: normalizeTeam(entry.team),
+            isBot: entry.isBot,
+            spawnSlot: entry.spawnSlot
+          })),
+          viewerPlayerId: player.playerId,
+          spawnSlot: player.spawnSlot,
+          tick: match.state.tick,
+          snapshot: createSnapshot(match.state, normalizeTeam(player.team))
+        }
+      });
     }
     for (const player of room.players) {
       if (!player.isBot) this.sendToPlayer(room, player.playerId, { type: "room-closed", reason: "Match starting" });
@@ -344,22 +567,35 @@ export class MatchServer {
   }
 
   private sendRoomState(room: Room, only?: Client): void {
-    const message: ServerMessage = {
-      type: "room",
-      code: room.code,
-      hostPlayerId: room.players.find((player) => !player.isBot)?.playerId ?? null,
-      practice: room.practice,
-      fogMode: room.fogMode,
-      players: room.players.map((player) => ({
-        playerId: player.playerId,
-        name: player.name,
-        team: player.team,
-        connected: player.isBot || player.clientId !== null
-      }))
-    };
-    if (only) this.send(only, message);
-    else for (const player of room.players) if (!player.isBot) this.sendToPlayer(room, player.playerId, message);
+    const seats = room.players.map((player) => ({ team: normalizeTeam(player.team), spawnSlot: player.spawnSlot }));
+    const host = room.players.find((player) => !player.isBot) ?? null;
+    for (const player of room.players) {
+      if (player.isBot) continue;
+      const client = player.clientId ? this.clients.get(player.clientId) : null;
+      if (!client) continue;
+      if (only && client !== only) continue;
+      this.send(client, {
+        type: "room",
+        code: room.code,
+        hostPlayerId: host?.playerId ?? null,
+        practice: room.practice,
+        fogMode: room.fogMode,
+        mapId: room.mapId,
+        maxPlayers: MAX_ROOM_PLAYERS,
+        canStart: seatingProblem(seats) === null,
+        viewerPlayerId: player.playerId,
+        players: room.players.map((entry) => ({
+          playerId: entry.playerId,
+          name: entry.name,
+          team: normalizeTeam(entry.team),
+          spawnSlot: entry.spawnSlot,
+          isBot: entry.isBot,
+          connected: entry.isBot || entry.clientId !== null
+        }))
+      });
+    }
   }
+
 
   private removeLobbyPlayer(room: Room, player: RoomPlayer): void {
     room.players = room.players.filter((entry) => entry.playerId !== player.playerId);
@@ -508,12 +744,13 @@ export class MatchServer {
   }
 
   private runBot(room: Room): void {
-    if (!room.bot || !room.match) return;
+    if (room.bots.length === 0 || !room.match) return;
     const state = room.match.state;
     if (state.phase !== "playing") return;
-    const commands = botCommands(state, room.bot);
-    for (const command of commands) {
-      state.commandQueue.push({ ...command, tick: state.tick + 1 });
+    for (const bot of room.bots) {
+      for (const command of botCommands(state, bot)) {
+        state.commandQueue.push({ ...command, tick: state.tick + 1 });
+      }
     }
   }
 
@@ -564,8 +801,15 @@ export class MatchServer {
             mapId: room.match.state.map.id,
             fogMode: room.match.state.fogMode,
             map: room.match.state.map,
-            players: room.players.map((entry) => ({ id: entry.playerId, name: entry.name, team: entry.team, isBot: entry.isBot })),
+            players: room.players.map((entry) => ({
+              id: entry.playerId,
+              name: entry.name,
+              team: normalizeTeam(entry.team),
+              isBot: entry.isBot,
+              spawnSlot: entry.spawnSlot
+            })),
             viewerPlayerId: player.playerId,
+            spawnSlot: player.spawnSlot,
             tick: room.match.state.tick,
             snapshot: createSnapshot(room.match.state, player.team, [])
           }

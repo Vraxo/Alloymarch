@@ -321,6 +321,8 @@ export interface PlayerState {
   alive: boolean;
   isBot: boolean;
   difficulty: BotDifficulty | null;
+  /** Deployment slot this player starts from; null when auto-assigned. */
+  spawnSlot: number | null;
   /** Match-wide handicap applied to income, used by AI difficulty. */
   incomeMultiplier: number;
   stats: PlayerStats;
@@ -345,6 +347,7 @@ export interface MatchMap {
   height: number;
   tileSize: number;
   terrain: Terrain[];
+  /** Deployment slots in world space. At least four are generated. */
   spawns: Vec2[];
   pools: Vec2[];
   seed: number;

@@ -41,6 +41,11 @@ export interface MatchPlayerOptions {
   isBot?: boolean;
   difficulty?: BotDifficulty;
   incomeMultiplier?: number;
+  /**
+   * Deployment slot on the map. Two players on one team should sit on opposite
+   * slots; omitting it falls back to the team's first slot.
+   */
+  spawnSlot?: number;
 }
 
 export interface MatchOptions {
@@ -75,6 +80,7 @@ export function createMatch(options: MatchOptions): Match {
     alive: true,
     isBot: Boolean(entry.isBot),
     difficulty: entry.difficulty ?? null,
+    spawnSlot: entry.spawnSlot ?? null,
     incomeMultiplier: entry.incomeMultiplier ?? 1,
     stats: {
       unitsBuilt: 0,
@@ -119,7 +125,13 @@ export function createMatch(options: MatchOptions): Match {
   return { state, nav };
 }
 
-function basePosition(map: MatchMap, team: TeamId, indexOnTeam: number): Vec2 {
+/**
+ * Where a player's command centre goes. An explicit `spawnSlot` wins so two
+ * allies can hold two real corners; otherwise the team's first slot is used and
+ * a second player on that team is offset beside it.
+ */
+function basePosition(map: MatchMap, team: TeamId, indexOnTeam: number, spawnSlot?: number): Vec2 {
+  if (spawnSlot !== undefined && map.spawns[spawnSlot]) return map.spawns[spawnSlot];
   const spawn = map.spawns[team] ?? map.spawns[0];
   if (indexOnTeam === 0) return spawn;
   const angle = (indexOnTeam / 4) * Math.PI * 2;
@@ -134,7 +146,7 @@ function placeStartingBases(state: MatchState): void {
   for (const player of state.players) {
     const indexOnTeam = teamCounts.get(player.team) ?? 0;
     teamCounts.set(player.team, indexOnTeam + 1);
-    const base = basePosition(state.map, player.team, indexOnTeam);
+    const base = basePosition(state.map, player.team, indexOnTeam, player.spawnSlot ?? undefined);
     const def = buildingDefinition("command-center");
     const anchor = findBuildingAnchor(state, base, def.footprint.w, def.footprint.h);
     if (!anchor) continue;

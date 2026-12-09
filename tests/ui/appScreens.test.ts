@@ -150,7 +150,9 @@ describe("application shell", () => {
     )!;
     controlsTab.click();
     expect(root.querySelectorAll(".controls-row").length).toBeGreaterThanOrEqual(10);
-    expect(root.querySelectorAll(".controls-group")).toHaveLength(3);
+    // Selection, orders, camera and the dedicated touch group.
+    expect(root.querySelectorAll(".controls-group")).toHaveLength(4);
+    expect(root.textContent).toContain("Press and hold");
     const repairTab = [...root.querySelectorAll<HTMLButtonElement>(".manual-live-tab")].find(
       (tab) => tab.dataset.scenario === "repair"
     );
@@ -213,5 +215,129 @@ describe("application shell", () => {
 
     (root.querySelector(".back-button") as HTMLButtonElement).click();
     expect(app.currentScreen).toBe("home");
+  });
+
+  it("offers a four-pad deployment board on the skirmish screen", () => {
+    const { app, root } = mount();
+    app.showSkirmish();
+    const pads = root.querySelectorAll(".deploy-pad");
+    expect(pads).toHaveLength(4);
+    // The human starts on the south-west pad and the AI opposite them.
+    expect(root.querySelector(".deploy-pad[data-slot='0']")?.classList.contains("is-player")).toBe(true);
+    expect(root.querySelector(".deploy-pad[data-slot='1']")?.classList.contains("is-bot")).toBe(false);
+    expect(root.querySelector(".deploy-summary")?.textContent).toContain("1 vs 1");
+
+    // Move the player to the north-west pad; the old pad opens up.
+    (root.querySelector(".deploy-pad[data-slot='2']") as HTMLButtonElement).click();
+    const takeMine = [...root.querySelectorAll<HTMLButtonElement>(".deploy-toolbar button")].find((button) =>
+      button.textContent?.includes("DEPLOY ME HERE")
+    );
+    expect(takeMine).toBeTruthy();
+    takeMine!.click();
+    expect(root.querySelector(".deploy-pad[data-slot='2']")?.classList.contains("is-player")).toBe(true);
+    expect(root.querySelector(".deploy-pad[data-slot='0']")?.classList.contains("is-player")).toBe(false);
+    expect(root.querySelector(".deploy-pad[data-slot='0']")?.classList.contains("is-empty")).toBe(true);
+  });
+
+  it("adds and removes AI commanders and refuses a one-sided deployment", () => {
+    const { app, root } = mount();
+    app.showSkirmish();
+    const addAi = [...root.querySelectorAll<HTMLButtonElement>(".deploy-toolbar button")].find((button) =>
+      button.textContent?.includes("ADD AI")
+    );
+    expect(addAi).toBeTruthy();
+    addAi!.click();
+    // Adding AI fills a free pad, so both sides stay legal.
+    expect(root.querySelectorAll(".deploy-pad.is-occupied, .deploy-pad.is-player")).toHaveLength(3);
+    expect(root.querySelector(".deploy-summary")?.textContent).toContain("3 of 4 pads");
+
+    // A 4-pad board with no opponent cannot deploy.
+    const pads = [...root.querySelectorAll<HTMLButtonElement>(".deploy-pad")];
+    const aiPad = pads.find((pad) => pad.querySelector(".kind-bot"));
+    expect(aiPad).toBeTruthy();
+    aiPad!.click();
+    const remove = [...root.querySelectorAll<HTMLButtonElement>(".deploy-toolbar button")].find((button) =>
+      button.textContent?.includes("REMOVE")
+    );
+    expect(remove).toBeTruthy();
+    remove!.click();
+    // Two AI seats remain; take one away so only green is left.
+    for (const pad of [...root.querySelectorAll<HTMLButtonElement>(".deploy-pad")]) {
+      if (pad.querySelector(".kind-bot")) {
+        pad.click();
+        const drop = [...root.querySelectorAll<HTMLButtonElement>(".deploy-toolbar button")].find(
+          (button) => button.textContent?.includes("REMOVE")
+        );
+        drop?.click();
+      }
+    }
+    expect(root.querySelector(".deploy-summary")?.textContent).toContain("add at least one opponent");
+    (root.querySelector(".deploy") as HTMLButtonElement).click();
+    // The deployment is refused and the reason is shown inline.
+    expect(root.querySelector(".deploy-note")?.textContent).toContain("at least one");
+    expect(app.currentScreen).toBe("skirmish");
+  });
+
+  it("shows an explicit no-server screen instead of hiding multiplayer", () => {
+    // Simulate a static-hosted build: no backend, so online play cannot work.
+    (globalThis as { __ALLOYMARCH_ENV__?: Record<string, unknown> }).__ALLOYMARCH_ENV__ = {
+      VITE_STATIC_HOST: "true"
+    };
+    try {
+      const { app, root } = mount();
+      app.showLobby();
+      expect(app.currentScreen).toBe("lobby");
+      expect(root.querySelector(".offline-panel")).toBeTruthy();
+      expect(root.textContent).toContain("ONLINE PLAY NEEDS A SERVER");
+      const skirmish = [...root.querySelectorAll<HTMLButtonElement>(".offline-panel button")].find((button) =>
+        button.textContent?.includes("PLAY SKIRMISH")
+      );
+      skirmish!.click();
+      expect(app.currentScreen).toBe("skirmish");
+    } finally {
+      delete (globalThis as { __ALLOYMARCH_ENV__?: Record<string, unknown> }).__ALLOYMARCH_ENV__;
+    }
+  });
+});
+
+describe("multiplayer entry point", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("keeps the multiplayer button visible on a static host", () => {
+    const { app, root } = mount();
+    const labels = [...root.querySelectorAll(".home-actions .action-title")].map((node) => node.textContent);
+    expect(labels).toEqual(["SKIRMISH", "MULTIPLAYER", "FIELD MANUAL", "SETTINGS"]);
+    void app;
+  });
+});
+
+describe("static host", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("marks the multiplayer button as offline", () => {
+    (globalThis as { __ALLOYMARCH_ENV__?: Record<string, unknown> }).__ALLOYMARCH_ENV__ = {
+      VITE_STATIC_HOST: "true"
+    };
+    try {
+      const { root } = mount();
+      const buttons = [...root.querySelectorAll(".home-actions button")];
+      expect(buttons[1].classList.contains("is-offline")).toBe(true);
+    } finally {
+      delete (globalThis as { __ALLOYMARCH_ENV__?: Record<string, unknown> }).__ALLOYMARCH_ENV__;
+    }
   });
 });
