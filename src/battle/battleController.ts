@@ -110,10 +110,6 @@ export class BattleController {
         this.issue({ playerId: this.view.viewerPlayerId, type: "upgrade", buildingId, targetLevel }),
       onCancelUpgrade: (buildingId) =>
         this.issue({ playerId: this.view.viewerPlayerId, type: "cancel-upgrade", buildingId }),
-      onStop: () =>
-        this.issueToSelected((unitIds) => ({ playerId: this.view.viewerPlayerId, type: "stop", unitIds })),
-      onHold: () =>
-        this.issueToSelected((unitIds) => ({ playerId: this.view.viewerPlayerId, type: "hold", unitIds, hold: true })),
       onSurrender: () => this.surrender(),
       onExit: () => this.exit(),
       onRestart: () => this.restart(),
@@ -431,15 +427,6 @@ export class BattleController {
       const target = this.view.entities.get(command.targetId);
       if (target) this.scene.pulseAt(target.x, target.y, 0xff9a6a);
     }
-  }
-
-  private issueToSelected(builder: (unitIds: number[]) => Command): void {
-    const unitIds = [...this.selection]
-      .map((id) => this.view.entities.get(id))
-      .filter((entity): entity is NonNullable<typeof entity> => Boolean(entity) && entity!.category === "unit" && entity!.team === this.view.viewerTeam)
-      .map((entity) => entity!.id);
-    if (unitIds.length === 0) return;
-    this.issue(builder(unitIds));
   }
 
   private startPlacement(kind: BuildingKind): void {

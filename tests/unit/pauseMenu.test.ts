@@ -58,8 +58,6 @@ function harness() {
     onCancelProduction: () => undefined,
     onUpgrade: () => undefined,
     onCancelUpgrade: () => undefined,
-    onStop: () => undefined,
-    onHold: () => undefined,
     onSurrender: () => undefined,
     onExit: () => undefined,
     onRestart: () => undefined,
