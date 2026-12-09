@@ -373,6 +373,19 @@ export class BattleScene {
   }
 
   /**
+   * Tell the scene that the machine is (or is no longer) struggling to hold its
+   * frame time, so it can shed optional per-frame work.
+   *
+   * The fog bank is repainted on the CPU every frame, which is the single
+   * largest thing the scene does that is not strictly required. When frames
+   * start slipping it is dropped to a quarter of its rate. Nothing here touches
+   * the simulation: the match keeps every tick it is owed either way.
+   */
+  setRenderPressure(underPressure: boolean): void {
+    this.fog.setThrottled(underPressure);
+  }
+
+  /**
    * Adopt a new host element. The menu reuses one attract scene across screens
    * by moving its canvas, so the size observer has to follow it — otherwise it
    * keeps watching a detached node and the canvas stops reacting to the window.

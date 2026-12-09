@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { TERRAIN_GROUND, TERRAIN_LAVA, TERRAIN_POOL, TERRAIN_ROCK, TERRAIN_WATER, type MatchMap } from "../../game/types";
+import { buildWaterTextures } from "./waterTexture";
 import { isSharedSurfaceTexture, surfaceTexture } from "./textures";
 
 /**
@@ -669,7 +670,53 @@ interface WaterSurface {
   update: (dt: number) => void;
 }
 
-const WATER_RESOLUTION = 8;
+const WATER_RESOLUTION = 16;
+
+/**
+ * Separable box blur repeated a few times: a cheap gaussian. The water mask
+ * used to be a 2px canvas blur plus a sine wobble on a mask only 8 pixels per
+ * tile, which left the rippled tile boundaries visible as hard steps along the
+ * shore — the blotchy outline in the screenshot.
+ */
+export function blurMask(data: Uint8ClampedArray, width: number, height: number, radius: number, passes: number): void {
+  const temp = new Float32Array(width * height);
+  const source = new Float32Array(width * height);
+  for (let index = 0; index < width * height; index += 1) source[index] = data[index * 4];
+  for (let pass = 0; pass < passes; pass += 1) {
+    // Horizontal.
+    for (let y = 0; y < height; y += 1) {
+      let sum = 0;
+      let count = 0;
+      for (let x = -radius; x <= radius; x += 1) sum += source[y * width + Math.min(width - 1, Math.max(0, x))];
+      for (let x = 0; x < width; x += 1) {
+        temp[y * width + x] = sum / (radius * 2 + 1);
+        const out = Math.min(width - 1, Math.max(0, x - radius));
+        const into = Math.min(width - 1, Math.max(0, x + radius + 1));
+        sum += source[y * width + into] - source[y * width + out];
+        count += 1;
+      }
+      void count;
+    }
+    // Vertical.
+    for (let x = 0; x < width; x += 1) {
+      let sum = 0;
+      for (let y = -radius; y <= radius; y += 1) sum += temp[Math.min(height - 1, Math.max(0, y)) * width + x];
+      for (let y = 0; y < height; y += 1) {
+        source[y * width + x] = sum / (radius * 2 + 1);
+        const out = Math.min(height - 1, Math.max(0, y - radius));
+        const into = Math.min(height - 1, Math.max(0, y + radius + 1));
+        sum += temp[into * width + x] - temp[out * width + x];
+      }
+    }
+  }
+  for (let index = 0; index < width * height; index += 1) {
+    const value = Math.max(0, Math.min(255, source[index]));
+    data[index * 4] = value;
+    data[index * 4 + 1] = value;
+    data[index * 4 + 2] = value;
+    data[index * 4 + 3] = 255;
+  }
+}
 
 /**
  * The old water was one flat square per tile, which read as a stair-stepped
@@ -704,14 +751,26 @@ function createWaterSurface(map: MatchMap, waterTiles: { x: number; y: number }[
   softContext.drawImage(maskCanvas, 0, 0);
   softContext.filter = "none";
 
-  // Low-frequency wobble turns the tile staircase into an irregular bank.
+  // A real blur, not a 2px canvas filter: the shore has to roll, not step.
+  // Blurring at the higher mask resolution also removes the tile-square edges
+  // that the old per-tile fill rects left behind. The radius is capped against
+  // the pool footprint — a fixed wide blur ate right through the middle of a
+  // single-tile pool and left nothing opaque behind.
   const maskData = softContext.getImageData(0, 0, softCanvas.width, softCanvas.height);
+  blurMask(maskData.data, softCanvas.width, softCanvas.height, 4, 3);
+  // A gentle low-frequency wobble keeps the bank organic; the previous version
+  // also multiplied the mask's *interior* down, which punched the visible
+  // blotches and pinholes through the middle of every pool.
   for (let y = 0; y < softCanvas.height; y += 1) {
     for (let x = 0; x < softCanvas.width; x += 1) {
       const offset = (y * softCanvas.width + x) * 4;
+      const current = maskData.data[offset];
+      if (current < 8) continue;
       const wobble =
-        Math.sin(x * 0.047 + Math.sin(y * 0.031) * 2.4) * 0.5 + Math.sin(y * 0.067 + 1.3) * 0.5;
-      const value = Math.max(0, Math.min(255, maskData.data[offset] + wobble * 36));
+        Math.sin(x * 0.021 + Math.sin(y * 0.014) * 1.8) * 0.5 + Math.sin(y * 0.026 + 1.3) * 0.5;
+      // Only nudge the very edge of the bank; the body of the pool stays solid.
+      const edgeWeight = Math.max(0, Math.min(1, (current / 255 - 0.55) / 0.35));
+      const value = Math.max(0, Math.min(255, current + wobble * 26 * (1 - edgeWeight) + 26 * edgeWeight));
       maskData.data[offset] = value;
       maskData.data[offset + 1] = value;
       maskData.data[offset + 2] = value;
@@ -729,22 +788,30 @@ function createWaterSurface(map: MatchMap, waterTiles: { x: number; y: number }[
   const detail = createWaterDetail();
   const width = map.width * map.tileSize;
   const height = map.height * map.tileSize;
-  if (detail) detail.repeat.set(width / (map.tileSize * 9), height / (map.tileSize * 9));
+  if (detail) {
+    // Repeat in world units, not tile counts: one wave cell every ~3.5 tiles
+    // reads as ripples rather than as a scaled-up texture.
+    const repeats = width / (map.tileSize * 3.5);
+    detail.texture.repeat.set(repeats, repeats);
+    detail.normal.repeat.set(repeats, repeats);
+  }
 
   const geometry = new THREE.PlaneGeometry(width, height);
   geometry.rotateX(-Math.PI / 2);
   const water = new THREE.Mesh(
     geometry,
     new THREE.MeshStandardMaterial({
-      color: 0x1a4a52,
-      map: detail,
-      bumpMap: detail,
-      bumpScale: 0.014,
+      // Deep teal, near-opaque: the bed underneath already supplies the colour
+      // variation, so a translucent sheet only washes the whole pool out.
+      color: 0x0e3a40,
+      map: detail?.texture ?? null,
+      normalMap: detail?.normal ?? null,
+      normalScale: new THREE.Vector2(0.35, 0.35),
       alphaMap: maskTexture,
       transparent: true,
-      opacity: 0.96,
-      roughness: 0.24,
-      metalness: 0.18,
+      opacity: 0.94,
+      roughness: 0.16,
+      metalness: 0.35,
       depthWrite: false
     })
   );
@@ -778,43 +845,39 @@ function createWaterSurface(map: MatchMap, waterTiles: { x: number; y: number }[
     mesh,
     update: (dt: number) => {
       if (!detail) return;
-      detail.offset.x = (detail.offset.x + dt * 0.0028) % 1;
-      detail.offset.y = (detail.offset.y + dt * 0.0011) % 1;
+      // Two layers drifting at different rates would need two meshes; scrolling
+      // the pair in x and y at slightly different speeds gives the same sense
+      // of moving water for one draw call.
+      detail.texture.offset.x = (detail.texture.offset.x + dt * 0.012) % 1;
+      detail.texture.offset.y = (detail.texture.offset.y + dt * 0.007) % 1;
+      detail.normal.offset.set(detail.texture.offset.x, detail.texture.offset.y);
     }
   };
 }
 
-function createWaterDetail(): THREE.CanvasTexture | null {
+/**
+ * Upload the procedural water shading once and configure it for tiling.
+ *
+ * The pattern itself lives in waterTexture.ts: value noise warped by another
+ * noise field, which tiles seamlessly and has no lattice to see through.
+ */
+function createWaterDetail(): { texture: THREE.CanvasTexture; normal: THREE.CanvasTexture } | null {
   if (typeof document === "undefined") return null;
-  const size = 256;
-  const canvas = document.createElement("canvas");
-  canvas.width = size;
-  canvas.height = size;
-  const context = canvas.getContext("2d");
-  if (!context) return null;
-  context.fillStyle = "#ffffff";
-  context.fillRect(0, 0, size, size);
-
-  for (let band = 0; band < 34; band += 1) {
-    const baseY = (band + 0.5) * (size / 34);
-    context.strokeStyle = band % 3 === 0 ? "rgba(210, 240, 238, 0.24)" : "rgba(8, 44, 50, 0.18)";
-    context.lineWidth = band % 3 === 0 ? 1.2 : 0.8;
-    context.beginPath();
-    for (let x = 0; x <= size; x += 4) {
-      const y = baseY + Math.sin(x * 0.045 + band * 1.9) * 2.4 + Math.sin(x * 0.017 + band) * 1.2;
-      if (x === 0) context.moveTo(x, y);
-      else context.lineTo(x, y);
-    }
-    context.stroke();
-  }
-
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.RepeatWrapping;
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.minFilter = THREE.LinearMipmapLinearFilter;
-  texture.magFilter = THREE.LinearFilter;
-  return texture;
+  const canvases = buildWaterTextures();
+  const configure = (canvas: HTMLCanvasElement, srgb: boolean): THREE.CanvasTexture => {
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.wrapS = THREE.RepeatWrapping;
+    texture.wrapT = THREE.RepeatWrapping;
+    texture.minFilter = THREE.LinearMipmapLinearFilter;
+    texture.magFilter = THREE.LinearFilter;
+    // A normal map is geometry data, not colour, and must not be colour-managed.
+    texture.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    return texture;
+  };
+  return {
+    texture: configure(canvases.color, true),
+    normal: configure(canvases.normal, false)
+  };
 }
 
 function createShoreFoam(maskCanvas: HTMLCanvasElement, maskData: ImageData): THREE.CanvasTexture | null {

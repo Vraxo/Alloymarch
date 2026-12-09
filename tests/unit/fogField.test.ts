@@ -162,15 +162,19 @@ describe("steam fog field", () => {
       const field = createFogField(map);
       field.sync(view, 0.05);
       const first = stub.draws[stub.draws.length - 1];
-      for (let step = 0; step < 12; step += 1) field.sync(view, 0.05);
+      // Two seconds of drift: the cloud field moves slowly on purpose, so a
+      // couple of frames would only show a few levels of change.
+      for (let step = 0; step < 60; step += 1) field.sync(view, 1 / 30);
       const later = stub.draws[stub.draws.length - 1];
 
       // The bank has visibly changed.
       let changed = 0;
+      let total = 0;
       for (let offset = 0; offset < first.data.length; offset += 4) {
-        if (Math.abs(first.data[offset] - later.data[offset]) > 2) changed += 1;
+        total += 1;
+        if (Math.abs(first.data[offset] - later.data[offset]) > 1) changed += 1;
       }
-      expect(changed).toBeGreaterThan(first.width * first.height * 0.2);
+      expect(changed).toBeGreaterThan(total * 0.15);
 
       // But the hole is still a hole: nothing drifted over what is visible.
       expect(pixelAt(later, 20, 20)[3]).toBeLessThan(20);
@@ -276,6 +280,45 @@ describe("steam fog field", () => {
       for (let step = 0; step < 10; step += 1) field.sync(view, 0.05);
       // The context is fetched once for the canvas, not once per repaint.
       expect(create.mock.calls.length).toBeLessThanOrEqual(3);
+      field.dispose();
+    } finally {
+      stub.restored();
+    }
+  });
+
+  it("slows the repaint right down when the machine is under pressure", () => {
+    const stub = stubCanvas();
+    try {
+      const { map, view } = fogSnapshot();
+      const field = createFogField(map);
+      field.sync(view, 0.05);
+
+      // Normal cadence: a settled view still repaints, because the vapour
+      // drifts.
+      // 60 fps frames, which is where the throttle has to bite: a 50ms step is
+      // already longer than the slowest cadence, so it could not show anything.
+      const frame = 1 / 60;
+      const start = stub.draws.length;
+      for (let step = 0; step < 120; step += 1) field.sync(view, frame);
+      const normalRate = stub.draws.length - start;
+      expect(normalRate).toBeGreaterThan(12);
+
+      // Under pressure it must give the CPU back. This is the knob that stops
+      // the fog from eating the frame budget, and with it the simulation.
+      field.setThrottled(true);
+      const throttledStart = stub.draws.length;
+      for (let step = 0; step < 120; step += 1) field.sync(view, frame);
+      const throttledRate = stub.draws.length - throttledStart;
+      expect(throttledRate).toBeGreaterThan(0);
+      // At least a third of the work: the floor is deliberate (a bank drifting
+      // at 12 Hz still reads as vapour, one at 2 Hz reads as a slideshow).
+      expect(throttledRate * 3).toBeLessThan(normalRate * 2);
+
+      // ...and it recovers when the pressure passes.
+      field.setThrottled(false);
+      const recoveredStart = stub.draws.length;
+      for (let step = 0; step < 120; step += 1) field.sync(view, frame);
+      expect(stub.draws.length - recoveredStart).toBeGreaterThan(throttledRate);
       field.dispose();
     } finally {
       stub.restored();
