@@ -59,7 +59,7 @@ function webglAvailable(): boolean {
 }
 
 export class AttractMode {
-  private readonly host: HTMLElement;
+  private host: HTMLElement;
   private readonly onScene: ((name: string) => void) | undefined;
   private readonly reducedMotion: boolean;
   private match: Match | null = null;
@@ -94,6 +94,44 @@ export class AttractMode {
     window.addEventListener("resize", this.renderStill);
     this.lastFrame = performance.now();
     this.frameHandle = requestAnimationFrame(this.frame);
+  }
+
+  /** True once a scene exists, i.e. the expensive part has already been paid. */
+  get ready(): boolean {
+    return this.scene !== null;
+  }
+
+  /**
+   * Move the existing canvas into another host element. Screens are rebuilt on
+   * every navigation, so the backdrop is re-parented rather than rebuilt.
+   */
+  setHost(host: HTMLElement): void {
+    if (this.host === host) return;
+    this.host = host;
+    const canvas = this.scene?.renderer.domElement;
+    if (canvas && canvas.parentElement !== host) host.appendChild(canvas);
+    if (this.scene) this.scene.resize();
+  }
+
+  /** Pause the frame loop and simulation without giving up the scene. */
+  suspend(): void {
+    if (!this.frameHandle) return;
+    cancelAnimationFrame(this.frameHandle);
+    this.frameHandle = 0;
+    // Catch up rather than jumping the camera when frames resume.
+    this.lastFrame = performance.now();
+  }
+
+  resume(): void {
+    if (this.disposed || !this.scene || this.frameHandle) return;
+    this.lastFrame = performance.now();
+    this.frameHandle = requestAnimationFrame(this.frame);
+  }
+
+  /** Hook for the session: the scene is only rendered while a screen shows it. */
+  setHostActive(active: boolean): void {
+    if (active) this.resume();
+    else this.suspend();
   }
 
   destroy(): void {

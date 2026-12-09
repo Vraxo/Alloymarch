@@ -502,9 +502,9 @@ select:focus-visible {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 12px;
-  width: min(620px, 100%);
-  margin: 34px auto 0;
+  gap: 9px;
+  width: min(560px, 100%);
+  margin: 26px auto 0;
 }
 
 .home-actions .action-card {
@@ -512,9 +512,9 @@ select:focus-visible {
   display: flex;
   align-items: center;
   justify-content: flex-start;
-  gap: 18px;
-  min-height: 78px;
-  padding: 16px 56px 16px 22px;
+  gap: 14px;
+  min-height: 54px;
+  padding: 9px 44px 9px 16px;
   text-align: left;
   white-space: normal;
   overflow: hidden;
@@ -556,10 +556,10 @@ select:focus-visible {
 }
 
 .action-icon {
-  width: 40px;
-  height: 40px;
-  flex: 0 0 40px;
-  padding: 7px;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  padding: 5px;
   border: 1px solid currentColor;
   background: rgba(0, 0, 0, 0.18);
   color: var(--accent-bright);
@@ -583,7 +583,7 @@ select:focus-visible {
 
 .action-title {
   font-family: var(--font-body);
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 700;
   letter-spacing: 0.18em;
   transition: letter-spacing 0.22s ease, color 0.2s ease;
@@ -1339,6 +1339,39 @@ select.text-input {
    Manual
    ========================================================================== */
 
+.manual-tabs {
+  display: flex;
+  gap: 6px;
+  width: 100%;
+  max-width: 1240px;
+  margin: 0 auto 14px;
+}
+
+.manual-tab {
+  flex: 0 0 auto;
+  padding: 9px 22px;
+  border: 1px solid rgba(232, 226, 214, 0.16);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.03), rgba(0, 0, 0, 0.12));
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.18em;
+  color: var(--muted);
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.manual-tab:hover {
+  color: var(--text);
+  border-color: rgba(240, 138, 72, 0.4);
+}
+
+.manual-tab.active {
+  color: #ffe1bf;
+  border-color: rgba(240, 138, 72, 0.62);
+  background: rgba(240, 138, 72, 0.12);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+
 .manual-layout {
   max-width: 1240px;
   width: 100%;
@@ -1347,21 +1380,161 @@ select.text-input {
   gap: 18px;
 }
 
+.manual-page {
+  display: grid;
+  gap: 18px;
+}
+
+.manual-page[hidden] {
+  display: none;
+}
+
 .manual-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-  gap: 14px;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 12px;
 }
 
 .manual-card {
-  padding: 18px 20px;
+  padding: 15px 17px;
 }
 
-.manual-copy {
-  margin: 0;
-  font-size: 12.5px;
-  line-height: 1.65;
+.manual-bullets {
+  margin: 10px 0 0;
+  padding-left: 15px;
+  display: grid;
+  gap: 5px;
+}
+
+.manual-bullets li {
+  font-size: 12px;
+  line-height: 1.45;
   color: #c3bbac;
+}
+
+.manual-bullets li::marker {
+  color: rgba(240, 138, 72, 0.75);
+}
+
+/* ---- roster turntables ---- */
+
+.showcase-board {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.showcase-board .showcase-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.showcase-group {
+  position: relative;
+  z-index: 1;
+  padding: 20px 22px 22px;
+  background: transparent;
+  border-color: rgba(232, 226, 214, 0.14);
+}
+
+.showcase-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.showcase-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 12px;
+}
+
+.showcase-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid rgba(232, 226, 214, 0.13);
+  background: linear-gradient(180deg, rgba(20, 24, 26, 0.72), rgba(10, 12, 13, 0.8));
+  overflow: hidden;
+  pointer-events: auto;
+  transition: border-color 0.18s ease, transform 0.18s ease;
+}
+
+.showcase-card:hover {
+  border-color: rgba(240, 138, 72, 0.5);
+  transform: translateY(-2px);
+}
+
+.showcase-stage {
+  position: relative;
+  height: 132px;
+  background:
+    radial-gradient(circle at 50% 78%, rgba(240, 138, 72, 0.1), transparent 62%),
+    linear-gradient(180deg, rgba(38, 44, 48, 0.5), rgba(12, 15, 16, 0.2));
+}
+
+.showcase-info {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px 12px;
+  border-top: 1px solid rgba(232, 226, 214, 0.08);
+}
+
+.showcase-name-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.showcase-name {
+  font-family: var(--font-body);
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  color: #f0e8da;
+}
+
+.showcase-cost {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--amber);
+}
+
+.showcase-blurb {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.showcase-meta {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  color: rgba(200, 192, 178, 0.65);
+}
+
+/* The board is one canvas behind the whole roster page. */
+.manual-page[data-page="roster"] {
+  position: relative;
+}
+
+/* ---- controls ---- */
+
+.controls-group + .controls-group {
+  margin-top: 16px;
+}
+
+.controls-group-title {
+  margin: 0 0 6px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.18em;
+  color: var(--amber);
 }
 
 .controls-panel {
@@ -2953,43 +3126,13 @@ select.text-input {
    Live field manual
    ========================================================================== */
 
-.manual-layout {
-  grid-template-columns: minmax(0, 1.25fr) minmax(340px, 0.75fr);
-  align-items: start;
-}
-
 .manual-live {
-  grid-column: 1;
-  grid-row: 1 / span 3;
-  position: sticky;
-  top: 0;
-  align-self: start;
   padding: 0;
   overflow: hidden;
 }
 
-.manual-grid,
-.manual-roster,
-.controls-panel {
-  grid-column: 2;
-  min-width: 0;
-}
-
 .manual-grid {
-  grid-row: 1;
-  grid-template-columns: 1fr;
-}
-
-.manual-roster {
-  grid-row: 2;
-}
-
-.controls-panel {
-  grid-row: 3;
-}
-
-.manual-roster-columns {
-  grid-template-columns: 1fr;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
 }
 
 .manual-live-head {
@@ -3108,82 +3251,26 @@ select.text-input {
   opacity: 0.72;
 }
 
-.manual-roster {
-  padding: 20px 22px;
-}
+/* ---- roster responsive ---- */
 
-.manual-roster-columns {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 28px;
-}
+@media (max-width: 700px) {
+  .showcase-grid {
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  }
 
-.manual-roster-title {
-  margin: 14px 0 8px;
-  font-family: var(--font-mono);
-  font-size: 10px;
-  letter-spacing: 0.18em;
-  color: var(--amber);
-}
-
-.manual-roster-row {
-  display: grid;
-  grid-template-columns: minmax(100px, 0.8fr) 58px minmax(0, 2.2fr);
-  gap: 10px;
-  align-items: baseline;
-  padding: 7px 0;
-  border-bottom: 1px dashed rgba(255, 255, 255, 0.055);
-}
-
-.manual-roster-name {
-  font-family: var(--font-body);
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--text);
-}
-
-.manual-roster-cost {
-  font-family: var(--font-mono);
-  font-size: 9px;
-  color: var(--amber);
-}
-
-.manual-roster-copy {
-  font-size: 10.5px;
-  line-height: 1.4;
-  color: var(--muted);
+  .showcase-stage {
+    height: 104px;
+  }
 }
 
 @media (max-width: 1000px) {
-  .manual-layout {
-    grid-template-columns: 1fr;
-  }
-
-  .manual-live {
-    grid-column: 1;
-    grid-row: auto;
-    position: static;
-  }
-
-  .manual-grid,
-  .manual-roster,
-  .controls-panel {
-    grid-column: 1;
-    grid-row: auto;
-  }
-
   .manual-grid {
-    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  }
-
-  .manual-roster-columns {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
   }
 }
 
 @media (max-width: 900px) {
-  .settings-page,
-  .manual-roster-columns {
+  .settings-page {
     grid-template-columns: 1fr;
   }
 

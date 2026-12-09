@@ -8,12 +8,14 @@ import { clear, el } from "./dom";
 import { uiIcon, type UiIconKey } from "./uiIcons";
 import { mapPreviewMarkup } from "./mapPreview";
 import { AttractMode } from "./attractMode";
+import { attractSession } from "./attractSession";
 import { readRuntimeConfig } from "./runtimeConfig";
 import { MenuMusic, UiAudio, type UiSound } from "./uiAudio";
 import { loadAudioSettings, saveAudioSettings, type AudioSettings } from "../audio/audioSettings";
 import { loadMouseScheme, mouseButtonLabels, saveMouseScheme } from "./controlSettings";
 import { isFullscreen, toggleFullscreen } from "./fullscreen";
 import { MANUAL_SCENARIOS, ManualDemo, type ManualScenario } from "./manualDemo";
+import { ShowcaseBoard, type ShowcaseSpec } from "./modelShowcase";
 import { UNIT_DEFINITIONS } from "../content/units";
 import { BUILDABLE_BUILDINGS, BUILDING_DEFINITIONS } from "../content/buildings";
 
@@ -38,6 +40,69 @@ function sanitizeUsername(raw: string): string {
     .slice(0, USERNAME_LIMIT);
 }
 
+/**
+ * Field manual doctrine, one card per demonstration. Deliberately terse: a
+ * handful of scannable lines, with the live panel above carrying the detail.
+ */
+const DOCTRINE: Record<ManualScenario, string[]> = {
+  objective: [
+    "Destroy every enemy structure to win.",
+    "Lose all of yours and you are eliminated, even with vehicles alive.",
+    "Banked vehicles cannot hold ground on their own."
+  ],
+  economy: [
+    "Credits arrive continuously, not in batches.",
+    "Extractors must sit on a resource pool and can be upgraded twice.",
+    "Fabricators can go anywhere for a small trickle.",
+    "Sites stay blue and intangible until an engineer starts work."
+  ],
+  construction: [
+    "Select an engineer, pick a structure, then place it.",
+    "Each extra engineer speeds the build; beams converge on the target.",
+    "Shift-click to queue work; a plain order drops the queue.",
+    "Unfinished sites can be assisted or cancelled for a refund."
+  ],
+  repair: [
+    "Engineers repair friendly structures and units.",
+    "Repair beams are green and thinner than build beams.",
+    "Repair Bays heal nearby allies automatically."
+  ],
+  combat: [
+    "Weapons trade differently against light, heavy, building and air armour.",
+    "Tanks fire on the move; artillery must stop.",
+    "Laser tanks ignore interception.",
+    "Laser defence shoots down shells and missiles."
+  ],
+  air: [
+    "Aircraft ignore terrain completely.",
+    "Gunships strafe ground, interceptors hunt air, bombers break structures.",
+    "AA batteries cannot hit ground; interceptors cannot hit tanks.",
+    "Missile vehicles answer all three."
+  ],
+  fog: [
+    "Line of sight clears only around your own units.",
+    "Explored ground stays dim and remembered.",
+    "Basic fog never re-fogs; no-fog is for spectating."
+  ],
+  online: [
+    "Quick match pairs you; private rooms share a six-character code.",
+    "The server validates every order before it lands.",
+    "Snapshots are filtered per team, so the wire cannot leak the enemy.",
+    "Your seat is held for 75 seconds after a disconnect."
+  ]
+};
+
+const DOCTRINE_ICONS: Record<ManualScenario, UiIconKey> = {
+  objective: "flag",
+  economy: "coin",
+  construction: "wrench",
+  repair: "shield",
+  combat: "crosshair",
+  air: "plane",
+  fog: "eye",
+  online: "multiplayer"
+};
+
 const DIFFICULTIES: { id: BotDifficulty; name: string; blurb: string }[] = [
   { id: "easy", name: "RECRUIT", blurb: "Slow build-up, small waves, forgiving economy." },
   { id: "normal", name: "MARSHAL", blurb: "Balanced expansion, timed armoured pushes." },
@@ -55,7 +120,6 @@ export class App {
   private screen: HTMLElement | null = null;
   private screenName: ScreenName = "home";
   private battle: BattleController | null = null;
-  private attract: AttractMode | null = null;
   private manualDemo: ManualDemo | null = null;
   private readonly uiAudio: UiAudio;
   private readonly menuMusic: MenuMusic;
@@ -103,15 +167,20 @@ export class App {
     this.uiAudio.play(sound);
   };
 
+  /**
+   * Park the menu backdrop rather than destroying it. Rebuilding it means a
+   * fresh WebGL context, a fresh map and a 52-second simulation warm-up — the
+   * freeze seen when moving between Settings, the manual and Command.
+   */
   private teardownAttract(): void {
-    this.attract?.destroy();
-    this.attract = null;
+    attractSession.park();
   }
 
   /* ---------------- screen plumbing ---------------- */
 
   private mountScreen(name: ScreenName): HTMLElement {
-    this.teardownAttract();
+    if (name === "battle") attractSession.release();
+    else this.teardownAttract();
     // The menu score belongs to the whole out-of-battle shell, not just the
     // title screen. Keep it playing while the commander visits setup, the
     // lobby, settings or the manual; only an actual match stops it.
@@ -156,9 +225,13 @@ export class App {
     feed.append(feedDot, feedText);
     background.append(attractHost, el("div", "home-attract-shade"), el("div", "home-scan"), feed);
     screen.appendChild(background);
-    this.attract = new AttractMode(attractHost, (name) => {
-      feedText.textContent = `LIVE SIMULATION · ${name.toUpperCase()}`;
-    });
+    attractSession.attach(
+      () =>
+        new AttractMode(attractHost, (name) => {
+          feedText.textContent = `LIVE SIMULATION · ${name.toUpperCase()}`;
+        })
+    );
+    attractSession.bindHost(attractHost);
 
     const main = el("main", "home-main");
     const hero = el("section", "home-hero");
@@ -804,7 +877,8 @@ export class App {
   }
 
   private mountBattle(config: BattleConfig): void {
-    this.teardownAttract();
+    // A real match needs the GPU context; the backdrop gives it up here only.
+    attractSession.release();
     this.menuMusic.stop();
     if (this.battle) {
       this.battle.stop();
@@ -842,8 +916,52 @@ export class App {
   showManual(): void {
     const screen = this.mountScreen("manual");
     screen.appendChild(this.pageHeader("FIELD MANUAL", "Doctrine and live demonstrations", () => this.showHome()));
-    const layout = el("div", "manual-layout");
 
+    // The manual is three pages rather than one long scroll: a demonstration,
+    // a browsable roster, and a control ledger. Each tab is short enough to read
+    // and a visitor can go straight to the one they care about.
+    const tabsBar = el("div", "manual-tabs");
+    type ManualTab = "doctrine" | "roster" | "controls";
+    const pages = new Map<ManualTab, HTMLElement>();
+    const tabButtons = new Map<ManualTab, HTMLButtonElement>();
+    const layout = el("div", "manual-layout");
+    screen.append(tabsBar, layout);
+
+    const setTab = (tab: ManualTab): void => {
+      for (const [id, page] of pages) page.hidden = id !== tab;
+      for (const [id, button] of tabButtons) {
+        button.classList.toggle("active", id === tab);
+        button.setAttribute("aria-pressed", String(id === tab));
+      }
+      if (tab === "roster") roster.resize();
+    };
+    const addTab = (id: ManualTab, label: string, build: (page: HTMLElement) => void): HTMLElement => {
+      const button = el("button", "manual-tab", label);
+      button.type = "button";
+      button.dataset.tab = id;
+      button.addEventListener("click", () => setTab(id));
+      tabsBar.appendChild(button);
+      tabButtons.set(id, button);
+      const page = el("div", "manual-page");
+      page.dataset.page = id;
+      layout.appendChild(page);
+      pages.set(id, page);
+      build(page);
+      return page;
+    };
+
+    /* ---------------- doctrine ---------------- */
+    let roster!: { resize: () => void };
+    addTab("doctrine", "DOCTRINE", (page) => this.buildDoctrinePage(page));
+    addTab("roster", "ROSTER", (page) => {
+      roster = this.buildRosterPage(page);
+    });
+    addTab("controls", "CONTROLS", (page) => this.buildControlsPage(page));
+    setTab("doctrine");
+  }
+
+  /** Live demonstrations plus the short doctrine bullets. */
+  private buildDoctrinePage(page: HTMLElement): void {
     const live = el("section", "panel manual-live");
     const liveHead = el("div", "manual-live-head");
     const liveTag = iconLabel("panel-tag with-icon", "crosshair", "LIVE FIELD SIMULATION");
@@ -856,8 +974,6 @@ export class App {
     const stageTitle = el("strong", "manual-live-title", MANUAL_SCENARIOS[0].title);
     const stageCopy = el("span", "manual-live-copy", MANUAL_SCENARIOS[0].caption);
     stageCaption.append(stageTitle, stageCopy);
-    stage.append(canvasHost, stageCaption);
-    live.append(liveHead, stage);
 
     const tabs = el("div", "manual-live-tabs");
     const tabButtons = new Map<ManualScenario, HTMLButtonElement>();
@@ -870,151 +986,157 @@ export class App {
       tabButtons.set(info.id, tab);
       tabs.appendChild(tab);
     }
-    live.appendChild(tabs);
-    layout.appendChild(live);
-
-    const scenarios: Record<string, ManualScenario> = {
-      OBJECTIVE: "objective",
-      ECONOMY: "economy",
-      CONSTRUCTION: "construction",
-      "FIELD REPAIR": "repair",
-      COMBAT: "combat",
-      AIR: "air",
-      "FOG OF WAR": "fog",
-      "ONLINE PLAY": "online"
-    };
-
-    const sections: { title: string; icon: UiIconKey; body: string }[] = [
-      {
-        title: "OBJECTIVE",
-        icon: "flag",
-        body: "Destroy every enemy structure. Losing all of your own structures eliminates you from the match, even if vehicles survive. The live example above sends a real combined-arms group against an enemy outpost."
-      },
-      {
-        title: "ECONOMY",
-        icon: "coin",
-        body: "Credits arrive continuously. The Command Center generates base income; Extractors must sit on dark resource pools and can be upgraded twice; Fabricators can be built anywhere for a small trickle. Every income source and price below is read from the same simulation table used in a match."
-      },
-      {
-        title: "CONSTRUCTION",
-        icon: "wrench",
-        body: "Select engineers (Builders or Combat Engineers), choose a structure from the command card, then place it. Multiple engineers speed construction. A paid site waits as a blue wireframe blueprint: enemies cannot see, collide with or attack it until an engineer arrives and starts projecting beams — only then does it become a real construction site with a health bar. Shift-place or Shift-click to queue work after the current job; a plain job abandons the current work and clears the queue, and moving the engineer abandons everything. Right-click an unfinished site to assist; left-click a queued unit to refund it. Three thin projection beams show each engineer working, and they always converge on the actual target."
-      },
-      {
-        title: "FIELD REPAIR",
-        icon: "shield",
-        body: "Builders and Combat Engineers repair friendly structures and units. Right-click a damaged friendly unit to send every selected engineer; Repair Bays project their own green aura over nearby allies. Engineer repair uses the same three beams as construction, but green and thinner, so the work reads instantly on a crowded battlefield."
-      },
-      {
-        title: "COMBAT",
-        icon: "crosshair",
-        body: "Weapons trade differently against light, heavy, building and air armour. Tanks keep firing while repositioning; artillery is the deliberate exception and must stop to reload. Laser tanks ignore interception, while laser defence shoots down shells and missiles. Line units acquire targets inside weapon range independently."
-      },
-      {
-        title: "AIR",
-        icon: "plane",
-        body: "Aircraft ignore terrain. Gunships strafe ground, interceptors hunt aircraft, bombers flatten structures, and missile vehicles are the dedicated answer to all three. Air units still respect weapon target classes: flak cannot hit ground, and an interceptor cannot attack a tank."
-      },
-      {
-        title: "FOG OF WAR",
-        icon: "eye",
-        body: "Each match carries its own fog mode. LINE OF SIGHT clears only around your units and remembers last-known structures. BASIC keeps explored ground clear forever, including enemy movement. NO FOG shows the whole battlefield and is intended for spectating."
-      },
-      {
-        title: "ONLINE PLAY",
-        icon: "multiplayer",
-        body: "Quick match pairs you with another player. Private rooms share a six-character invite code. The server validates every order, broadcasts fog-filtered snapshots and holds your seat for 75 seconds after a disconnect. The live panel uses the same command, production and combat rules without a server."
-      }
-    ];
+    stage.append(canvasHost, stageCaption);
+    live.append(liveHead, stage, tabs);
+    page.appendChild(live);
 
     const grid = el("div", "manual-grid");
-    for (const section of sections) {
-      const scenario = scenarios[section.title];
-      const card = el("button", `panel manual-card manual-scenario${scenario === "objective" ? " active" : ""}`);
+    for (const info of MANUAL_SCENARIOS) {
+      const card = el("button", `panel manual-card manual-scenario${info.id === "objective" ? " active" : ""}`);
       card.type = "button";
-      card.dataset.scenario = scenario;
-      card.setAttribute("aria-pressed", String(scenario === "objective"));
-      card.append(iconLabel("panel-tag with-icon", section.icon, section.title), el("p", "manual-copy", section.body));
-      const liveBadge = el("span", "manual-live-badge", "▶ LIVE");
-      card.appendChild(liveBadge);
+      card.dataset.scenario = info.id;
+      card.setAttribute("aria-pressed", String(info.id === "objective"));
+      const bullets = el("ul", "manual-bullets");
+      for (const line of DOCTRINE[info.id]) bullets.appendChild(el("li", "", line));
+      card.append(iconLabel("panel-tag with-icon", DOCTRINE_ICONS[info.id], info.title), bullets);
       card.addEventListener("click", () => {
-        const info = MANUAL_SCENARIOS.find((entry) => entry.id === scenario) ?? MANUAL_SCENARIOS[0];
         this.selectManualScenario(info, tabButtons, stageTitle, stageCopy);
+        live.scrollIntoView({ behavior: "smooth", block: "start" });
       });
       grid.appendChild(card);
     }
-    layout.appendChild(grid);
+    page.appendChild(grid);
 
-    const roster = el("section", "panel manual-roster");
-    roster.append(iconLabel("panel-tag with-icon", "chip", "COMPLETE ROSTER"));
-    const rosterColumns = el("div", "manual-roster-columns");
-    const unitColumn = el("div", "manual-roster-column");
-    unitColumn.append(el("h3", "manual-roster-title", "UNITS"));
-    for (const unit of Object.values(UNIT_DEFINITIONS)) {
-      const row = el("div", "manual-roster-row");
-      row.append(
-        el("span", "manual-roster-name", unit.name),
-        el("span", "manual-roster-cost", `$${unit.cost.toLocaleString("en-US")}`),
-        el("span", "manual-roster-copy", unit.description)
-      );
-      unitColumn.appendChild(row);
-    }
-    const buildingColumn = el("div", "manual-roster-column");
-    buildingColumn.append(el("h3", "manual-roster-title", "STRUCTURES"));
-    for (const kind of BUILDABLE_BUILDINGS) {
-      const building = BUILDING_DEFINITIONS[kind];
-      const row = el("div", "manual-roster-row");
-      row.append(
-        el("span", "manual-roster-name", building.name),
-        el("span", "manual-roster-cost", `$${building.cost.toLocaleString("en-US")}`),
-        el("span", "manual-roster-copy", building.description)
-      );
-      buildingColumn.appendChild(row);
-    }
-    rosterColumns.append(unitColumn, buildingColumn);
-    roster.appendChild(rosterColumns);
-    layout.appendChild(roster);
-
-    const controls = el("section", "panel controls-panel");
-    controls.append(iconLabel("panel-tag with-icon", "crosshair", "CONTROLS"));
-    const mouse = mouseButtonLabels(loadMouseScheme());
-    const rows: [string, string][] = [
-      [`${mouse.select} / drag`, "Select friendly assets · click an enemy to inspect · drag to box-select"],
-      [`Double ${mouse.select.toLowerCase()}`, "Select every on-screen unit of that kind"],
-      [`${mouse.order} (engineer)`, "Assist construction · repair a friendly structure or unit"],
-      ["Shift + engineer job", "Queue build / assist / repair behind the current job"],
-      [`${mouse.order} (factory)`, "Set the destination for newly produced units"],
-      [mouse.order, "Move · attack · assist construction · repair · set rally"],
-      [`Double ${mouse.order.toLowerCase()} / A`, "Attack-move"],
-      ["S / H", "Stop / hold position"],
-      ["Ctrl/Alt + 1-9", "Assign control group"],
-      ["1-9", "Recall group (double-tap to centre)"],
-      ["Arrow keys / middle drag", "Pan camera"],
-      ["Screen-edge scroll", "Optional: enable under Settings"],
-      ["Mouse wheel", "Zoom"],
-      ["F / Space", "Focus Command Center / last alert"],
-      ["Alt+Enter", "Toggle fullscreen"],
-      ["Esc", "Open the field pause menu — cancels an armed placement or attack-move first"],
-      ["P / M", "Pause menu / mute battle SFX"]
-    ];
-    const table = el("div", "controls-table");
-    for (const [key, action] of rows) {
-      const row = el("div", "controls-row");
-      row.append(el("span", "controls-key", key), el("span", "controls-action", action));
-      table.appendChild(row);
-    }
-    controls.appendChild(table);
-    layout.appendChild(controls);
-    screen.appendChild(layout);
-
+    stageTitle.textContent = MANUAL_SCENARIOS[0].title;
+    stageCopy.textContent = MANUAL_SCENARIOS[0].caption;
     this.manualDemo?.destroy();
     this.manualDemo = new ManualDemo(canvasHost, (info) => {
       stageTitle.textContent = info.title;
       stageCopy.textContent = info.caption;
       liveStatus.textContent = `LIVE · ${info.title} · REAL SIMULATION`;
     });
-    stageTitle.textContent = MANUAL_SCENARIOS[0].title;
-    stageCopy.textContent = MANUAL_SCENARIOS[0].caption;
+  }
+
+  /** Every unit and structure, each on a live turntable. */
+  private buildRosterPage(page: HTMLElement): { resize: () => void } {
+    const boardHost = el("div", "showcase-board");
+    const board = new ShowcaseBoard(boardHost);
+    const groups: { title: string; icon: UiIconKey; specs: { spec: ShowcaseSpec; name: string; cost: number; blurb: string; meta: string }[] }[] = [
+      {
+        title: "UNITS",
+        icon: "chip",
+        specs: Object.values(UNIT_DEFINITIONS).map((unit) => ({
+          spec: { type: "unit", kind: unit.kind } as ShowcaseSpec,
+          name: unit.name,
+          cost: unit.cost,
+          blurb: unit.description,
+          meta: `${unit.hp} HP · ${Math.round(unit.speed)} speed`
+        }))
+      },
+      {
+        title: "STRUCTURES",
+        icon: "chip",
+        specs: BUILDABLE_BUILDINGS.map((kind) => {
+          const building = BUILDING_DEFINITIONS[kind];
+          return {
+            spec: { type: "building", kind } as ShowcaseSpec,
+            name: building.name,
+            cost: building.cost,
+            blurb: building.description,
+            meta: `${building.levels[0].hp} HP · ${building.footprint.w}×${building.footprint.h}`
+          };
+        })
+      }
+    ];
+
+    for (const group of groups) {
+      const section = el("section", "panel showcase-group");
+      const head = el("div", "showcase-group-head");
+      head.append(iconLabel("panel-tag with-icon", group.icon, group.title));
+      section.appendChild(head);
+      const grid = el("div", "showcase-grid");
+      for (const entry of group.specs) {
+        const card = el("article", "showcase-card");
+        const stage = el("div", "showcase-stage");
+        const info = el("div", "showcase-info");
+        const top = el("div", "showcase-name-row");
+        top.append(el("span", "showcase-name", entry.name), el("span", "showcase-cost", `$${entry.cost.toLocaleString("en-US")}`));
+        info.append(top, el("p", "showcase-blurb", entry.blurb), el("span", "showcase-meta", entry.meta));
+        card.append(stage, info);
+        grid.appendChild(card);
+        board.add(stage, entry.spec, 0);
+      }
+      section.appendChild(grid);
+      page.appendChild(section);
+    }
+
+    page.appendChild(boardHost);
+    // Poll once per frame while the page is on screen to keep in sync with
+    // layout changes; the board only reads rects, so this is cheap.
+    const interval = window.setInterval(() => {
+      if (!page.isConnected) {
+        window.clearInterval(interval);
+        board.destroy();
+        return;
+      }
+      board.resize();
+    }, 400);
+    return {
+      resize: () => board.resize()
+    };
+  }
+
+  private buildControlsPage(page: HTMLElement): void {
+    const controls = el("section", "panel controls-panel");
+    controls.append(iconLabel("panel-tag with-icon", "crosshair", "CONTROLS"));
+    const mouse = mouseButtonLabels(loadMouseScheme());
+    const groups: { title: string; rows: [string, string][] }[] = [
+      {
+        title: "SELECTION",
+        rows: [
+          [`${mouse.select} / drag`, "Select friendly assets · click an enemy to inspect · drag to box-select"],
+          [`Double ${mouse.select.toLowerCase()}`, "Select every on-screen unit of that kind"],
+          ["1-9", "Recall a control group (double-tap to centre)"],
+          ["Ctrl/Alt + 1-9", "Assign a control group"]
+        ]
+      },
+      {
+        title: "ORDERS",
+        rows: [
+          [mouse.order, "Move · attack · assist construction · repair · set rally"],
+          [`Double ${mouse.order.toLowerCase()} / A`, "Attack-move"],
+          [`${mouse.order} (engineer)`, "Assist construction · repair a friendly structure or unit"],
+          ["Shift + engineer job", "Queue build / assist / repair behind the current job"],
+          [`${mouse.order} (factory)`, "Set the destination for newly produced units"],
+          ["S / H", "Stop / hold position"]
+        ]
+      },
+      {
+        title: "CAMERA & FIELD",
+        rows: [
+          ["Arrow keys / middle drag", "Pan camera"],
+          ["Mouse wheel", "Zoom"],
+          ["Screen-edge scroll", "Optional: enable under Settings"],
+          ["F / Space", "Focus Command Center / last alert"],
+          ["Esc", "Open the field pause menu — cancels an armed placement or attack-move first"],
+          ["P / M", "Pause menu / mute battle SFX"],
+          ["Alt+Enter", "Toggle fullscreen"]
+        ]
+      }
+    ];
+    for (const group of groups) {
+      const body = el("div", "controls-group");
+      body.append(el("h3", "controls-group-title", group.title));
+      const table = el("div", "controls-table");
+      for (const [key, action] of group.rows) {
+        const row = el("div", "controls-row");
+        row.append(el("span", "controls-key", key), el("span", "controls-action", action));
+        table.appendChild(row);
+      }
+      body.appendChild(table);
+      controls.appendChild(body);
+    }
+    page.appendChild(controls);
   }
 
   private selectManualScenario(

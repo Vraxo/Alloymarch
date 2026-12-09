@@ -204,7 +204,17 @@ export function destroyEntity(ctx: SimContext, target: EntityState, source: Enti
     y: target.y
   });
 
-  addEffect(ctx, target.category === "building" ? "explosion" : "death", target.x, target.y, target.radius * 1.6, target.team);
+  // Vehicles get a real blast too, sized down from a structure's, plus the
+  // smaller "death" puff that lingers in the debris.
+  addEffect(
+    ctx,
+    "explosion",
+    target.x,
+    target.y,
+    target.radius * (target.category === "building" ? 1.6 : 1.15),
+    target.team
+  );
+  addEffect(ctx, "death", target.x, target.y, target.radius * 1.6, target.team);
   if (target.category === "unit") {
     // Burnt-out hull stays where the vehicle died. It is a pure visual: no
     // collision, no targeting, no simulation state.
