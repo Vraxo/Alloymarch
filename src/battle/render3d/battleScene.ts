@@ -16,6 +16,7 @@ import type {
 import { isPlannedStructure } from "../../game/construction";
 import { buildingTileAnchor } from "../../game/placement";
 import { createBattleCamera, placeBattleCamera, resizeBattleCamera } from "./camera";
+import { resolveQuality, type QualitySettings, type QualityTier } from "../quality";
 import { createTerrain, type TerrainView } from "./terrain";
 import {
   applyBuildingLevelVisuals,
@@ -139,6 +140,8 @@ export class BattleScene {
   readonly scene = new THREE.Scene();
   readonly camera: THREE.OrthographicCamera;
   readonly renderer: THREE.WebGLRenderer;
+  /** The tier this scene was built with; the host may step it down live. */
+  quality: QualitySettings;
   readonly viewHeight = 1080;
 
   private readonly container: HTMLElement;
@@ -218,30 +221,41 @@ export class BattleScene {
   private ghostValid = false;
   private pointerWorld: Vec2 | null = null;
   private resizeObserver: ResizeObserver | null = null;
+  private sunLight: THREE.DirectionalLight | null = null;
   private disposed = false;
 
-  constructor(container: HTMLElement, map: MatchMap, team: TeamId) {
+  constructor(container: HTMLElement, map: MatchMap, team: TeamId, quality?: QualityTier) {
     this.container = container;
     this.map = map;
     this.team = team;
     this.palette = TEAM_PALETTES[team];
+    this.quality = resolveQuality(quality);
 
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: this.quality.antialias,
+      powerPreference: "high-performance"
+    });
+    // Cap the pixel ratio: on a phone the device ratio can be 3, which triples
+    // the pixels the GPU has to shade for every single frame.
+    this.renderer.setPixelRatio(this.quality.pixelRatio);
     this.renderer.setSize(container.clientWidth, container.clientHeight);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     // Lift the exposure: the battlefield was reading almost black at the
     // default camera height, which buried the unit silhouettes.
     this.renderer.toneMappingExposure = 1.32;
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.enabled = this.quality.shadows;
+    this.renderer.shadowMap.type = this.quality.softShadows ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
     this.renderer.domElement.className = "battle-canvas";
     container.appendChild(this.renderer.domElement);
 
     // Daylight sky rather than a near-black void, and fog that only reaches in
     // at the map edges so the terrain keeps its colour.
     this.scene.background = new THREE.Color(0x1b242a);
-    this.scene.fog = new THREE.Fog(0x1b242a, 3600, 7000);
+    this.scene.fog = new THREE.Fog(
+      0x1b242a,
+      3600,
+      this.quality.viewDistance
+    );
 
     const aspect = Math.max(0.2, container.clientWidth / Math.max(1, container.clientHeight));
     this.camera = createBattleCamera(this.viewHeight, aspect);
@@ -260,8 +274,10 @@ export class BattleScene {
     const mapHeight = map.height * map.tileSize;
     sun.position.set(mapWidth / 2 - 900, 1500, mapHeight / 2 + 700);
     sun.target.position.set(mapWidth / 2, 0, mapHeight / 2);
-    sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
+    // The shadow rig follows the quality tier: a phone gets no shadow pass at
+    // all, and a mid-range device gets a quarter-size map.
+    sun.castShadow = this.quality.shadows;
+    sun.shadow.mapSize.set(this.quality.shadowMapSize, this.quality.shadowMapSize);
     sun.shadow.camera.left = -2600;
     sun.shadow.camera.right = 2600;
     sun.shadow.camera.top = 2600;
@@ -275,6 +291,7 @@ export class BattleScene {
     const rim = new THREE.DirectionalLight(0x8fb0d4, 0.72);
     rim.position.set(800, 700, -900);
     this.scene.add(rim);
+    this.sunLight = sun;
 
     this.terrain = createTerrain(map);
     this.scene.add(this.terrain.group);
@@ -351,6 +368,26 @@ export class BattleScene {
 
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(container);
+  }
+
+  /**
+   * Step the renderer down (or up) without rebuilding the scene. Used by the
+   * frame-budget watcher when a device cannot hold the current settings.
+   */
+  applyQuality(tier: QualityTier): void {
+    this.quality = resolveQuality(tier);
+    this.renderer.setPixelRatio(this.quality.pixelRatio);
+    this.renderer.shadowMap.enabled = this.quality.shadows;
+    this.renderer.shadowMap.type = this.quality.softShadows ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+    if (this.sunLight) {
+      this.sunLight.castShadow = this.quality.shadows;
+      this.sunLight.shadow.mapSize.set(this.quality.shadowMapSize, this.quality.shadowMapSize);
+      // A resized shadow map needs a fresh target on the next frame.
+      this.sunLight.shadow.map?.dispose();
+      this.sunLight.shadow.map = null;
+    }
+    if (this.scene.fog instanceof THREE.Fog) this.scene.fog.far = this.quality.viewDistance;
+    this.resize();
   }
 
   resize(): void {

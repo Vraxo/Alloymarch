@@ -1,18 +1,32 @@
 import { DEFAULT_FOG_MODE, FOG_MODES, normalizeFogMode, type FogMode } from "../game/fog";
 import { MAP_PRESETS } from "../game/map";
 import type { BotDifficulty } from "../game/types";
-import { BattleController, type BattleConfig, type LocalBattleConfig } from "../battle/battleController";
+import {
+  BattleController,
+  type BattleConfig,
+  type LocalBattleConfig,
+  type LocalRosterEntry
+} from "../battle/battleController";
 import { OnlineClient, type ConnectionState } from "../multiplayer/onlineClient";
+import type { LobbyPlayerInfo, RoomInfo } from "../multiplayer/protocol";
 import type { MatchStartInfo } from "../multiplayer/protocol";
 import { clear, el } from "./dom";
 import { uiIcon, type UiIconKey } from "./uiIcons";
 import { mapPreviewMarkup } from "./mapPreview";
 import { AttractMode } from "./attractMode";
 import { attractSession } from "./attractSession";
-import { readRuntimeConfig } from "./runtimeConfig";
+import { readRuntimeConfig, type BuildEnvironment, type RuntimeConfig } from "./runtimeConfig";
 import { MenuMusic, UiAudio, type UiSound } from "./uiAudio";
 import { loadAudioSettings, saveAudioSettings, type AudioSettings } from "../audio/audioSettings";
 import { loadMouseScheme, mouseButtonLabels, saveMouseScheme } from "./controlSettings";
+import { DIFFICULTIES } from "./difficulties";
+import {
+  createDeploymentBoard,
+  deploymentProblem,
+  describeSeats,
+  refreshDeploymentBoard,
+  type DeploymentSeat
+} from "./deploymentBoard";
 import { isFullscreen, toggleFullscreen } from "./fullscreen";
 import { MANUAL_SCENARIOS, ManualDemo, type ManualScenario } from "./manualDemo";
 import { ShowcaseBoard, type ShowcaseSpec } from "./modelShowcase";
@@ -103,12 +117,6 @@ const DOCTRINE_ICONS: Record<ManualScenario, UiIconKey> = {
   online: "multiplayer"
 };
 
-const DIFFICULTIES: { id: BotDifficulty; name: string; blurb: string }[] = [
-  { id: "easy", name: "RECRUIT", blurb: "Slow build-up, small waves, forgiving economy." },
-  { id: "normal", name: "MARSHAL", blurb: "Balanced expansion, timed armoured pushes." },
-  { id: "hard", name: "VETERAN", blurb: "Fast tech, heavier income, relentless attacks." }
-];
-
 const FOG_CHOICES: { id: FogMode; name: string; blurb: string }[] = [
   { id: "los", name: "LINE OF SIGHT", blurb: "Clear only around your units. Explored ground stays dim and remembered." },
   { id: "basic", name: "BASIC", blurb: "Explored ground never re-fogs. Enemy movement there stays visible." },
@@ -129,7 +137,11 @@ export class App {
   private lobbyUnsubscribe: (() => void) | null = null;
   private lastLocal: LocalBattleConfig | null = null;
   private callsign: string;
-  private readonly runtime = readRuntimeConfig();
+  /**
+   * Resolved once per app instance. Tests substitute a static-host build to
+   * exercise the no-server screen, which is otherwise unreachable in dev.
+   */
+  private readonly runtime: RuntimeConfig;
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -138,6 +150,9 @@ export class App {
     this.audioSettings = loadAudioSettings();
     this.uiAudio = new UiAudio(this.audioSettings.sfxMuted, this.audioSettings.sfxVolume);
     this.menuMusic = new MenuMusic(this.audioSettings.musicMuted, this.audioSettings.musicVolume);
+    this.runtime = readRuntimeConfig(
+      (globalThis as { __ALLOYMARCH_ENV__?: BuildEnvironment }).__ALLOYMARCH_ENV__
+    );
     this.root.addEventListener("pointerdown", this.handleUiPress);
   }
 
@@ -239,11 +254,13 @@ export class App {
 
     const actions = el("div", "home-actions");
     actions.appendChild(actionCard("secondary-button", "menu-skirmish", "SKIRMISH", () => this.showSkirmish()));
-    if (this.runtime.onlineEnabled) {
-      actions.appendChild(
-        actionCard("secondary-button", "menu-multiplayer", "MULTIPLAYER", () => this.showLobby())
-      );
-    }
+    // Multiplayer is always reachable: on a static host the lobby still opens
+    // and explains that it needs a match server, rather than vanishing.
+    const multiplayer = actionCard("secondary-button", "menu-multiplayer", "MULTIPLAYER", () =>
+      this.showLobby()
+    );
+    if (!this.runtime.onlineEnabled) multiplayer.classList.add("is-offline");
+    actions.appendChild(multiplayer);
     actions.appendChild(actionCard("secondary-button", "menu-manual", "FIELD MANUAL", () => this.showManual()));
     actions.appendChild(actionCard("secondary-button", "menu-settings", "SETTINGS", () => this.showSettings()));
     hero.appendChild(actions);
@@ -432,7 +449,18 @@ export class App {
       difficulty: "normal" as BotDifficulty,
       credits: 3500,
       fogMode: DEFAULT_FOG_MODE as FogMode,
-      callsign: this.callsign
+      callsign: this.callsign,
+      /** Seats keyed by deployment slot, so a pad can be moved without losing order. */
+      seats: new Map<number, DeploymentSeat>([
+        [0, { slot: 0, name: this.callsign, team: 0, kind: "player" }],
+        [1, { slot: 1, name: "Marshal AI", team: 1, kind: "bot" }]
+      ])
+    };
+    // The human's own pad, which is also the camera's opening position.
+    let humanSlot = 0;
+    let board: HTMLElement | null = null;
+    const repaint = (): void => {
+      if (board) refreshDeploymentBoard(board);
     };
 
     screen.appendChild(this.pageHeader("SKIRMISH", "Deployment order", () => this.showHome()));
@@ -449,6 +477,10 @@ export class App {
     nameInput.value = state.callsign;
     nameInput.addEventListener("input", () => {
       state.callsign = nameInput.value;
+      // Keep the player's pad label in step with the callsign being typed.
+      const mine = state.seats.get(humanSlot);
+      if (mine) mine.name = nameInput.value || "Commander";
+      repaint();
     });
     nameField.appendChild(nameInput);
     form.appendChild(nameField);
@@ -489,12 +521,57 @@ export class App {
       if (difficulty.id === state.difficulty) card.classList.add("selected");
       card.addEventListener("click", () => {
         state.difficulty = difficulty.id;
+        // Every AI seat takes the new rank, so a 2v2 never mixes ranks by accident.
+        const botName = difficulty.name === "RECRUIT" ? "Recruit AI" : difficulty.name === "VETERAN" ? "Veteran AI" : "Marshal AI";
+        for (const seat of state.seats.values()) if (seat.kind === "bot") seat.name = botName;
+        repaint();
         difficultyRow.querySelectorAll(".difficulty-card").forEach((entry) => entry.classList.remove("selected"));
         card.classList.add("selected");
       });
       difficultyRow.appendChild(card);
     }
     form.appendChild(difficultyRow);
+
+    // Deployment: pick your pad, the AI's pads and each pad's alignment.
+    form.append(iconLabel("field-label with-icon", "flag", "DEPLOYMENT"));
+    board = createDeploymentBoard({
+      getSeats: () => [...state.seats.values()],
+      canTakeSlot: (slot) => {
+        const seat = state.seats.get(slot);
+        return !seat || seat.kind === "player";
+      },
+      takeSlot: (slot) => {
+        const previous = state.seats.get(humanSlot);
+        if (previous) state.seats.delete(humanSlot);
+        humanSlot = slot;
+        // A pad's default alignment follows its column: slots 0 and 2 are green,
+        // 1 and 3 are rust. The board can still change it afterwards.
+        state.seats.set(slot, {
+          slot,
+          name: state.callsign || "Commander",
+          team: (slot === 0 || slot === 2 ? 0 : 1) as 0 | 1,
+          kind: "player"
+        });
+      },
+      canAddBot: () => state.seats.size < 4,
+      addBot: (slot, team) => {
+        const botName = state.difficulty === "easy" ? "Recruit AI" : state.difficulty === "hard" ? "Veteran AI" : "Marshal AI";
+        state.seats.set(slot, { slot, name: botName, team, kind: "bot" });
+      },
+      canRemoveSeat: (seat) => seat.kind !== "player",
+      removeSeat: (seat) => {
+        state.seats.delete(seat.slot);
+      },
+      // In a local skirmish the human may pick either colour; only the AI's
+      // alignment is theirs to move around freely.
+      canSetTeam: () => true,
+      setTeam: (seat, team) => {
+        const current = state.seats.get(seat.slot);
+        if (current) current.team = team;
+      },
+      describe: () => describeSeats([...state.seats.values()])
+    });
+    form.appendChild(board);
 
     const bottomRow = el("div", "setup-bottom");
     const creditField = el("label", "field compact");
@@ -528,10 +605,33 @@ export class App {
     bottomRow.append(creditField, seedField, fog.field);
     form.appendChild(bottomRow);
 
+    const deployNote = el("p", "deploy-note", "");
     const deploy = iconButton("primary-button wide deploy", "skirmish", "DEPLOY FORCES", () => {
       this.callsign = (state.callsign || "Commander").slice(0, 18);
       window.localStorage.setItem(PLAYER_KEY, this.callsign);
       const seed = seedInput.value.trim() === "" ? randomSeed() : Number(seedInput.value) >>> 0;
+      // A one-sided deployment would be a solo game, so it is refused here and
+      // explained on the board's own summary line rather than a stray toast.
+      const problem = deploymentProblem([...state.seats.values()]);
+      if (problem) {
+        this.uiAudio.play("error");
+        deployNote.textContent = problem;
+        deployNote.classList.add("is-error");
+        return;
+      }
+      deployNote.textContent = "";
+      deployNote.classList.remove("is-error");
+      // Seat 0 is the human; the rest become independent AI commanders on the
+      // pads and teams chosen above. Pads left empty simply start unclaimed.
+      const roster: LocalRosterEntry[] = [...state.seats.values()]
+        .sort((a, b) => Number(a.kind !== "player") - Number(b.kind !== "player") || a.slot - b.slot)
+        .map((seat) => ({
+          name: seat.kind === "player" ? this.callsign : seat.name,
+          team: seat.team,
+          spawnSlot: seat.slot,
+          isBot: seat.kind !== "player",
+          difficulty: seat.kind === "bot" ? state.difficulty : undefined
+        }));
       const config: LocalBattleConfig = {
         mode: "local",
         seed,
@@ -541,12 +641,13 @@ export class App {
           state.difficulty === "easy" ? "Recruit AI" : state.difficulty === "hard" ? "Veteran AI" : "Marshal AI",
         difficulty: state.difficulty,
         startingCredits: state.credits,
-        fogMode: state.fogMode
+        fogMode: state.fogMode,
+        roster
       };
       this.lastLocal = config;
       this.mountBattle(config);
     });
-    form.appendChild(deploy);
+    form.append(deploy, deployNote);
     layout.appendChild(form);
 
     const briefing = el("aside", "panel briefing-panel");
@@ -578,11 +679,39 @@ export class App {
   /* ---------------- multiplayer lobby ---------------- */
 
   showLobby(): void {
+    const screen = this.mountScreen("lobby");
     if (!this.runtime.onlineEnabled) {
-      this.showHome();
+      // A static build has no match server. Instead of hiding multiplayer and
+      // silently bouncing home, say exactly what is missing and offer the one
+      // thing that still works: skirmish against the AI.
+      screen.appendChild(this.pageHeader("MULTIPLAYER", "Server required", () => this.showHome()));
+      const panel = el("section", "panel offline-panel");
+      panel.append(
+        iconLabel("panel-tag with-icon", "signal", "NO MATCH SERVER"),
+        el("h2", "lobby-title", "ONLINE PLAY NEEDS A SERVER"),
+        el(
+          "p",
+          "briefing-copy",
+          "This build is hosted as static files, so there is nowhere for commanders to meet. Run the game server beside the client, or point VITE_SERVER_URL at a deployed match server, and this screen turns into the lobby."
+        ),
+        el(
+          "p",
+          "briefing-note",
+          "Everything else already works offline: skirmish against up to three AI commanders, on any map, with any deployment."
+        )
+      );
+      const actions = el("div", "lobby-actions");
+      actions.append(
+        iconButton("primary-button", "menu-skirmish", "PLAY SKIRMISH", () => this.showSkirmish()),
+        iconButton("ghost-button", "back", "BACK", () => this.showHome())
+      );
+      panel.appendChild(actions);
+      screen.appendChild(panel);
       return;
     }
-    const screen = this.mountScreen("lobby");
+    // The room panel is rebuilt with this screen, so a stale reference would
+    // write the next room message into a detached node.
+    this.lobbyRoom = null;
     screen.appendChild(this.pageHeader("MULTIPLAYER", "Authoritative matches", () => this.showHome()));
 
     const layout = el("div", "lobby-layout");
@@ -634,11 +763,43 @@ export class App {
     const fog = this.fogField(DEFAULT_FOG_MODE, () => undefined);
     panel.appendChild(fog.field);
 
+    // Map and match size apply to quick match, practice and private rooms, so
+    // the host never has to guess which battlefield they are queuing for.
+    const optionsRow = el("div", "lobby-options");
+    const mapField = el("label", "field compact");
+    mapField.append(iconLabel("field-label with-icon", "map", "BATTLEFIELD"));
+    const lobbyMap = el("select", "text-input");
+    for (const preset of MAP_PRESETS) {
+      const option = el("option", "", preset.name);
+      option.value = preset.id;
+      lobbyMap.appendChild(option);
+    }
+    mapField.appendChild(lobbyMap);
+
+    const sizeField = el("label", "field compact");
+    sizeField.append(iconLabel("field-label with-icon", "users", "TEAM SIZE"));
+    const lobbySize = el("select", "text-input");
+    for (const [value, label] of [
+      ["2", "1 vs 1"],
+      ["4", "2 vs 2"]
+    ] as const) {
+      const option = el("option", "", label);
+      option.value = value;
+      lobbySize.appendChild(option);
+    }
+    sizeField.appendChild(lobbySize);
+    optionsRow.append(mapField, sizeField);
+    panel.appendChild(optionsRow);
+
     const quick = el("div", "lobby-actions");
     const findButton = iconButton("primary-button", "radar", "QUICK MATCH", async () => {
       const client = await this.ensureOnline(nameInput.value);
       if (!client) return;
-      client.findMatch({ fogMode: normalizeFogMode(fog.select.value) });
+      client.findMatch({
+        fogMode: normalizeFogMode(fog.select.value),
+        mapId: lobbyMap.value,
+        size: Number(lobbySize.value)
+      });
       statusTitle.textContent = "SEARCHING";
       statusCopy.textContent = "Scanning the queue for an available commander…";
       findButton.disabled = true;
@@ -673,7 +834,9 @@ export class App {
       client.findMatch({
         practice: true,
         difficulty: practiceSelect.value as BotDifficulty,
-        fogMode: normalizeFogMode(fog.select.value)
+        fogMode: normalizeFogMode(fog.select.value),
+        mapId: lobbyMap.value,
+        size: Number(lobbySize.value)
       });
       statusTitle.textContent = "SPINNING UP";
       statusCopy.textContent = "Deploying a bot commander on the authoritative server…";
@@ -685,7 +848,7 @@ export class App {
     const createButton = iconButton("ghost-button", "key", "CREATE PRIVATE ROOM", async () => {
       const client = await this.ensureOnline(nameInput.value);
       if (!client) return;
-      client.createRoom({ fogMode: normalizeFogMode(fog.select.value) });
+      client.createRoom({ fogMode: normalizeFogMode(fog.select.value), mapId: lobbyMap.value });
       statusTitle.textContent = "OPENING ROOM";
       statusCopy.textContent = "Requesting an invite code…";
     });
@@ -716,6 +879,108 @@ export class App {
 
     layout.appendChild(panel);
 
+    // The room panel is hidden until the server hands us a code. Inside it the
+    // host seats humans and AI on the same four pads skirmish uses, and can
+    // move the map before locking the match in.
+    const roomPanel = el("section", "panel room-panel");
+    roomPanel.hidden = true;
+    const roomHead = el("div", "room-head");
+    const roomCode = el("div", "room-code-big", "——————");
+    const roomCopy = el("p", "room-copy", "Share this code with your opponent.");
+    roomHead.append(iconLabel("panel-tag with-icon", "key", "PRIVATE ROOM"), roomCode, roomCopy);
+    roomPanel.appendChild(roomHead);
+
+    const roomMapField = el("label", "field compact");
+    roomMapField.append(iconLabel("field-label with-icon", "map", "BATTLEFIELD"));
+    const roomMap = el("select", "text-input");
+    for (const preset of MAP_PRESETS) {
+      const option = el("option", "", preset.name);
+      option.value = preset.id;
+      roomMap.appendChild(option);
+    }
+    roomMap.addEventListener("change", () => this.online?.setMap(roomMap.value));
+    roomMapField.appendChild(roomMap);
+    roomPanel.appendChild(roomMapField);
+    roomPanel.appendChild(iconLabel("field-label with-icon", "flag", "DEPLOYMENT"));
+
+    let roomSeats: LobbyPlayerInfo[] = [];
+    let roomHostId: number | null = null;
+    let roomViewerId: number | null = null;
+    let roomBoard: HTMLElement | null = null;
+
+    const roomSeatAdapter = {
+      getSeats: (): DeploymentSeat[] =>
+        roomSeats.map((player) => ({
+          slot: player.spawnSlot,
+          name: player.name,
+          team: player.team,
+          kind: player.isBot ? ("bot" as const) : player.playerId === roomViewerId ? ("player" as const) : ("remote" as const),
+          playerId: player.playerId
+        })),
+      canTakeSlot: () => false,
+      takeSlot: () => undefined,
+      canAddBot: () => roomViewerId !== null && roomViewerId === roomHostId && roomSeats.length < 4,
+      addBot: (slot: number, team: 0 | 1) => this.online?.addBot({ spawnSlot: slot, team }),
+      canRemoveSeat: (seat: DeploymentSeat) =>
+        roomViewerId !== null && roomViewerId === roomHostId && seat.kind === "bot",
+      removeSeat: (seat: DeploymentSeat) => {
+        if (seat.playerId !== undefined) this.online?.removeBot(seat.playerId);
+      },
+      canSetTeam: (seat: DeploymentSeat) =>
+        roomViewerId !== null &&
+        roomViewerId === roomHostId &&
+        seat.kind !== "player" &&
+        seat.playerId !== undefined,
+      setTeam: (seat: DeploymentSeat, team: 0 | 1) => {
+        if (seat.playerId !== undefined) this.online?.setSeat(seat.playerId, { team });
+      },
+      describe: () => describeSeats(roomSeatAdapter.getSeats()),
+      refresh: () => {
+        if (roomBoard) refreshDeploymentBoard(roomBoard);
+      }
+    };
+    roomBoard = createDeploymentBoard(roomSeatAdapter);
+    roomPanel.appendChild(roomBoard);
+
+    const roomActions = el("div", "room-actions");
+    const startButton = iconButton("primary-button", "flag", "START MATCH", () => this.online?.startMatch());
+    const leaveButton = iconButton("ghost-button", "leave", "LEAVE ROOM", () => {
+      this.online?.leaveRoom();
+      roomPanel.hidden = true;
+      statusTitle.textContent = "STANDBY";
+      statusCopy.textContent = "You left the room.";
+    });
+    roomActions.append(startButton, leaveButton);
+    roomPanel.appendChild(roomActions);
+    layout.insertBefore(roomPanel, panel.nextSibling);
+
+    // Expose the room state to the message handler installed in ensureOnline.
+    this.lobbyRoom = {
+      panel: roomPanel,
+      code: roomCode,
+      copy: roomCopy,
+      map: roomMap,
+      start: startButton,
+      apply: (info: RoomInfo) => {
+        roomSeats = info.players;
+        roomHostId = info.hostPlayerId;
+        roomViewerId = info.viewerPlayerId;
+        roomCode.textContent = info.code;
+        roomMap.value = info.mapId;
+        roomPanel.hidden = false;
+        roomSeatAdapter.refresh?.();
+        const seats = roomSeatAdapter.getSeats();
+        const isHost = roomViewerId !== null && roomViewerId === roomHostId;
+        startButton.disabled = !isHost || deploymentProblem(seats) !== null;
+        startButton.classList.toggle("is-host", isHost);
+        roomMap.disabled = !isHost;
+        const preset = MAP_PRESETS.find((entry) => entry.id === info.mapId);
+        roomCopy.textContent = isHost
+          ? `Share this code. ${preset ? preset.name : ""} · ${describeSeats(seats)}`
+          : "Waiting for the host to start the match.";
+      }
+    };
+
     const side = el("aside", "panel lobby-side");
     side.append(iconLabel("panel-tag with-icon", "signal", "NETWORK"));
     const connection = el("div", "connection-card");
@@ -731,17 +996,6 @@ export class App {
       el("div", "briefing-divider"),
       el("p", "briefing-note", "All matches run on the server at a fixed 30 Hz. Orders are validated server-side, snapshots arrive at 15 Hz, and a dropped commander can reclaim their seat for 75 seconds.")
     );
-    const leaveRoom = iconButton("ghost-button wide", "leave", "LEAVE ROOM", () => {
-      this.online?.leaveRoom();
-      statusTitle.textContent = "STANDBY";
-      statusCopy.textContent = "You left the room.";
-      findButton.disabled = false;
-      cancelButton.disabled = true;
-      roomRow.classList.remove("room-open");
-      roomRow.querySelectorAll(".room-code").forEach((node) => node.remove());
-      codeInput.value = "";
-    });
-    side.appendChild(leaveRoom);
     layout.appendChild(side);
 
     screen.appendChild(layout);
@@ -761,6 +1015,15 @@ export class App {
     };
     this.refreshLobbyContext();
   }
+
+  private lobbyRoom: {
+    panel: HTMLElement;
+    code: HTMLElement;
+    copy: HTMLElement;
+    map: HTMLSelectElement;
+    start: HTMLButtonElement;
+    apply: (info: RoomInfo) => void;
+  } | null = null;
 
   private lobbyContext: {
     statusTitle: HTMLElement;
@@ -820,18 +1083,19 @@ export class App {
         this.lobbyContext.statusCopy.textContent =
           size > 1 ? "Another commander is in the queue. Match starting shortly." : "Waiting for an opponent to queue.";
       },
-      room: ({ code, players }) => {
+      room: (info) => {
+        this.lobbyRoom?.apply(info);
         if (!this.lobbyContext) return;
-        this.lobbyContext.statusTitle.textContent = `ROOM ${code}`;
+        this.lobbyContext.statusTitle.textContent = `ROOM ${info.code}`;
+        const humans = info.players.filter((player) => !player.isBot).length;
         this.lobbyContext.statusCopy.textContent =
-          players.length < 2 ? "Share the invite code. Waiting for an opponent…" : "Opponent found. Deploying…";
+          humans < 2 ? "Share the invite code. Waiting for an opponent…" : "Opponent found. Host can start.";
+        // The room panel carries the code, so the matchmaking terminal just
+        // locks itself out until the host leaves or the match starts.
         this.lobbyContext.findButton.disabled = true;
         this.lobbyContext.cancelButton.disabled = true;
         this.lobbyContext.roomRow.classList.add("room-open");
-        this.lobbyContext.roomRow.dataset.code = code;
-        this.lobbyContext.roomRow.querySelectorAll(".room-code").forEach((node) => node.remove());
-        const codeLine = el("div", "room-code", code);
-        this.lobbyContext.roomRow.appendChild(codeLine);
+        this.lobbyContext.roomRow.dataset.code = info.code;
       },
       roomClosed: () => {
         /* match-start follows */
@@ -1121,6 +1385,17 @@ export class App {
           ["Esc", "Open the field pause menu — cancels an armed placement or attack-move first"],
           ["P / M", "Pause menu / mute battle SFX"],
           ["Alt+Enter", "Toggle fullscreen"]
+        ]
+      },
+      {
+        title: "TOUCH",
+        rows: [
+          ["Tap", "Select an asset · tap ground with troops selected to move · tap an enemy to attack"],
+          ["Double tap", "Select every on-screen unit of that kind"],
+          ["Press and hold", "The right-button order: attack-move, rally point, or cancel a placement"],
+          ["Drag one finger", "Pan the camera"],
+          ["Pinch", "Zoom"],
+          ["Pause button", "Top-right of the HUD opens the pause menu"]
         ]
       }
     ];

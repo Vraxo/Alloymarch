@@ -197,16 +197,82 @@ async function main(): Promise<void> {
     await guest.waitFor((message) => message.type === "welcome");
     guest.send({ type: "hello", name: "Guest" });
     guest.send({ type: "join-room", code });
+    // The guest lands on the opposite team automatically.
+    const joined = await host.waitFor<{ type: "room" } & ServerMessage>(
+      (message) => message.type === "room" && message.players.length === 2
+    );
+    const joinedPlayers = (joined as { players: { name: string; team: number; spawnSlot: number }[] }).players;
+    assert(joinedPlayers.some((player) => player.team === 0), "one commander on green");
+    assert(joinedPlayers.some((player) => player.team === 1), "one commander on rust");
+    assert(new Set(joinedPlayers.map((player) => player.spawnSlot)).size === 2, "seats use distinct pads");
+
+    // A non-host may not rearrange the lobby.
+    guest.send({ type: "add-bot", team: 1 });
+    await guest.waitFor(
+      (message) => message.type === "error" && message.message === "Only the host can add AI."
+    );
+
+    // The host changes the map and the seating, then locks it in.
+    host.send({ type: "set-map", mapId: "ember-hollow" });
+    const remapped = await host.waitFor<{ type: "room" } & ServerMessage>(
+      (message) => message.type === "room" && message.mapId === "ember-hollow"
+    );
+    assert((remapped as { mapId: string }).mapId === "ember-hollow", "host can change the map");
+    host.send({ type: "set-map", mapId: "not-a-map" });
+    await host.waitFor((message) => message.type === "error" && message.message === "Unknown map.");
+
+    // Move the guest to a different pad and confirm the host can start.
+    const guestSeat = joinedPlayers.find((player) => player.team === 1)!;
+    host.send({ type: "set-seat", playerId: 1, spawnSlot: 3 });
+    const reseated = await host.waitFor<{ type: "room" } & ServerMessage>(
+      (message) => message.type === "room" && message.players.some((player) => player.spawnSlot === 3)
+    );
+    assert(
+      (reseated as { players: { spawnSlot: number }[] }).players.some((player) => player.spawnSlot === 3),
+      "host can move a seat to another pad"
+    );
+    assert((reseated as { canStart: boolean }).canStart, "a legal seating reports canStart");
+    void guestSeat;
+
+    host.send({ type: "start-match" });
     const hostStart = await host.waitFor<{ type: "match-start" } & ServerMessage>((message) => message.type === "match-start");
     const guestStart = await guest.waitFor<{ type: "match-start" } & ServerMessage>((message) => message.type === "match-start");
     const hostInfo = (hostStart as { info: MatchStartInfo }).info;
     const guestInfo = (guestStart as { info: MatchStartInfo }).info;
     assert(hostInfo.matchId === guestInfo.matchId, "private room starts one shared match");
     assert(hostInfo.fogMode === "basic" && guestInfo.fogMode === "basic", "guests inherit the host fog option");
+    assert(hostInfo.mapId === "ember-hollow", "the host map choice reaches the match");
+    assert(new Set(hostInfo.players.map((player) => player.team)).size === 2, "private room splits the teams");
+    assert(hostInfo.spawnSlot !== guestInfo.spawnSlot, "each viewer gets their own pad");
     assert(hostInfo.snapshot.fogMode === "basic", "snapshots carry the per-match fog option");
     console.log(`private room ${code} started`);
     host.close();
     guest.close();
+
+    /* ---------- 2v2 queue ---------- */
+    const four = await Promise.all([
+      connect(server.port, "Brick"),
+      connect(server.port, "Cinder"),
+      connect(server.port, "Dross"),
+      connect(server.port, "Ember")
+    ]);
+    for (const client of four) {
+      await client.waitFor((message) => message.type === "welcome");
+      client.send({ type: "hello", name: client.name });
+      client.send({ type: "find-match", size: 4, mapId: "rusted-pass" });
+    }
+    const teamStart = await four[0].waitFor<{ type: "match-start" } & ServerMessage>((message) => message.type === "match-start", 8000);
+    const teamInfo = (teamStart as { info: MatchStartInfo }).info;
+    assert(teamInfo.players.length === 4, "a 2v2 queue seats four commanders");
+    assert(teamInfo.mapId === "rusted-pass", "a 2v2 queue honours the map choice");
+    const teams = teamInfo.players.reduce<Record<number, number>>((counts, player) => {
+      counts[player.team] = (counts[player.team] ?? 0) + 1;
+      return counts;
+    }, {});
+    assert(teams[0] === 2 && teams[1] === 2, "a 2v2 queue makes two pairs");
+    assert(new Set(teamInfo.players.map((player) => player.spawnSlot)).size === 4, "all four pads are used");
+    console.log(`2v2 match ${teamInfo.matchId} on ${teamInfo.mapId}`);
+    for (const client of four) client.close();
 
     /* ---------- practice vs AI ---------- */
     const solo = await connect(server.port, "Solo");

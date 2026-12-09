@@ -20,6 +20,8 @@ export interface RoomPlayer {
   playerId: number;
   name: string;
   team: TeamId;
+  /** Deployment pad this commander starts from, 0-3. Unique per room. */
+  spawnSlot: number;
   isBot: boolean;
   difficulty: BotDifficulty | null;
   resumeToken: string | null;
@@ -33,6 +35,8 @@ export interface Room {
   practice: boolean;
   /** Game options chosen by the host when the room was created. */
   fogMode: FogMode;
+  /** Map both commanders will play, changeable by the host in the lobby. */
+  mapId: string;
   players: RoomPlayer[];
   match: Match | null;
   status: MatchPhase | "lobby";
@@ -41,7 +45,8 @@ export interface Room {
   accumulator: number;
   snapshotAccumulator: number;
   pendingEvents: SimEvent[];
-  bot: BotController | null;
+  /** One controller per AI seat. */
+  bots: BotController[];
   finishedAt: number | null;
   startedAt: number | null;
 }

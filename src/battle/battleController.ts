@@ -22,6 +22,16 @@ import { applySnapshot, createView, entityForSelection, type MatchView } from ".
  * It owns the render loop, selection, command forwarding and result screens.
  */
 
+/** One seat at the table, as configured on the skirmish setup screen. */
+export interface LocalRosterEntry {
+  name: string;
+  team: TeamId;
+  /** Deployment slot on the map, 0-3. */
+  spawnSlot: number;
+  isBot: boolean;
+  difficulty?: "easy" | "normal" | "hard";
+}
+
 export interface LocalBattleConfig {
   mode: "local";
   seed: number;
@@ -32,6 +42,12 @@ export interface LocalBattleConfig {
   startingCredits?: number;
   /** Per-match fog setting chosen in the skirmish setup. */
   fogMode?: FogMode;
+  /**
+   * Full seat list including the human player. When present this replaces the
+   * default 1v1 pairing, which is what makes 2v2 and free-for-all skirmishes
+   * possible.
+   */
+  roster?: LocalRosterEntry[];
 }
 
 export interface OnlineBattleConfig {
@@ -134,11 +150,15 @@ export class BattleController {
     this.input.setEscapeHandler(() => this.onEscape());
 
     this.hud.paintTerrain(session.map);
-    this.scene.focus({ x: session.map.spawns[session.viewerTeam].x, y: session.map.spawns[session.viewerTeam].y });
+    this.scene.focus({ x: session.homeSpawn.x, y: session.homeSpawn.y });
 
     if (config.mode === "local" && this.localMatch) {
-      const bot = createBot(1, config.difficulty);
-      this.localBots.push(bot);
+      // One controller per AI seat, so a 2v2 fields two opponents that think
+      // independently instead of one bot driving both armies.
+      for (const player of this.localMatch.state.players) {
+        if (!player.isBot) continue;
+        this.localBots.push(createBot(player.id, player.difficulty ?? config.difficulty));
+      }
       applySnapshot(this.view, createSnapshot(this.localMatch.state, 0, []));
       this.snapshotApplied();
     } else if (config.mode === "online") {
@@ -179,6 +199,9 @@ export class BattleController {
       this.frameHandle = requestAnimationFrame(loop);
       const dt = Math.min(0.08, Math.max(0, (now - this.lastFrame) / 1000));
       this.lastFrame = now;
+      // Feed the frame-time watcher first: it can drop a quality tier before
+      // this frame is drawn, which is cheaper than a frame of stutter.
+      this.input.sampleFrame();
       this.update(dt);
     };
     this.frameHandle = requestAnimationFrame(loop);
@@ -282,7 +305,10 @@ export class BattleController {
     if (this.localMatch && !this.paused && this.view.phase === "playing") {
       this.accumulator += dt;
       let steps = 0;
-      while (this.accumulator >= SIM_DT && steps < 4) {
+      // The catch-up cap comes from the quality tier: a phone that falls behind
+      // drops simulation steps rather than compounding the debt each frame.
+      const maxSteps = this.scene.quality.maxSimSteps;
+      while (this.accumulator >= SIM_DT && steps < maxSteps) {
         for (const bot of this.localBots) thinkAndEnqueue(this.localMatch.state, bot);
         const events = stepMatch(this.localMatch, SIM_DT);
         this.pendingEvents.push(...events);
@@ -295,6 +321,9 @@ export class BattleController {
         this.pendingEvents = [];
         this.snapshotApplied();
       }
+      // If the device cannot keep up, discard the backlog instead of trying to
+      // replay it later; the match clock is authoritative on the server anyway.
+      this.accumulator = Math.min(this.accumulator, SIM_DT * 2);
     }
 
     this.pruneSelection();
@@ -515,33 +544,70 @@ function resolveSession(config: BattleConfig): {
   map: MatchMap;
   viewerTeam: TeamId;
   viewerPlayerId: number;
+  /** Where the camera opens: the viewer's own deployment slot. */
+  homeSpawn: { x: number; y: number };
   match: Match | null;
 } {
   if (config.mode === "online") {
     const player = config.start.players.find((entry) => entry.id === config.start.viewerPlayerId);
+    const map = config.start.map;
+    const slot = config.start.spawnSlot ?? player?.team ?? 0;
     return {
-      map: config.start.map,
+      map,
       viewerTeam: player?.team ?? 0,
       viewerPlayerId: config.start.viewerPlayerId,
+      homeSpawn: map.spawns[slot] ?? map.spawns[0],
       match: null
     };
   }
+
+  // A configured roster (2v2, free-for-all, hand-picked slots) wins; the plain
+  // 1v1 pairing is only the fallback for callers that pass no seats.
+  const roster: LocalRosterEntry[] =
+    config.roster && config.roster.length >= 2
+      ? config.roster
+      : [
+          { name: config.playerName, team: 0, spawnSlot: 0, isBot: false },
+          {
+            name: config.opponentName,
+            team: 1,
+            spawnSlot: 1,
+            isBot: true,
+            difficulty: config.difficulty
+          }
+        ];
 
   const match = createMatch({
     seed: config.seed,
     mapId: config.mapId,
     startingCredits: config.startingCredits,
     fogMode: config.fogMode,
-    players: [
-      { name: config.playerName, team: 0, isBot: false },
-      {
-        name: config.opponentName,
-        team: 1,
-        isBot: true,
-        difficulty: config.difficulty,
-        incomeMultiplier: config.difficulty === "hard" ? 1.15 : config.difficulty === "easy" ? 0.9 : 1
-      }
-    ]
+    players: roster.map((seat) => {
+      const difficulty = seat.difficulty ?? config.difficulty;
+      return {
+        name: seat.name,
+        team: seat.team,
+        spawnSlot: seat.spawnSlot,
+        isBot: seat.isBot,
+        difficulty: seat.isBot ? difficulty : undefined,
+        incomeMultiplier: seat.isBot
+          ? difficulty === "hard"
+            ? 1.15
+            : difficulty === "easy"
+              ? 0.9
+              : 1
+          : 1
+      };
+    })
   });
-  return { map: match.state.map, viewerTeam: 0, viewerPlayerId: 0, match };
+  // Seat 0 is always the human in a local match.
+  const human = match.state.players[0];
+  const humanSpawn = match.state.map.spawns[human.spawnSlot ?? human.team] ?? match.state.map.spawns[0];
+  return {
+    map: match.state.map,
+    viewerTeam: human.team,
+    viewerPlayerId: 0,
+    homeSpawn: humanSpawn,
+    match
+  };
 }

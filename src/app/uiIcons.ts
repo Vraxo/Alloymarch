@@ -36,6 +36,9 @@ export type UiIconKey =
   | "users"
   | "close"
   | "seed"
+  | "swap"
+  | "trash"
+  | "plus"
   | "gear";
 
 export const UI_ICONS: Record<UiIconKey, string> = {
@@ -149,6 +152,16 @@ export const UI_ICONS: Record<UiIconKey, string> = {
   expand: `
     <path d="M12 5H5v7M20 5h7v7M27 20v7h-7M5 20v7h7"/>
     <path d="M5 5l7 7M27 5l-7 7M27 27l-7-7M5 27l7-7"/>
+  `,
+  swap: `
+    <path d="M6 11h20l-5-5M26 21H6l5 5"/>
+  `,
+  trash: `
+    <path d="M7 9h18M13 9V6h6v3M9 9l1.6 18h10.8L23 9"/>
+    <path d="M14 14v8M18 14v8"/>
+  `,
+  plus: `
+    <path d="M16 7v18M7 16h18"/>
   `
 };
 

@@ -1,11 +1,6 @@
-import type {
-  ClientMessage,
-  LobbyPlayerInfo,
-  MatchStartInfo,
-  ServerMessage
-} from "./protocol";
+import type { RoomInfo, ClientMessage, MatchStartInfo, ServerMessage } from "./protocol";
 import type { FogMode } from "../game/fog";
-import type { BotDifficulty, Command, MatchResult, MatchSnapshot } from "../game/types";
+import type { BotDifficulty, Command, MatchResult, MatchSnapshot, TeamId } from "../game/types";
 
 /** Browser networking client with token-based reconnect for online matches. */
 
@@ -14,13 +9,7 @@ export type ConnectionState = "connecting" | "online" | "reconnecting" | "offlin
 export interface OnlineHandlers {
   welcome: (message: { name: string; resumeToken: string }) => void;
   queueStatus: (message: { position: number; size: number }) => void;
-  room: (message: {
-    code: string;
-    players: LobbyPlayerInfo[];
-    hostPlayerId: number | null;
-    practice: boolean;
-    fogMode: FogMode;
-  }) => void;
+  room: (message: RoomInfo) => void;
   roomClosed: (message: { reason: string }) => void;
   matchStart: (info: MatchStartInfo) => void;
   snapshot: (snapshot: MatchSnapshot) => void;
@@ -208,7 +197,11 @@ export class OnlineClient {
           players: message.players,
           hostPlayerId: message.hostPlayerId,
           practice: message.practice,
-          fogMode: message.fogMode
+          fogMode: message.fogMode,
+          mapId: message.mapId,
+          maxPlayers: message.maxPlayers,
+          canStart: message.canStart,
+          viewerPlayerId: message.viewerPlayerId
         });
         break;
       case "room-closed":
@@ -253,7 +246,15 @@ export class OnlineClient {
     this.send({ type: "command", command });
   }
 
-  findMatch(options: { practice?: boolean; difficulty?: BotDifficulty; fogMode?: FogMode } = {}): void {
+  findMatch(
+    options: {
+      practice?: boolean;
+      difficulty?: BotDifficulty;
+      fogMode?: FogMode;
+      mapId?: string;
+      size?: number;
+    } = {}
+  ): void {
     this.send({ type: "find-match", ...options });
   }
 
@@ -261,8 +262,35 @@ export class OnlineClient {
     this.send({ type: "cancel-queue" });
   }
 
-  createRoom(options: { practice?: boolean; difficulty?: BotDifficulty; fogMode?: FogMode } = {}): void {
+  createRoom(
+    options: { practice?: boolean; difficulty?: BotDifficulty; fogMode?: FogMode; mapId?: string } = {}
+  ): void {
     this.send({ type: "create-room", ...options });
+  }
+
+  /** Host-only: move a seat to another team and/or deployment pad. */
+  setSeat(playerId: number, seat: { team?: TeamId; spawnSlot?: number }): void {
+    this.send({ type: "set-seat", playerId, ...seat });
+  }
+
+  /** Host-only: fill an open seat with an AI commander. */
+  addBot(seat: { team?: TeamId; spawnSlot?: number; difficulty?: BotDifficulty } = {}): void {
+    this.send({ type: "add-bot", ...seat });
+  }
+
+  /** Host-only: drop an AI commander by seat id. */
+  removeBot(playerId: number): void {
+    this.send({ type: "remove-bot", playerId });
+  }
+
+  /** Host-only: choose the map both sides play. */
+  setMap(mapId: string): void {
+    this.send({ type: "set-map", mapId });
+  }
+
+  /** Host-only: lock in the current seating and start. */
+  startMatch(): void {
+    this.send({ type: "start-match" });
   }
 
   joinRoom(code: string): void {

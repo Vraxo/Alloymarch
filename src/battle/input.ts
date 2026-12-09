@@ -1,4 +1,5 @@
 import type { BuildingKind, BuildingState, Command, EntityState, UnitState, Vec2 } from "../game/types";
+import { FrameBudget, downgrade, isMobileHardware, type QualityTier } from "./quality";
 import { buildingLevel } from "../content/buildings";
 import { unitDefinition } from "../content/units";
 import { canWeaponTarget } from "../game/combat";
@@ -13,6 +14,19 @@ import { entityForSelection, renderableEntities, type MatchView } from "./viewSt
  * groups, camera controls and structure placement.
  */
 
+/**
+ * The gameplay helpers only need pointer coordinates plus the modifier and
+ * button flags, so touch handlers synthesise this shape instead of duplicating
+ * the selection/order logic for a second input device.
+ */
+type PointerLike = Pick<PointerEvent, "clientX" | "clientY" | "shiftKey" | "button" | "preventDefault">;
+
+/** How far (in CSS px) a finger may travel before a tap becomes a drag. */
+const TAP_SLOP = 12;
+/** Milliseconds of stillness that turns a press into a context order. */
+const LONG_PRESS_MS = 420;
+/** One-finger drag scrolls the camera at this fraction of the travel. */
+const TOUCH_PAN_GAIN = 1;
 export interface InputOptions {
   container: HTMLElement;
   scene: BattleScene;
@@ -48,6 +62,19 @@ export class BattleInput {
   private controlGroups = new Map<number, number[]>();
   private lastGroupTap = { group: -1, time: 0 };
   private escapeHandler: (() => void) | null = null;
+  /** Live touch gesture state: one finger taps/pans, two pinch. */
+  private touch: {
+    id: number;
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastY: number;
+    moved: boolean;
+    longPressTimer: number | null;
+  } | null = null;
+  private pinch: { distance: number; midX: number; midY: number } | null = null;
+  private qualityWatch: FrameBudget | null = null;
+  private lastFrameAt = 0;
   private disposed = false;
   private readonly listeners: { target: EventTarget; type: string; handler: EventListener }[] = [];
 
@@ -65,6 +92,7 @@ export class BattleInput {
     window.addEventListener("keyup", this.onKeyUp);
     window.addEventListener("blur", this.onBlur);
     this.bindMinimap();
+    this.bindTouch();
   }
 
   private listen(type: string, handler: EventListener, options?: AddEventListenerOptions): void {
@@ -105,6 +133,208 @@ export class BattleInput {
     window.removeEventListener("keydown", this.onKeyDown);
     window.removeEventListener("keyup", this.onKeyUp);
     window.removeEventListener("blur", this.onBlur);
+    if (this.touch?.longPressTimer != null) window.clearTimeout(this.touch.longPressTimer);
+  }
+
+  /* ---------------- touch ---------------- */
+
+  /**
+   * Touch layout, chosen because a right-click does not exist on a phone:
+   *
+   * - Tap an asset to select it, double-tap to select every one of that kind.
+   * - Tap empty ground with units selected to move them there.
+   * - Tap an enemy with units selected to attack it.
+   * - Press and hold for 420 ms to fire the same context order the desktop
+   *   right-button would (attack-move arming, rally points, cancelling a
+   *   placement).
+   * - Drag one finger to pan the camera; pinch with two to zoom.
+   *
+   * Every pointer event synthesised below reuses the mouse handlers, so the
+   * two schemes can never drift apart in behaviour.
+   */
+  private bindTouch(): void {
+    // Touch gestures must never scroll or zoom the page underneath the canvas.
+    this.canvas.style.touchAction = "none";
+    this.listen("touchstart", this.onTouchStart as EventListener, { passive: false });
+    this.listen("touchmove", this.onTouchMove as EventListener, { passive: false });
+    this.listen("touchend", this.onTouchEnd as EventListener, { passive: false });
+    this.listen("touchcancel", this.onTouchCancel as EventListener, { passive: false });
+  }
+
+  private touchPoint(touch: Touch): { x: number; y: number } {
+    return { x: touch.clientX, y: touch.clientY };
+  }
+
+  /** A pointer-event stand-in carrying the coordinates the helpers expect. */
+  private synthetic(clientX: number, clientY: number, button: 0 | 2): PointerLike {
+    return {
+      clientX,
+      clientY,
+      button,
+      shiftKey: false,
+      preventDefault: () => undefined
+    } as PointerLike;
+  }
+
+  private onTouchStart = (event: TouchEvent): void => {
+    if (event.touches.length >= 2) {
+      // A second finger always means zoom, cancelling any pending tap.
+      if (this.touch?.longPressTimer != null) window.clearTimeout(this.touch.longPressTimer);
+      this.touch = null;
+      const [a, b] = [event.touches[0], event.touches[1]];
+      this.pinch = {
+        distance: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY),
+        midX: (a.clientX + b.clientX) / 2,
+        midY: (a.clientY + b.clientY) / 2
+      };
+      event.preventDefault();
+      return;
+    }
+    const touch = event.touches[0];
+    if (!touch || this.options.isSuspended?.()) return;
+    const point = this.touchPoint(touch);
+    this.touch = {
+      id: touch.identifier,
+      startX: point.x,
+      startY: point.y,
+      lastX: point.x,
+      lastY: point.y,
+      moved: false,
+      longPressTimer: null
+    };
+    this.pointer = { x: point.x, y: point.y };
+
+    // Holding still long enough stands in for the right mouse button.
+    const context = this.synthetic(point.x, point.y, 2);
+    this.touch.longPressTimer = window.setTimeout(() => {
+      if (!this.touch || this.touch.moved) return;
+      this.touch.longPressTimer = null;
+      const world = this.options.scene.screenToWorld(context.clientX, context.clientY);
+      if (this.options.getPlacement()) {
+        this.options.setPlacement(null);
+        this.options.scene.setPlacement(null);
+        return;
+      }
+      if (world) this.options.scene.updatePointer(world);
+      this.handleContextOrder(context, world);
+      // The press consumed the gesture; the lift must not also fire a tap.
+      this.touch = null;
+    }, LONG_PRESS_MS);
+    event.preventDefault();
+  };
+
+  private onTouchMove = (event: TouchEvent): void => {
+    if (this.pinch && event.touches.length >= 2) {
+      const [a, b] = [event.touches[0], event.touches[1]];
+      const distance = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+      const midX = (a.clientX + b.clientX) / 2;
+      const midY = (a.clientY + b.clientY) / 2;
+      if (this.pinch.distance > 0) {
+        this.options.scene.zoomBy(distance / this.pinch.distance);
+      }
+      // Two-finger drag pans as well, which is how most mobile RTS games feel.
+      const world = this.options.scene.screenToWorld(midX, midY);
+      const before = this.options.scene.screenToWorld(this.pinch.midX, this.pinch.midY);
+      if (world && before) this.options.scene.panByWorld(before.x - world.x, before.y - world.y);
+      this.pinch = { distance, midX, midY };
+      event.preventDefault();
+      return;
+    }
+
+    const touch = event.touches[0];
+    if (!touch || !this.touch) return;
+    const point = this.touchPoint(touch);
+    const travelled = Math.hypot(point.x - this.touch.startX, point.y - this.touch.startY);
+    if (!this.touch.moved && travelled > TAP_SLOP) {
+      this.touch.moved = true;
+      if (this.touch.longPressTimer != null) {
+        window.clearTimeout(this.touch.longPressTimer);
+        this.touch.longPressTimer = null;
+      }
+    }
+    if (this.touch.moved) {
+      // Drag the terrain with the finger: the world under it stays put.
+      const world = this.options.scene.screenToWorld(point.x, point.y);
+      const before = this.options.scene.screenToWorld(this.touch.lastX, this.touch.lastY);
+      if (world && before) this.options.scene.panByWorld((before.x - world.x) * TOUCH_PAN_GAIN, (before.y - world.y) * TOUCH_PAN_GAIN);
+    }
+    this.touch.lastX = point.x;
+    this.touch.lastY = point.y;
+    event.preventDefault();
+  };
+
+  private onTouchEnd = (event: TouchEvent): void => {
+    if (this.pinch) {
+      if (event.touches.length < 2) this.pinch = null;
+      event.preventDefault();
+      return;
+    }
+    const state = this.touch;
+    if (!state) return;
+    if (state.longPressTimer != null) {
+      window.clearTimeout(state.longPressTimer);
+      state.longPressTimer = null;
+    }
+    this.touch = null;
+    const point = this.touchPoint(event.changedTouches[0] ?? { clientX: state.lastX, clientY: state.lastY } as Touch);
+    event.preventDefault();
+    if (state.moved) return;
+
+    const view = this.options.getView();
+    const world = this.options.scene.screenToWorld(point.x, point.y);
+    if (!world) return;
+    this.options.scene.updatePointer(world);
+
+    // Placement mode: a tap drops the structure, exactly like a left click.
+    if (this.options.getPlacement()) {
+      this.placeStructure(this.synthetic(point.x, point.y, 0));
+      return;
+    }
+
+    const candidates = this.viewEntities();
+    const pickedId = this.options.scene.pickEntity(point.x, point.y, candidates);
+    const picked = pickedId !== null ? candidates.find((entity) => entity.id === pickedId) : undefined;
+    const hasSelection = this.options.getSelection().size > 0;
+
+    // With troops selected, a tap on ground or on an enemy is an order. Without
+    // a selection it is just a selection/deselect.
+    if (hasSelection) {
+      const order = picked === undefined || picked.team !== view.viewerTeam;
+      if (order) {
+        this.handleContextOrder(this.synthetic(point.x, point.y, 2), world);
+        return;
+      }
+    }
+
+    // `clickSelect` owns double-click detection (two taps of the same kind
+    // inside the window select every one of that kind), so it is not repeated
+    // here — doing so matched on the first tap.
+    this.clickSelect(this.synthetic(point.x, point.y, 0), false);
+  };
+
+  private onTouchCancel = (event: TouchEvent): void => {
+    if (this.touch?.longPressTimer != null) window.clearTimeout(this.touch.longPressTimer);
+    this.touch = null;
+    this.pinch = null;
+    event.preventDefault();
+  };
+
+  /**
+   * Watch rendered frame times and drop a quality tier once if the device
+   * cannot keep up. Called from the controller's render loop.
+   */
+  sampleFrame(): void {
+    if (this.disposed) return;
+    const now = performance.now();
+    const last = this.lastFrameAt;
+    this.lastFrameAt = now;
+    if (last === 0) return;
+    if (!this.qualityWatch && isMobileHardware()) this.qualityWatch = new FrameBudget(30, 120);
+    const watch = this.qualityWatch;
+    if (!watch) return;
+    if (!watch.push(now - last)) return;
+    const next: QualityTier | undefined = downgrade(this.options.scene.quality.tier);
+    if (next) this.options.scene.applyQuality(next);
   }
 
   /* ---------------- pointer ---------------- */
@@ -248,7 +478,7 @@ export class BattleInput {
     return renderableEntities(view);
   }
 
-  private clickSelect(event: PointerEvent, additive: boolean): void {
+  private clickSelect(event: PointerLike, additive: boolean): void {
     const view = this.options.getView();
     const candidates = this.viewEntities();
     const id = this.options.scene.pickEntity(event.clientX, event.clientY, candidates);
@@ -406,7 +636,7 @@ export class BattleInput {
     this.options.onSelectionChanged?.(next);
   }
 
-  private handleContextOrder(event: PointerEvent, world: Vec2 | null): void {
+  private handleContextOrder(event: PointerLike, world: Vec2 | null): void {
     const view = this.options.getView();
     const selection = this.options.getSelection();
     const selected = [...selection]
@@ -541,7 +771,7 @@ export class BattleInput {
 
   /* ---------------- placement ---------------- */
 
-  private placeStructure(event: PointerEvent): void {
+  private placeStructure(event: PointerLike): void {
     const view = this.options.getView();
     const kind = this.options.getPlacement();
     if (!kind) return;

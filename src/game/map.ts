@@ -82,10 +82,20 @@ export const MAP_PRESETS: MapPreset[] = [
   }
 ];
 
+/**
+ * Four deployment slots, ordered so a 2v2 reads as two opposing pairs: slot 0
+ * faces slot 1 across the long axis and slot 2 faces slot 3 across the short
+ * one, giving each pair roughly mirrored terrain. A 1v1 uses slots 0 and 1.
+ */
 const BASE_TILES: Vec2[] = [
   { x: 13, y: 32 },
-  { x: 42, y: 11 }
+  { x: 42, y: 11 },
+  { x: 13, y: 11 },
+  { x: 42, y: 32 }
 ];
+
+/** How many deployment slots the generated terrain guarantees to be usable. */
+export const SPAWN_SLOTS = BASE_TILES.length;
 
 const POOL_ANCHORS: Vec2[] = [
   { x: 12, y: 26 },
@@ -125,8 +135,9 @@ export function createMap(seed: number, presetId = "dust-basin"): MatchMap {
   }
 
   const protectedZones: { x: number; y: number; radius: number }[] = [];
+  // Every deployment slot gets a clear pad, so a 2v2 has four buildable corners
+  // rather than two plus whatever the rock pass happened to leave.
   for (const base of BASE_TILES) protectedZones.push({ ...base, radius: BASE_RADIUS_TILES });
-  for (const base of [BASE_TILES[1]]) protectedZones.push({ ...base, radius: BASE_RADIUS_TILES });
   for (const pool of allPools) protectedZones.push({ x: pool.x + 0.5, y: pool.y + 0.5, radius: POOL_RADIUS_TILES });
 
   const isProtected = (x: number, y: number): boolean =>
@@ -290,31 +301,38 @@ export function createMap(seed: number, presetId = "dust-basin"): MatchMap {
     }
   };
 
-  // Keep both spawns connected, then make every pool reachable from a spawn.
-  let reach = reachableFrom(BASE_TILES[0]);
-  const targetIndex = BASE_TILES[1].y * MAP_WIDTH + BASE_TILES[1].x;
-  if (!reach[targetIndex]) {
-    carveLine(BASE_TILES[0], BASE_TILES[1], 3);
-    reach = reachableFrom(BASE_TILES[0]);
+  // Keep every deployment slot on one connected landmass. Diagonal pairs are
+  // carved directly, and any slot still cut off gets a corridor to its partner.
+  for (const [a, b] of [
+    [0, 1],
+    [2, 3],
+    [0, 2],
+    [1, 3]
+  ] as const) {
+    let reach = reachableFrom(BASE_TILES[a]);
+    if (reach[BASE_TILES[b].y * MAP_WIDTH + BASE_TILES[b].x]) continue;
+    carveLine(BASE_TILES[a], BASE_TILES[b], 3);
   }
 
+  // Every pool must be reachable from the nearest slot, or an extractor taken
+  // there would be unreachable for the commander who owns that corner.
+  const nearestBase = (pool: Vec2): Vec2 => {
+    let best = BASE_TILES[0];
+    let bestDistance = Infinity;
+    for (const base of BASE_TILES) {
+      const distance = Math.hypot(base.x - pool.x, base.y - pool.y);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = base;
+      }
+    }
+    return best;
+  };
   for (const pool of allPools) {
     const anchor = { x: pool.x, y: pool.y + 1 };
-    if (reach[anchor.y * MAP_WIDTH + anchor.x]) continue;
-    const nearestBase = BASE_TILES[0];
-    carveLine(anchor, nearestBase, 2);
-    reach = reachableFrom(BASE_TILES[0]);
-  }
-
-  // Ensure the mirrored spawn can reach its own pools too.
-  const reachMirror = reachableFrom(BASE_TILES[1]);
-  for (const base of [BASE_TILES[1]]) {
-    let visited = reachMirror;
-    const index = base.y * MAP_WIDTH + base.x;
-    if (!visited[index]) {
-      carveLine(base, BASE_TILES[0], 3);
-      visited = reachableFrom(BASE_TILES[1]);
-    }
+    const base = nearestBase(pool);
+    if (reachableFrom(base)[anchor.y * MAP_WIDTH + anchor.x]) continue;
+    carveLine(anchor, base, 2);
   }
 
   // Flatten the base pads after everything else so construction always fits.
