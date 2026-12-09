@@ -3662,141 +3662,176 @@ select.text-input {
 }
 
 /* ==========================================================================
-   Deployment board (skirmish + lobby)
+   Deployment table (skirmish + lobby)
    ========================================================================== */
 
-.deploy-board-wrap {
+.deploy-table-wrap {
   display: grid;
   gap: 10px;
 }
 
-/* Two columns of two pads, mirroring how the map pairs its corners. */
-.deploy-board {
+.deploy-table {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.deploy-pad {
-  position: relative;
-  display: grid;
-  gap: 4px;
-  padding: 10px 12px;
-  text-align: left;
-  cursor: pointer;
-  background: #0e1114;
   border: 1px solid var(--line);
-  border-left: 3px solid var(--line);
-  color: var(--text);
-  transition: border-color 0.16s ease, background 0.16s ease, transform 0.16s ease;
+  background: #0c0f11;
 }
 
-.deploy-pad:hover {
-  border-color: rgba(240, 138, 72, 0.5);
-}
-
-.deploy-pad.team-0 {
-  border-left-color: #58c07a;
-  background: linear-gradient(100deg, rgba(88, 192, 122, 0.1), rgba(14, 17, 20, 0.95) 62%);
-}
-
-.deploy-pad.team-1 {
-  border-left-color: #d8622a;
-  background: linear-gradient(100deg, rgba(216, 98, 42, 0.12), rgba(14, 17, 20, 0.95) 62%);
-}
-
-.deploy-pad.team-default {
-  border-left-color: rgba(232, 226, 214, 0.22);
-}
-
-.deploy-pad.is-empty {
-  opacity: 0.78;
-}
-
-.deploy-pad.is-player {
-  border-color: var(--accent-bright);
-  box-shadow: inset 0 0 0 1px rgba(255, 190, 136, 0.4);
-}
-
-.deploy-pad.is-selected {
-  outline: 2px solid rgba(255, 190, 136, 0.85);
-  outline-offset: -2px;
-}
-
-.deploy-pad-head {
-  display: flex;
+/* Number · commander · allegiance · spawn · actions */
+.deploy-row {
+  display: grid;
+  grid-template-columns: 54px minmax(0, 1fr) 116px 116px 44px;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
+  gap: 10px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--line-soft);
 }
 
-.deploy-pad-slot,
-.deploy-pad-owner,
-.deploy-pad-team {
+.deploy-row:first-child {
+  border-top: none;
+}
+
+.deploy-head {
   font-family: var(--font-mono);
   font-size: 9.5px;
-  letter-spacing: 0.18em;
-}
-
-.deploy-pad-slot {
+  letter-spacing: 0.2em;
   color: var(--muted-2);
+  background: rgba(255, 255, 255, 0.02);
+  padding: 7px 10px;
 }
 
-.deploy-pad-owner {
-  padding: 1px 6px;
-  border: 1px solid currentColor;
-  color: var(--muted);
+/* Each commander owns a hue: the number is painted in it and the row is
+   washed with the same colour on the left edge. */
+.deploy-number {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  font-family: var(--font-mono);
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--commander-glow, #ffd0a3);
+  background: color-mix(in srgb, var(--commander-color, #888) 26%, transparent);
+  border: 1px solid var(--commander-color, #888);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--commander-glow, #888) 28%, transparent);
+  text-shadow: 0 0 10px color-mix(in srgb, var(--commander-glow, #888) 60%, transparent);
 }
 
-.deploy-pad-owner.kind-player {
-  color: #ffd0a3;
+.deploy-row.kind-player {
+  background: linear-gradient(90deg, rgba(240, 138, 72, 0.07), transparent 55%);
 }
 
-.deploy-pad-owner.kind-bot {
-  color: #9fc7e8;
+.deploy-row.kind-remote {
+  background: linear-gradient(90deg, rgba(120, 170, 220, 0.06), transparent 55%);
 }
 
-.deploy-pad-owner.kind-open {
-  color: rgba(232, 226, 214, 0.4);
-}
-
-.deploy-pad-name {
-  font-size: 13px;
+.deploy-cell-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13.5px;
   font-weight: 600;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.02em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.deploy-pad-team {
-  color: var(--muted-2);
+.deploy-badge {
+  padding: 1px 6px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.16em;
+  border: 1px solid rgba(232, 226, 214, 0.3);
+  color: var(--muted);
 }
 
-.deploy-toolbar {
+.deploy-badge.is-you {
+  border-color: var(--accent-bright);
+  color: var(--accent-bright);
+}
+
+.deploy-badge.is-ai {
+  border-color: rgba(120, 170, 220, 0.5);
+  color: #9fc7e8;
+}
+
+.deploy-cell-team,
+.deploy-cell-slot {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  color: var(--muted);
+}
+
+.deploy-cell-actions {
+  display: flex;
+  gap: 4px;
+  justify-content: flex-end;
+}
+
+.deploy-select {
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  color: var(--text);
+  background: #12161a;
+  border: 1px solid var(--line);
+  cursor: pointer;
+}
+
+.deploy-select:hover {
+  border-color: rgba(240, 138, 72, 0.55);
+}
+
+.deploy-select:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 1px;
+}
+
+.deploy-icon-button {
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+}
+
+.deploy-icon-button .btn-icon {
+  width: 16px;
+  height: 16px;
+}
+
+.deploy-footer {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  min-height: 38px;
 }
 
-.deploy-toolbar .deploy-action {
-  min-height: 34px;
-  padding: 0 12px;
+.deploy-footer .deploy-action {
+  min-height: 36px;
+  padding: 0 14px;
   font-size: 10.5px;
   letter-spacing: 0.14em;
 }
 
-.deploy-difficulty {
+.deploy-footer .deploy-difficulty {
   width: auto;
-  min-height: 34px;
-  padding: 4px 10px;
-  font-size: 11px;
+  min-height: 36px;
 }
 
-.deploy-hint,
+.deploy-empty {
+  margin: 0;
+  padding: 14px 10px;
+  font-size: 12.5px;
+  color: var(--muted-2);
+}
+
 .deploy-summary {
+  margin: 0;
   font-family: var(--font-mono);
   font-size: 10.5px;
   letter-spacing: 0.14em;
@@ -3805,6 +3840,26 @@ select.text-input {
 
 .deploy-summary.is-empty {
   display: none;
+}
+
+/* The briefing names the colour your own army wears. */
+.briefing-army {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  color: var(--muted);
+}
+
+.briefing-army-swatch {
+  width: 12px;
+  height: 12px;
+  background: var(--commander-color, #888);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  box-shadow: 0 0 10px var(--commander-color, transparent);
 }
 
 .deploy-note {
@@ -3880,11 +3935,16 @@ select.text-input {
     font-size: 15px;
   }
 
-  .deploy-pad {
-    min-height: 62px;
+  .deploy-row {
+    min-height: 56px;
   }
 
-  .deploy-toolbar .deploy-action,
+  .deploy-select,
+  .deploy-icon-button {
+    min-height: 40px;
+  }
+
+  .deploy-footer .deploy-action,
   .lobby-actions button,
   .room-actions button,
   .practice-row button,
@@ -3906,9 +3966,43 @@ select.text-input {
 }
 
 @media (max-width: 720px) {
-  .deploy-board {
-    grid-template-columns: 1fr;
+  /* Drop the table to three columns: number, commander, and the two selects
+     stacked under the name so nothing is squeezed off-screen. */
+  .deploy-row {
+    grid-template-columns: 44px minmax(0, 1fr) 44px;
+    grid-template-areas:
+      "number name actions"
+      ". team team"
+      ". slot slot";
+    row-gap: 6px;
   }
+
+  .deploy-number { grid-area: number; }
+  .deploy-cell-name { grid-area: name; }
+  .deploy-cell-team {
+    grid-area: team;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .deploy-cell-slot {
+    grid-area: slot;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .deploy-cell-team::before { content: "ALLEGIANCE"; }
+  .deploy-cell-slot::before { content: "SPAWN"; }
+  .deploy-cell-team::before,
+  .deploy-cell-slot::before {
+    flex: 0 0 76px;
+    font-family: var(--font-mono);
+    font-size: 9px;
+    letter-spacing: 0.18em;
+    color: var(--muted-2);
+  }
+  .deploy-cell-actions { grid-area: actions; }
+  .deploy-head { display: none; }
 
   .setup-layout,
   .lobby-layout {

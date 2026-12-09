@@ -16,7 +16,7 @@ import type {
   UnitState
 } from "../game/types";
 import { TERRAIN_LAVA, TERRAIN_POOL, TERRAIN_ROCK, TERRAIN_WATER } from "../game/types";
-import { TEAM_PALETTES } from "./render3d/models";
+import { paletteForCommander } from "./render3d/models";
 import { AIR_VISUAL_HEIGHT, type BattleScene } from "./render3d/battleScene";
 import { entityForSelection, renderableEntities, type MatchView } from "./viewState";
 import { clear, el, formatNumber } from "../app/dom";
@@ -248,7 +248,10 @@ export class BattleHud {
     }
     this.lastDomUpdate = now;
 
-    const palette = TEAM_PALETTES[view.viewerTeam];
+    // The HUD accent follows the viewer's own commander colour, not the
+    // alignment, so a player on the blue pad sees blue chrome.
+    const viewerSlot = view.players.find((player) => player.id === view.viewerPlayerId)?.spawnSlot;
+    const palette = paletteForCommander(viewerSlot, view.viewerTeam);
     this.root.style.setProperty("--team-color", `#${palette.primary.toString(16).padStart(6, "0")}`);
     this.root.style.setProperty("--team-glow", `#${palette.glow.toString(16).padStart(6, "0")}`);
 
@@ -370,7 +373,8 @@ export class BattleHud {
     const first = selected[0];
     const foreign = first.team !== view.viewerTeam;
     const faction = factionLabel(first.team);
-    const palette = TEAM_PALETTES[first.team];
+    const ownerSlot = view.players.find((player) => player.id === first.ownerId)?.spawnSlot;
+    const palette = paletteForCommander(ownerSlot ?? view.viewerTeam, first.team);
     this.selectionTeam.classList.remove("hidden");
     this.selectionTeam.style.setProperty("--selection-color", `#${palette.primary.toString(16).padStart(6, "0")}`);
     this.selectionTeamName.textContent = `${faction} · ${foreign ? "ENEMY" : "ALLIED"}`;
@@ -943,7 +947,10 @@ export class BattleHud {
       if (!visible) continue;
       const x = (entity.x / (view.map.width * view.map.tileSize)) * width;
       const y = (entity.y / (view.map.height * view.map.tileSize)) * height;
-      const palette = TEAM_PALETTES[entity.team];
+      // Minimap dots use the commander's colour, so four-way matches stay
+      // readable instead of collapsing into two hues.
+      const entitySlot = view.players.find((player) => player.id === entity.ownerId)?.spawnSlot;
+      const palette = paletteForCommander(entitySlot ?? entity.team, entity.team);
       context.fillStyle = `#${palette.glow.toString(16).padStart(6, "0")}`;
       if (entity.category === "building") {
         const size = Math.max(3, entity.radius / 22);

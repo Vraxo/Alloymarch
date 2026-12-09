@@ -217,65 +217,109 @@ describe("application shell", () => {
     expect(app.currentScreen).toBe("home");
   });
 
-  it("offers a four-pad deployment board on the skirmish screen", () => {
+  it("lays commanders out in a numbered, coloured table", () => {
     const { app, root } = mount();
     app.showSkirmish();
-    const pads = root.querySelectorAll(".deploy-pad");
-    expect(pads).toHaveLength(4);
-    // The human starts on the south-west pad and the AI opposite them.
-    expect(root.querySelector(".deploy-pad[data-slot='0']")?.classList.contains("is-player")).toBe(true);
-    expect(root.querySelector(".deploy-pad[data-slot='1']")?.classList.contains("is-bot")).toBe(false);
-    expect(root.querySelector(".deploy-summary")?.textContent).toContain("1 vs 1");
 
-    // Move the player to the north-west pad; the old pad opens up.
-    (root.querySelector(".deploy-pad[data-slot='2']") as HTMLButtonElement).click();
-    const takeMine = [...root.querySelectorAll<HTMLButtonElement>(".deploy-toolbar button")].find((button) =>
-      button.textContent?.includes("DEPLOY ME HERE")
+    // Header plus one row per commander.
+    const rows = [...root.querySelectorAll(".deploy-row:not(.deploy-head)")];
+    expect(rows).toHaveLength(2);
+    expect(root.querySelector(".deploy-head")?.textContent).toContain("COMMANDER");
+    expect(root.querySelector(".deploy-head")?.textContent).toContain("ALLEGIANCE");
+    expect(root.querySelector(".deploy-head")?.textContent).toContain("SPAWN");
+
+    // The number cell carries the commander's own colour.
+    const firstNumber = rows[0].querySelector(".deploy-number") as HTMLElement;
+    expect(firstNumber.textContent).toBe("1");
+    expect(firstNumber.style.getPropertyValue("--commander-color")).not.toBe("");
+    const secondNumber = rows[1].querySelector(".deploy-number") as HTMLElement;
+    expect(secondNumber.textContent).toBe("2");
+    // Distinct spawns must be distinct colours.
+    expect(firstNumber.style.getPropertyValue("--commander-color")).not.toBe(
+      secondNumber.style.getPropertyValue("--commander-color")
     );
-    expect(takeMine).toBeTruthy();
-    takeMine!.click();
-    expect(root.querySelector(".deploy-pad[data-slot='2']")?.classList.contains("is-player")).toBe(true);
-    expect(root.querySelector(".deploy-pad[data-slot='0']")?.classList.contains("is-player")).toBe(false);
-    expect(root.querySelector(".deploy-pad[data-slot='0']")?.classList.contains("is-empty")).toBe(true);
+
+    // Names, and AI seats are labelled as such with their number.
+    expect(rows[0].querySelector(".deploy-cell-name")?.textContent).toContain("Commander");
+    const aiRow = rows.find((row) => row.querySelector(".deploy-badge.is-ai"))!;
+    expect(aiRow).toBeTruthy();
+    expect(aiRow.querySelector(".deploy-cell-name")?.textContent).toContain("Marshal AI");
+
+    // Allegiances are alphabetical and shown as names, not numbers.
+    const teams = [...root.querySelectorAll<HTMLSelectElement>(".deploy-team-select")].map(
+      (select) => select.value
+    );
+    expect(teams).toEqual(["0", "1"]);
+    expect([...root.querySelectorAll<HTMLSelectElement>(".deploy-team-select")[0].options].map((o) => o.textContent)).toEqual([
+      "Crimson",
+      "Teal"
+    ]);
   });
 
-  it("adds and removes AI commanders and refuses a one-sided deployment", () => {
+  it("re-arranges allegiance and spawn point from the table", () => {
     const { app, root } = mount();
     app.showSkirmish();
-    const addAi = [...root.querySelectorAll<HTMLButtonElement>(".deploy-toolbar button")].find((button) =>
-      button.textContent?.includes("ADD AI")
-    );
-    expect(addAi).toBeTruthy();
-    addAi!.click();
-    // Adding AI fills a free pad, so both sides stay legal.
-    expect(root.querySelectorAll(".deploy-pad.is-occupied, .deploy-pad.is-player")).toHaveLength(3);
-    expect(root.querySelector(".deploy-summary")?.textContent).toContain("3 of 4 pads");
+    const rows = () => [...root.querySelectorAll(".deploy-row:not(.deploy-head)")];
 
-    // A 4-pad board with no opponent cannot deploy.
-    const pads = [...root.querySelectorAll<HTMLButtonElement>(".deploy-pad")];
-    const aiPad = pads.find((pad) => pad.querySelector(".kind-bot"));
-    expect(aiPad).toBeTruthy();
-    aiPad!.click();
-    const remove = [...root.querySelectorAll<HTMLButtonElement>(".deploy-toolbar button")].find((button) =>
-      button.textContent?.includes("REMOVE")
-    );
-    expect(remove).toBeTruthy();
-    remove!.click();
-    // Two AI seats remain; take one away so only green is left.
-    for (const pad of [...root.querySelectorAll<HTMLButtonElement>(".deploy-pad")]) {
-      if (pad.querySelector(".kind-bot")) {
-        pad.click();
-        const drop = [...root.querySelectorAll<HTMLButtonElement>(".deploy-toolbar button")].find(
-          (button) => button.textContent?.includes("REMOVE")
-        );
-        drop?.click();
-      }
-    }
-    expect(root.querySelector(".deploy-summary")?.textContent).toContain("add at least one opponent");
+    // Flip the AI to the player's allegiance.
+    const aiRow = rows().find((row) => row.querySelector(".deploy-badge.is-ai"))!;
+    const teamSelect = aiRow.querySelector(".deploy-team-select") as HTMLSelectElement;
+    teamSelect.value = "0";
+    teamSelect.dispatchEvent(new Event("change"));
+    expect(root.querySelector(".deploy-summary")?.textContent).toContain("Crimson 2");
+    // Two commanders on one side is not a deployable match.
     (root.querySelector(".deploy") as HTMLButtonElement).click();
-    // The deployment is refused and the reason is shown inline.
-    expect(root.querySelector(".deploy-note")?.textContent).toContain("at least one");
-    expect(app.currentScreen).toBe("skirmish");
+    expect(root.querySelector(".deploy-note")?.textContent).toContain("Both allegiances need a commander.");
+
+    // Move the AI to spawn 4; the numbered cell and its colour follow it.
+    const movedRow = rows().find((row) => row.querySelector(".deploy-badge.is-ai"))!;
+    const before = (movedRow.querySelector(".deploy-number") as HTMLElement).style.getPropertyValue("--commander-color");
+    const slotSelect = movedRow.querySelector(".deploy-slot-select") as HTMLSelectElement;
+    slotSelect.value = "3";
+    slotSelect.dispatchEvent(new Event("change"));
+    const after = rows().find((row) => row.querySelector(".deploy-badge.is-ai"))!;
+    expect(after.querySelector(".deploy-number")?.textContent).toBe("4");
+    expect((after.querySelector(".deploy-number") as HTMLElement).style.getPropertyValue("--commander-color")).not.toBe(before);
+  });
+
+  it("adds and removes AI commanders from the table footer", () => {
+    const { app, root } = mount();
+    app.showSkirmish();
+    const footerButton = (label: string) =>
+      [...root.querySelectorAll<HTMLButtonElement>(".deploy-footer button")].find((button) =>
+        button.textContent?.includes(label)
+      );
+
+    expect(footerButton("ADD AI")).toBeTruthy();
+    footerButton("ADD AI")!.click();
+    expect(root.querySelectorAll(".deploy-row:not(.deploy-head)")).toHaveLength(3);
+    // With one commander a side, the newcomer fills whichever side has fewer
+    // seats; a tie resolves to the first allegiance, so this is a 2v1 rather
+    // than a 3-way pile-up.
+    expect(root.querySelector(".deploy-summary")?.textContent).toContain("Crimson 2");
+    expect(root.querySelector(".deploy-summary")?.textContent).toContain("Teal 1");
+    expect(root.querySelector(".deploy-summary")?.textContent).toContain("3 of 4 spawns");
+
+    // Remove the newest AI again.
+    const aiRows = [...root.querySelectorAll(".deploy-row:not(.deploy-head)")].filter((row) =>
+      row.querySelector(".deploy-badge.is-ai")
+    );
+    (aiRows[0].querySelector(".deploy-icon-button") as HTMLButtonElement).click();
+    expect(root.querySelectorAll(".deploy-row:not(.deploy-head)")).toHaveLength(2);
+  });
+
+  it("names the colour of your own army in the briefing", () => {
+    const { app, root } = mount();
+    app.showSkirmish();
+    expect(root.querySelector(".briefing-army")?.textContent).toContain("Spawn 1");
+    expect(root.querySelector(".briefing-army")?.textContent).toContain("Verdant");
+    // Moving your own spawn changes the colour named.
+    const mine = root.querySelector(".deploy-row.kind-player") as HTMLElement;
+    const slot = mine.querySelector(".deploy-slot-select") as HTMLSelectElement;
+    slot.value = "1";
+    slot.dispatchEvent(new Event("change"));
+    expect(root.querySelector(".briefing-army")?.textContent).toContain("Spawn 2");
+    expect(root.querySelector(".briefing-army")?.textContent).toContain("Ember");
   });
 
   it("shows an explicit no-server screen instead of hiding multiplayer", () => {

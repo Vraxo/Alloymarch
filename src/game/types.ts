@@ -419,6 +419,8 @@ export type CommandResult = { ok: true; applied: number } | { ok: false; error: 
 export interface SnapshotPlayer {
   id: PlayerId;
   team: TeamId;
+  /** Deployment pad this commander holds; drives their per-commander colour. */
+  spawnSlot: number;
   name: string;
   credits: number;
   income: number;
