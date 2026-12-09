@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { BattleHud, type HudCallbacks } from "../../src/battle/hud";
 import type { BattleScene } from "../../src/battle/render3d/battleScene";
 import type { AudioSettings } from "../../src/audio/audioSettings";
+import { createView } from "../../src/battle/viewState";
+import { createMap } from "../../src/game/map";
 
 /** jsdom has no canvas backend, so hand the HUD a do-nothing 2D context. */
 function stubCanvas2d(): void {
@@ -102,7 +104,96 @@ describe("field pause menu", () => {
       expect(actions).toContain("SURRENDER");
       expect(actions).toContain("RESTART SKIRMISH");
       expect(actions).toContain("ABANDON MISSION");
+      // Settings are a separate screen, not a wall of sliders in the middle of
+      // the pause list.
+      expect(labels(panel)).toEqual([]);
+      const openSettings = panel.querySelector('[data-action="pause-settings"]') as HTMLButtonElement;
+      expect(openSettings.textContent).toBe("SETTINGS");
+    } finally {
+      game.cleanup();
+    }
+  });
+
+  it("reaches settings through their own button, and comes back", () => {
+    const game = harness();
+    try {
+      game.hud.showPause({ online: false });
+      const openSettings = game.host.querySelector('[data-action="pause-settings"]') as HTMLButtonElement;
+      openSettings.click();
+
+      const panel = game.host.querySelector(".pause-panel")!;
+      expect(panel.querySelector(".modal-title")?.textContent).toBe("FIELD CONFIGURATION");
       expect(labels(panel)).toEqual(["SFX", "MUSIC", "Edge scroll", "Left-click orders"]);
+
+      const back = panel.querySelector('[data-action="pause-back"]') as HTMLButtonElement;
+      back.click();
+      const pausePanel = game.host.querySelector(".pause-panel")!;
+      expect(pausePanel.querySelector(".modal-title")?.textContent).toBe("OPERATION SUSPENDED");
+    } finally {
+      game.cleanup();
+    }
+  });
+
+  it("resumes when the dimmed field outside the panel is clicked", () => {
+    const game = harness();
+    try {
+      game.hud.showPause({ online: false });
+      const overlay = game.host.querySelector(".overlay-screen")!;
+      // A click on the backdrop itself resumes.
+      overlay.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      expect(game.callbacks.onTogglePause).toHaveBeenCalledTimes(1);
+
+      // A click inside the panel must not, or dragging a slider would dismiss
+      // the menu.
+      game.hud.showPause({ online: false });
+      const panel = game.host.querySelector(".pause-panel") as HTMLElement;
+      panel.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      expect(game.callbacks.onTogglePause).toHaveBeenCalledTimes(1);
+    } finally {
+      game.cleanup();
+    }
+  });
+
+  it("shows the income rate beside the credit balance", () => {
+    const game = harness();
+    try {
+      const view = createView(createMap(20261205, "dust-basin"), 0, 0);
+      view.players.push({
+        id: 0,
+        team: 0,
+        spawnSlot: 0,
+        name: "a",
+        credits: 1234,
+        income: 2.5,
+        alive: true,
+        isBot: false,
+        stats: { kills: 0, unitsBuilt: 0, unitsLost: 0, buildingsBuilt: 0, buildingsLost: 0, creditsEarned: 0 }
+      });
+      // The HUD throttles DOM writes to ~10 Hz, so advance the clock past it.
+      const clock = vi.spyOn(performance, "now");
+      clock.mockReturnValue(10_000);
+      game.hud.update(view, new Set(), { placementKind: null });
+      const value = game.host.querySelector(".credits-block .resource-value")!;
+      // The balance alone leaves the commander guessing at the rate it climbs.
+      expect(value.textContent).toBe("$1,234 (+2.5/s)");
+
+      // With no production there is no rate to show.
+      const idle = createView(createMap(20261205, "dust-basin"), 0, 0);
+      idle.players.push({
+        id: 0,
+        team: 0,
+        spawnSlot: 0,
+        name: "a",
+        credits: 1235,
+        income: 0,
+        alive: true,
+        isBot: false,
+        stats: { kills: 0, unitsBuilt: 0, unitsLost: 0, buildingsBuilt: 0, buildingsLost: 0, creditsEarned: 0 }
+      });
+      clock.mockReturnValue(11_000);
+      game.hud.update(idle, new Set(), { placementKind: null });
+      expect(game.host.querySelector(".credits-block .resource-value")!.textContent).toBe("$1,235");
+      clock.mockRestore();
     } finally {
       game.cleanup();
     }
@@ -112,6 +203,7 @@ describe("field pause menu", () => {
     const game = harness();
     try {
       game.hud.showPause({ online: false });
+      (game.host.querySelector('[data-action="pause-settings"]') as HTMLButtonElement).click();
       const panel = game.host.querySelector(".pause-panel")!;
 
       const slider = panel.querySelector(".pause-slider") as HTMLInputElement;

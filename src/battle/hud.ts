@@ -89,6 +89,8 @@ export class BattleHud {
   private readonly commandGrid: HTMLElement;
   private readonly commandFooter: HTMLElement;
   private readonly pauseOverlay: HTMLElement;
+  /** True while the settings screen, rather than the pause list, is showing. */
+  private pauseSettingsVisible = false;
   private readonly resultsOverlay: HTMLElement;
   private dragRect: { x0: number; y0: number; x1: number; y1: number } | null = null;
   private alerts: AlertEntry[] = [];
@@ -254,7 +256,12 @@ export class BattleHud {
     this.root.style.setProperty("--team-glow", `#${palette.glow.toString(16).padStart(6, "0")}`);
 
     const me = view.players.find((player) => player.id === view.viewerPlayerId);
-    this.creditsValue.textContent = `$${formatNumber(me?.credits ?? 0)}`;
+    // The balance alone leaves the commander guessing at the rate it climbs, so
+    // the income is shown beside it — a per-second figure, because that is what
+    // the simulation actually adds.
+    const income = me?.income ?? 0;
+    const rate = income > 0 ? ` (+${income.toFixed(1)}/s)` : "";
+    this.creditsValue.textContent = `$${formatNumber(me?.credits ?? 0)}${rate}`;
 
     this.renderAlerts(now);
     this.renderSelection(view, selection);
@@ -984,6 +991,7 @@ export class BattleHud {
   goToPauseMenu(): void {
     const options = this.pauseOptions;
     if (!options) return;
+    this.pauseSettingsVisible = false;
     this.pauseOverlay.classList.remove("hidden");
     clear(this.pauseOverlay);
     const panel = el("div", "modal-panel pause-panel");
@@ -991,10 +999,16 @@ export class BattleHud {
       el("div", "modal-tag", "FIELD PAUSE"),
       el("h2", "modal-title", "OPERATION SUSPENDED"),
       el("p", "modal-copy", options.online ? "Online matches keep running while this menu is open." : "The simulation is paused."),
-      el("p", "modal-copy modal-copy-quiet", "Esc resumes. Settings below apply immediately and are stored on this device.")
+      el("p", "modal-copy modal-copy-quiet", "Esc resumes. Click outside this panel to resume too.")
     );
 
-    panel.appendChild(this.pauseSettings());
+    // Settings live behind their own screen: a pause menu should be a list of
+    // things you might want to do, not a wall of sliders.
+    const settingsButton = el("button", "ghost-button wide", "SETTINGS");
+    settingsButton.type = "button";
+    settingsButton.dataset.action = "pause-settings";
+    settingsButton.addEventListener("click", () => this.showPauseSettings(options));
+    panel.appendChild(settingsButton);
 
     const actions = el("div", "modal-actions");
     const resume = el("button", "primary-button", options.online ? "RETURN TO BATTLE" : "RESUME");
@@ -1019,6 +1033,47 @@ export class BattleHud {
     actions.append(exit);
     panel.appendChild(actions);
     this.pauseOverlay.appendChild(panel);
+    // Clicking the dimmed field outside the panel resumes, the way every other
+    // game's pause screen does. Only a click that lands on the backdrop itself
+    // counts, so dragging a slider never dismisses the menu.
+    this.pauseOverlay.onclick = (event) => {
+      if (event.target !== this.pauseOverlay) return;
+      event.stopPropagation();
+      this.callbacks.onTogglePause();
+    };
+  }
+
+  /**
+   * The settings screen, reached from the pause menu. It replaces the pause
+   * panel in place so Escape still resumes the match from either one.
+   */
+  showPauseSettings(options: { online: boolean }): void {
+    this.pauseOptions = options;
+    this.pauseSettingsVisible = true;
+    this.pauseOverlay.classList.remove("hidden");
+    clear(this.pauseOverlay);
+    const panel = el("div", "modal-panel pause-panel");
+    panel.append(
+      el("div", "modal-tag", "SETTINGS"),
+      el("h2", "modal-title", "FIELD CONFIGURATION"),
+      el("p", "modal-copy modal-copy-quiet", "Changes apply immediately and are stored on this device.")
+    );
+    panel.appendChild(this.pauseSettings());
+    const actions = el("div", "modal-actions");
+    const back = el("button", "primary-button", "BACK");
+    back.type = "button";
+    back.dataset.action = "pause-back";
+    back.addEventListener("click", () => this.goToPauseMenu());
+    actions.appendChild(back);
+    panel.appendChild(actions);
+    this.pauseOverlay.appendChild(panel);
+    this.pauseOverlay.onclick = (event) => {
+      if (event.target !== this.pauseOverlay) return;
+      event.stopPropagation();
+      // From the settings screen the backdrop closes the whole menu; it does
+      // not matter which, and resuming is the friendlier outcome.
+      this.callbacks.onTogglePause();
+    };
   }
 
   /** Kept for the controller's existing call sites. */
@@ -1030,7 +1085,6 @@ export class BattleHud {
   /** The same settings exist in the main menu; this is the in-battle copy. */
   private pauseSettings(): HTMLElement {
     const section = el("section", "pause-settings");
-    section.appendChild(el("div", "pause-settings-head", "SETTINGS"));
     const audio = this.callbacks.getAudioSettings();
     section.append(
       this.sliderRow("SFX", audio.sfxVolume, audio.sfxMuted, (muted) => this.callbacks.setAudioSettings({ ...this.callbacks.getAudioSettings(), sfxMuted: muted }), (volume) =>
@@ -1049,7 +1103,9 @@ export class BattleHud {
         this.mouse = mouseButtonLabels(this.scheme);
         this.callbacks.onControlSettingsChanged?.();
         this.lastSignature = "";
-        this.goToPauseMenu();
+        // Rebuild in place, on whichever pause screen is showing.
+        if (this.pauseSettingsVisible && this.pauseOptions) this.showPauseSettings(this.pauseOptions);
+        else this.goToPauseMenu();
       })
     );
     const fullscreen = el("button", "ghost-button wide", "TOGGLE FULLSCREEN");
@@ -1116,6 +1172,8 @@ export class BattleHud {
 
   hidePause(): void {
     this.pauseOverlay.classList.add("hidden");
+    this.pauseOverlay.onclick = null;
+    this.pauseSettingsVisible = false;
   }
 
   showResults(options: {

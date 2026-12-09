@@ -211,16 +211,10 @@ export function createTerrain(map: MatchMap): TerrainView {
 
   /* ---------------- grass ---------------- */
 
-  // One plan feeds both grass meshes: the short lawn and the tall verge around
-  // each pit. Planning is the quadratic part, so it happens once.
-  const grassPlan = planGrassCells(map);
-  const grass = createGrassField(map, verdant, grassPlan);
+  // The lawn covers every open ground cell. The *pool cell itself* is dressed
+  // by the collar geometry below, not by extra grass around it.
+  const grass = createGrassField(map, verdant, planGrassCells(map));
   if (grass) group.add(grass);
-  // A taller, sparser fringe around every extraction pool. The lawn alone left
-  // a bald-looking ring where the map generator clears its apron; a rim of
-  // longer blades makes the pit sit *in* the field instead of on a dirt pad.
-  const poolFringe = createPoolFringe(map, verdant, grassPlan);
-  if (poolFringe) group.add(poolFringe);
 
   /* ---------------- resource pools ---------------- */
 
@@ -240,6 +234,14 @@ export function createTerrain(map: MatchMap): TerrainView {
     pit.position.set((anchor.x + 0.5) * map.tileSize, 0, (anchor.y + 0.5) * map.tileSize);
     pit.receiveShadow = true;
     poolPits.add(pit);
+
+    // The cell around the hexagon, shaped into a shallow collar. Sharing the
+    // pit's own material keeps the two reading as one excavated basin.
+    const lid = new THREE.Mesh(createPoolCellLid(map.tileSize), pitMaterial);
+    lid.position.copy(pit.position);
+    lid.receiveShadow = true;
+    lid.name = "pool-cell-collar";
+    poolPits.add(lid);
   }
   group.add(poolPits);
 
@@ -299,8 +301,6 @@ export function createTerrain(map: MatchMap): TerrainView {
 export interface GrassCellPlan {
   /** Every open ground cell; gets the dense short lawn. */
   lawn: { x: number; y: number }[];
-  /** Ground cells in the ring just outside each pit; gets the tall verge. */
-  fringe: { x: number; y: number }[];
 }
 
 /**
@@ -312,29 +312,12 @@ export interface GrassCellPlan {
  * dressed like any other lawn cell and a band of taller blades frames the lip.
  */
 export function planGrassCells(map: MatchMap): GrassCellPlan {
-  const plan: GrassCellPlan = { lawn: [], fringe: [] };
-  // Distance to the nearest pit mouth, painted outward from each pool rather
-  // than measured per cell. A map can carry dozens of pools, and the per-cell
-  // version made terrain construction noticeably slower.
-  const nearest = new Float32Array(map.width * map.height).fill(Infinity);
-  for (const pool of map.pools) {
-    const radius = 3;
-    for (let ty = Math.max(0, pool.y - radius); ty <= Math.min(map.height - 1, pool.y + radius); ty += 1) {
-      for (let tx = Math.max(0, pool.x - radius); tx <= Math.min(map.width - 1, pool.x + radius); tx += 1) {
-        const distance = Math.hypot(pool.x - tx, pool.y - ty);
-        const index = ty * map.width + tx;
-        if (distance < nearest[index]) nearest[index] = distance;
-      }
-    }
-  }
+  const plan: GrassCellPlan = { lawn: [] };
   for (let ty = 0; ty < map.height; ty += 1) {
     for (let tx = 0; tx < map.width; tx += 1) {
-      const index = ty * map.width + tx;
       // Pools, water, lava and rock tops stay bare.
-      if (map.terrain[index] !== TERRAIN_GROUND) continue;
+      if (map.terrain[ty * map.width + tx] !== TERRAIN_GROUND) continue;
       plan.lawn.push({ x: tx, y: ty });
-      // Just outside the hexagon: close enough to frame the pit mouth.
-      if (nearest[index] > 1.05 && nearest[index] < 2.2) plan.fringe.push({ x: tx, y: ty });
     }
   }
   return plan;
@@ -409,58 +392,6 @@ function createGrassField(map: MatchMap, verdant: boolean, plan: GrassCellPlan):
         mesh.setMatrixAt(index, dummy.matrix);
         index += 1;
       }
-    }
-  }
-  mesh.count = index;
-  mesh.instanceMatrix.needsUpdate = true;
-  mesh.computeBoundingSphere();
-  return mesh;
-}
-
-/**
- * Tall grass around every resource pool.
- *
- * The map generator flattens a one-tile apron around each pool, so the ring is
- * legal ground with no rock or props on it — which read as a bald patch. This
- * ring of longer, denser blades grows on the turf immediately outside each pit
- * mouth, leaving only the hexagon itself bare.
- */
-function createPoolFringe(map: MatchMap, verdant: boolean, plan: GrassCellPlan): THREE.InstancedMesh | null {
-  if (typeof document === "undefined") return null;
-  const targets = plan.fringe;
-  if (targets.length === 0) return null;
-
-  const texture = createGrassTexture();
-  if (!texture) return null;
-  const material = new THREE.MeshStandardMaterial({
-    // Slightly deeper than the lawn so the ring reads as a shaded verge.
-    color: verdant ? 0x50713c : 0x5c6b3f,
-    map: texture.color,
-    alphaMap: texture.alpha,
-    alphaTest: 0.32,
-    side: THREE.DoubleSide,
-    roughness: 0.94,
-    metalness: 0
-  });
-
-  const perTile = 70;
-  const mesh = new THREE.InstancedMesh(createGrassGeometry(), material, targets.length * perTile);
-  mesh.name = "pool-fringe";
-  mesh.receiveShadow = true;
-  mesh.castShadow = false;
-  const dummy = new THREE.Object3D();
-  let index = 0;
-  for (const cell of targets) {
-    for (let tuft = 0; tuft < perTile; tuft += 1) {
-      const localX = hash2(cell.x * 131 + tuft * 7, cell.y * 47 + 3) * map.tileSize;
-      const localZ = hash2(cell.x * 71 + 13, cell.y * 113 + tuft * 11) * map.tileSize;
-      dummy.position.set(cell.x * map.tileSize + localX, 0, cell.y * map.tileSize + localZ);
-      dummy.rotation.set(0, hash2(cell.x + tuft, cell.y + 5) * Math.PI * 2, 0);
-      // Longer and narrower than the lawn: a verge bending over the lip.
-      dummy.scale.set(6.2, 9 + hash2(tuft, cell.x + cell.y) * 4, 6.2);
-      dummy.updateMatrix();
-      mesh.setMatrixAt(index, dummy.matrix);
-      index += 1;
     }
   }
   mesh.count = index;
@@ -561,9 +492,10 @@ function createGrassTexture(): { color: THREE.CanvasTexture; alpha: THREE.Canvas
 }
 
 /**
- * Opaque alpha mask matching the terrain UVs: white ground, black circles over
- * pool cells. Used with alphaTest so the mesh is still one depth-writing opaque
- * surface, but the ground over each pit is genuinely absent.
+ * The ground mesh under each pool cell, cut away so the excavated collar is what
+ * shows. The cut is the cell's own square, a hair inside the boundary, so the
+ * lawn overlaps the collar's outer edge and no seam shows. Used with alphaTest
+ * so the mesh is still one depth-writing opaque surface.
  */
 function createPoolCutout(map: MatchMap): THREE.Texture | null {
   if (typeof document === "undefined" || map.pools.length === 0) return null;
@@ -576,20 +508,12 @@ function createPoolCutout(map: MatchMap): THREE.Texture | null {
   context.fillStyle = "#ffffff";
   context.fillRect(0, 0, canvas.width, canvas.height);
   context.fillStyle = "#000000";
+  // A hair inside the cell so the lawn overlaps the collar's outer edge.
+  const half = pixelsPerTile * 0.505;
   for (const pool of map.pools) {
     const centerX = (pool.x + 0.5) * pixelsPerTile;
     const centerY = (pool.y + 0.5) * pixelsPerTile;
-    const radius = pixelsPerTile * 0.43;
-    context.beginPath();
-    for (let corner = 0; corner < 6; corner += 1) {
-      const angle = (corner / 6) * Math.PI * 2;
-      const x = centerX + Math.cos(angle) * radius;
-      const y = centerY + Math.sin(angle) * radius;
-      if (corner === 0) context.moveTo(x, y);
-      else context.lineTo(x, y);
-    }
-    context.closePath();
-    context.fill();
+    context.fillRect(centerX - half, centerY - half, half * 2, half * 2);
   }
   const texture = new THREE.CanvasTexture(canvas);
   texture.wrapS = THREE.ClampToEdgeWrapping;
@@ -920,11 +844,95 @@ function createShoreFoam(maskCanvas: HTMLCanvasElement, maskData: ImageData): TH
  * true hexagon. The outer lip overlaps the hexagon cut in the ground; the
  * extractor rig covers the centre, leaving a readable lip around it.
  */
+/**
+ * One extraction pit.
+ *
+ * The mouth is a hexagon, and the *same cell* around it used to be utterly
+ * flat — the ground plane runs through to the hexagon's lip, so the cell read
+ * as a hexagon punched into a lawn with nothing in between.
+ *
+ * The lid below turns the rest of that cell into a shallow earthen collar: it
+ * runs from the pit's lip out to the cell's own corners and up to ground level,
+ * so the hexagon sits in a sunken basin rather than being pasted on top of the
+ * grass. It is generated from the same jittered-corner geometry as the pit, so
+ * the two can never separate.
+ */
+function createPoolCellLid(tile: number): THREE.BufferGeometry {
+  // The cell that holds the hexagon used to stay a flat sheet of lawn with a
+  // hole stamped through it, so the pit looked pasted on. Now the whole cell is
+  // excavated into a shallow funnel: it meets the lawn exactly at the cell
+  // boundary and sinks to the pit's own mouth, which sits just below ground.
+  //
+  // The ground mesh cuts this entire cell away (see createPoolCutout) and only
+  // this collar fills the cut, so no part of it is buried under the lawn.
+  const mouthRadius = tile * 0.475;
+  const edgeHalf = tile * 0.5;
+  const skirtHalf = tile * 0.53;
+  const lipY = -0.45;
+  const edgeY = -0.02;
+  const segments = 24;
+
+  // Distance from the centre to the mouth hexagon in a given direction. Its
+  // vertices point right and left, matching the pit geometry's own winding.
+  const hexRadius = (angle: number): number => {
+    const step = Math.PI / 3;
+    const offset = (((angle % step) + step) % step) - step / 2;
+    return (mouthRadius * Math.cos(Math.PI / 6)) / Math.cos(offset);
+  };
+  // Distance to a square boundary of the given half-width: the pool cell is a
+  // square, so its corners reach further out than its edges.
+  const squareRadius = (half: number, angle: number): number =>
+    half / Math.max(Math.abs(Math.cos(angle)), Math.abs(Math.sin(angle)));
+
+  const positions: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+
+  const lipColor = new THREE.Color(0x6c6255);
+  const midColor = new THREE.Color(0x5a5245);
+  const edgeColor = new THREE.Color(0x4a4536);
+
+  // One ring of vertices. `blend` 0 is the hexagon mouth, 1 is the cell edge;
+  // in between the radius is interpolated per angle so every ring is monotone
+  // outward and the band can never fold over itself.
+  const ring = (blend: number, half: number, y: number, color: THREE.Color): void => {
+    for (let segment = 0; segment < segments; segment += 1) {
+      const angle = (segment / segments) * Math.PI * 2;
+      const r = hexRadius(angle) + (squareRadius(half, angle) - hexRadius(angle)) * blend;
+      positions.push(Math.cos(angle) * r, y, Math.sin(angle) * r);
+      colors.push(color.r, color.g, color.b);
+    }
+  };
+  ring(0, edgeHalf, lipY, lipColor);
+  ring(0.55, edgeHalf, lipY + (edgeY - lipY) * 0.55, midColor);
+  ring(1, edgeHalf, edgeY, edgeColor);
+  // A skirt runs past the cut so the lawn's cut edge always overlaps the collar
+  // instead of leaving a hairline of missing ground.
+  ring(1, skirtHalf, edgeY - 0.09, edgeColor);
+
+  for (let band = 0; band < 3; band += 1) {
+    const inner = band * segments;
+    const outer = (band + 1) * segments;
+    for (let segment = 0; segment < segments; segment += 1) {
+      const next = (segment + 1) % segments;
+      indices.push(inner + segment, outer + segment, inner + next);
+      indices.push(inner + next, outer + segment, outer + next);
+    }
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
 function createPoolPitGeometry(radius: number): THREE.BufferGeometry {
   const segments = 6;
   const rings = [
-    { radius: 1, y: 0.7, color: new THREE.Color(0x6c6255) },
-    { radius: 0.82, y: 0.15, color: new THREE.Color(0x4b4134) },
+    { radius: 1, y: -0.45, color: new THREE.Color(0x6c6255) },
+    { radius: 0.82, y: -1.6, color: new THREE.Color(0x4b4134) },
     { radius: 0.62, y: -5.2, color: new THREE.Color(0x2a2218) },
     { radius: 0.42, y: -8.2, color: new THREE.Color(0x15110c) },
     { radius: 0.16, y: -9.1, color: new THREE.Color(0x080604) }
