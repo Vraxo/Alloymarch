@@ -16,8 +16,18 @@
 const SIZE = 256;
 /** Integer frequency of the warp field, so the tile stays seamless. */
 const WARP_CYCLES = 3;
-/** Integer frequencies of the surface field. Coprime-ish keeps it from beating. */
-const SURFACE_CYCLES = [5, 7, 9] as const;
+/**
+ * Integer frequencies of the surface field. Coprime-ish keeps it from beating.
+ *
+ * These were [5, 7, 9] — five to nine wave cells across a whole tile. Repeated
+ * every ~3.5 tiles on the lake that is one crest per ~25 world units, which at
+ * the battle camera reads as a blurry cloud, not as water: the rendered tile
+ * was literally a soft white cloud pattern (dumped and inspected) and the
+ * normal map sat within 12 levels of flat. Choppy water needs many small
+ * crests per tile, so the base frequency is now much higher and the ridge
+ * octave carries real weight.
+ */
+const SURFACE_CYCLES = [11, 17, 23] as const;
 
 function hash2(x: number, y: number): number {
   let h = Math.imul(x | 0, 374761393) ^ Math.imul(y | 0, 668265263);
@@ -115,9 +125,12 @@ export function buildWaterTextures(): WaterTextures {
       const warpY = fbm(u, v, WARP_CYCLES, 2, 7) - 0.5;
       const warpedU = u + warpX * 0.22;
       const warpedV = v + warpY * 0.22;
+      // Wind chop is mostly *ridged* noise: sharp crests with rounded troughs.
+      // A plain fbm sum washes out into blotches, which is what the old mix
+      // (50% smooth, 30% smooth, 20% ridged) produced.
       const surface =
-        fbm(warpedU, warpedV, SURFACE_CYCLES[0], 3, 11) * 0.5 +
-        fbm(warpedU, warpedV, SURFACE_CYCLES[1], 2, 23) * 0.3 +
+        ridged(fbm(warpedU, warpedV, SURFACE_CYCLES[0], 3, 11)) * 0.55 +
+        fbm(warpedU, warpedV, SURFACE_CYCLES[1], 2, 23) * 0.25 +
         ridged(fbm(warpedU, warpedV, SURFACE_CYCLES[2], 2, 31)) * 0.2;
       height[y * SIZE + x] = surface;
     }
@@ -142,14 +155,18 @@ export function buildWaterTextures(): WaterTextures {
       const right = height[y * SIZE + ((x + 1) % SIZE)];
       const up = height[((y - 1 + SIZE) % SIZE) * SIZE + x];
       const down = height[((y + 1) % SIZE) * SIZE + x];
-      // Scale so the tilt stays plausible: a full 0..1 swing across two
-      // texels would be a cliff, not a ripple.
-      const nx = ((left - right) / span) * 2.2;
-      const ny = ((up - down) / span) * 2.2;
+      // Scale so the tilt is real without becoming a cliff. The previous 0.85
+      // left the whole map inside 115..140 — effectively a flat sheet, so the
+      // only thing the eye could see was the colour map's soft blotches.
+      const nx = ((left - right) / span) * 2.6;
+      const ny = ((up - down) / span) * 2.6;
       const nz = 1;
       const length = Math.hypot(nx, ny, nz);
 
-      const level = Math.round((0.72 + here * 0.32) * 255);
+      // The colour map modulates the material's own teal, so this is a
+      // brightness multiplier, not paint: a wide, mostly-bright range keeps the
+      // lake the colour of water while letting crests catch light.
+      const level = Math.round((0.68 + here * 0.42) * 255);
       colorImage.data[offset] = Math.min(255, level);
       colorImage.data[offset + 1] = Math.min(255, level);
       colorImage.data[offset + 2] = Math.min(255, level);

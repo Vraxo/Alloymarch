@@ -288,6 +288,12 @@ export class AttractMode {
     const view = this.view;
     const scene = this.scene;
     if (!match || !view || !scene) return;
+    // A lost context cannot be drawn to, and every render call would throw.
+    // Stop scheduling frames instead of spinning on a dead renderer.
+    if (scene.isContextLost) {
+      this.suspend();
+      return;
+    }
     this.elapsed += dt;
     // The deferred warm-up finishes here, one slice per frame.
     if (this.pendingSteps > 0) {

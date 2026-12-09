@@ -310,7 +310,16 @@ function impact(ctx: SimContext, projectile: Projectile, impactX: number, impact
         projectile.team
       );
     }
-    addEffect(ctx, "explosion", impactX, impactY, projectile.splashRadius, projectile.team);
+    // A small splash is a burst, not a catastrophe. The battery on the command
+    // centre throws these constantly, and a full fireball with a shockwave and
+    // a dynamic light for every one of them buried the screen in blooms that
+    // read louder than a building dying. Above a real blast radius it is still
+    // an explosion; below it the round bursts as a compact hit.
+    if (projectile.splashRadius >= BLAST_VISUAL_RADIUS) {
+      addEffect(ctx, "explosion", impactX, impactY, projectile.splashRadius, projectile.team);
+    } else {
+      addEffect(ctx, "burst", impactX, impactY, projectile.splashRadius, projectile.team);
+    }
   } else {
     addEffect(ctx, "impact", impactX, impactY, 12, projectile.team);
   }
@@ -360,6 +369,13 @@ export function updateProjectiles(ctx: SimContext, dt: number): void {
 /* ------------------------------------------------------------------ */
 
 const LASER_INTERCEPT_COOLDOWN = 0.14;
+
+/**
+ * Splash radius at or above which a hit is drawn as a full explosion. The
+ * command centre's defensive missiles splash 45 units; artillery and bombs
+ * clear this easily. Anything tighter bursts as a compact hit instead.
+ */
+const BLAST_VISUAL_RADIUS = 80;
 
 export function updateLaserDefenses(ctx: SimContext, _dt: number): void {
   const state = ctx.state;

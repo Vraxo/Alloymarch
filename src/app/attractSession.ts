@@ -27,11 +27,18 @@ class AttractSession {
     return this.running;
   }
 
-  /** Build once, or hand back the instance that already exists. */
+  /**
+   * Build once, or hand back the instance that already exists.
+   *
+   * The instance is *not* suspended afterwards. Suspending here cancelled the
+   * first animation frame that `setHostActive(true)` had just scheduled, so
+   * `running` was true, `isRunning` reported true, and nothing ever advanced —
+   * the "simulation is still frozen in the main menu" bug. The caller binds the
+   * host immediately after this returns; the loop simply runs until then.
+   */
   attach(factory: () => AttractMode): AttractMode {
     if (!this.instance) this.instance = factory();
     this.instance.setHostActive(true);
-    this.instance.suspend();
     this.running = true;
     this.emit();
     return this.instance;

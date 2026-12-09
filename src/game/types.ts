@@ -249,6 +249,8 @@ export interface Projectile {
 export type EffectKind =
   | "muzzle"
   | "impact"
+  /** A compact projectile burst: splash damage without the full blast show. */
+  | "burst"
   | "explosion"
   | "beam"
   | "intercept"

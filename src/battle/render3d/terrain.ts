@@ -713,9 +713,13 @@ function createWaterSurface(map: MatchMap, waterTiles: { x: number; y: number }[
   const width = map.width * map.tileSize;
   const height = map.height * map.tileSize;
   if (detail) {
-    // Repeat in world units, not tile counts: one wave cell every ~3.5 tiles
-    // reads as ripples rather than as a scaled-up texture.
-    const repeats = width / (map.tileSize * 3.5);
+    // Repeat in world units, not tile counts. The texture carries ~23 crest
+    // cells across its width, so one texture tile per 8 map tiles gives a crest
+    // every ~22 world units: ripple-sized at the battle camera, and coarse
+    // enough that the finest octave still lands under a pixel. (It used to be
+    // one tile per 3.5 map tiles with only 5-9 cells in the texture, which is
+    // why the lake read as a few enormous soft blotches.)
+    const repeats = width / (map.tileSize * 8);
     detail.texture.repeat.set(repeats, repeats);
     detail.normal.repeat.set(repeats, repeats);
   }
@@ -725,17 +729,23 @@ function createWaterSurface(map: MatchMap, waterTiles: { x: number; y: number }[
   const water = new THREE.Mesh(
     geometry,
     new THREE.MeshStandardMaterial({
-      // Deep teal, near-opaque: the bed underneath already supplies the colour
-      // variation, so a translucent sheet only washes the whole pool out.
-      color: 0x0e3a40,
+      // Open-water teal. The previous value was 0x0e3a40 — so dark that in the
+      // battle camera's shadowed light it came out almost black, and the only
+      // thing left to see was the ripple noise, which read as fog on the lake.
+      // The sheet stays near-opaque: the bed underneath supplies the depth
+      // variation, so a translucent surface only washes the whole pool out.
+      color: 0x1e6b74,
       map: detail?.texture ?? null,
       normalMap: detail?.normal ?? null,
-      normalScale: new THREE.Vector2(0.35, 0.35),
+      normalScale: new THREE.Vector2(0.3, 0.3),
       alphaMap: maskTexture,
       transparent: true,
       opacity: 0.94,
-      roughness: 0.16,
-      metalness: 0.35,
+      // Slightly rougher than a mirror: at 0.16 the only specular was one
+      // narrow sun glint and everything else went flat, which darkened the
+      // whole surface. 0.24 spreads it into a sheen across the ripples.
+      roughness: 0.24,
+      metalness: 0.2,
       depthWrite: false
     })
   );

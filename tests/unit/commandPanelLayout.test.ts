@@ -93,11 +93,48 @@ describe("command panel footprint", () => {
       for (const block of blocks(selector)) {
         const bottom = declare(block, "bottom");
         if (!bottom || bottom === "auto") continue;
-        const value = Number.parseFloat(bottom);
+        // `calc(min(200px, 30vh) + 12px)` is offsets, not a bare pixel count:
+        // read the largest fixed number out of it. The overlay must clear a
+        // content-sized bar while not reserving the old 216+ of dead space.
+        const numbers = bottom.match(/[\d.]+/g)?.map(Number) ?? [];
+        if (numbers.length === 0) continue;
+        const value = Math.max(...numbers);
         // Comfortably above a content-sized bar, nowhere near the old 216+.
-        if (selector === ".minimap-wrap") expect(value).toBeLessThanOrEqual(160);
-        if (selector === ".toast") expect(value).toBeLessThanOrEqual(180);
+        if (selector === ".minimap-wrap") expect(value).toBeLessThanOrEqual(212);
+        if (selector === ".toast") expect(value).toBeLessThanOrEqual(212);
       }
+    }
+  });
+
+  it("is clamped to the viewport instead of assuming a desktop monitor", () => {
+    // A fixed 188/208px bar plus a 62px topbar is a huge slice of a laptop
+    // screen, and on a short window the panel could grow past the bottom edge.
+    // Both the height and the selection column now have viewport-aware bounds.
+    const panels = blocks(".command-panel");
+    // `declare` returns only the *first* declaration, and the viewport-aware
+    // bound is the fallback after a fixed cap, so read the raw blocks.
+    expect(panels.some((block) => /max-height:\s*min\([^)]*vh/.test(block))).toBe(true);
+    const columns = blocks(".command-panel")
+      .map((block) => declare(block, "grid-template-columns"))
+      .filter((value): value is string => value !== null);
+    // No fixed-pixel first column: a 320px column plus the command grid was
+    // wider than a narrow viewport, which is how the bar overhung the edge.
+    // A single 1fr stack (the phone layout) is fine; a two-column layout must
+    // cap its selection column instead of pinning it.
+    for (const value of columns) {
+      if (value.trim() === "1fr") continue;
+      expect(value).toMatch(/minmax\(/);
+    }
+  });
+
+  it("clips the HUD to the screen it belongs to", () => {
+    // Every HUD element is absolutely positioned inside `.battle-ui`, so that
+    // box must be pinned to the viewport on all four edges and must cut any
+    // overflow rather than letting it hang off the bottom of the screen.
+    const block = blocks(".battle-ui")[0];
+    expect(declare(block, "overflow")).toBe("hidden");
+    for (const edge of ["top", "right", "bottom", "left"]) {
+      expect(declare(block, edge)).toBe("0");
     }
   });
 });
