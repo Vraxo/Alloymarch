@@ -217,3 +217,45 @@ describe("repair bay aura", () => {
     expect(wounded.hp).toBeGreaterThan(50);
   });
 });
+
+describe("hits read as hits", () => {
+  it("draws a compact burst, not a full explosion, for a command centre missile", () => {
+    // The command centre's defensive missiles splash 45 units and fire about
+    // every 1.8 s. Drawn as a full explosion each time — fireball, shockwave
+    // ring, dynamic light and debris for 0.85 s — a base under attack became a
+    // strobe that read louder than a building actually dying.
+    const match = twoPlayers(71);
+    const state = match.state;
+    const centre = state.entities.find(
+      (entity) => entity.category === "building" && entity.kind === "command-center" && entity.ownerId === 1
+    )!;
+    const target = createUnitEntity(state, 0, "tank", centre.x + 300, centre.y);
+    state.entities.push(target);
+    state.effects = [];
+
+    const kinds = new Set<string>();
+    run(match, SIM_HZ * 4, () => {
+      for (const effect of state.effects) kinds.add(effect.kind);
+    });
+    expect(target.hp).toBeLessThan(target.maxHp);
+    expect(kinds).toContain("burst");
+    expect(kinds).not.toContain("explosion");
+  });
+
+  it("still draws a full explosion for artillery, which really does level ground", () => {
+    const match = twoPlayers(72);
+    const state = match.state;
+    // Artillery splashes 95 units: a genuine blast, not a burst.
+    expect(unitDefinition("artillery").weapon!.splashRadius).toBeGreaterThanOrEqual(80);
+    const attacker = createUnitEntity(state, 0, "artillery", 1200, 1200);
+    const target = createUnitEntity(state, 1, "tank", 1260, 1200);
+    state.entities.push(attacker, target);
+    state.effects = [];
+
+    const kinds = new Set<string>();
+    run(match, SIM_HZ * 6, () => {
+      for (const effect of state.effects) kinds.add(effect.kind);
+    });
+    expect(kinds).toContain("explosion");
+  });
+});

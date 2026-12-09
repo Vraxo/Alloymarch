@@ -24,6 +24,7 @@ export const BUILD_RADIUS = 1450;
 export const EFFECT_TTL: Record<string, number> = {
   muzzle: 0.08,
   impact: 0.22,
+  burst: 0.3,
   explosion: 0.55,
   beam: 0.16,
   intercept: 0.24,

@@ -220,6 +220,20 @@ export class BattleScene {
   private resizeObserver: ResizeObserver | null = null;
   private sunLight: THREE.DirectionalLight | null = null;
   private disposed = false;
+  /** Set when the GPU takes the context away; the frame loop must stop. */
+  private contextLost = false;
+
+  private readonly onContextLost = (event: Event): void => {
+    // `preventDefault` is what makes the loss restorable; asking for the
+    // restore is pointless if we let the browser give up on the canvas.
+    event.preventDefault();
+    this.contextLost = true;
+  };
+
+  /** True once the GPU has taken the drawing context away. */
+  get isContextLost(): boolean {
+    return this.contextLost;
+  }
 
   constructor(container: HTMLElement, map: MatchMap, team: TeamId, quality?: QualityTier) {
     this.container = container;
@@ -251,6 +265,13 @@ export class BattleScene {
     this.renderer.shadowMap.type = this.quality.softShadows ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
     this.renderer.domElement.className = "battle-canvas";
     container.appendChild(this.renderer.domElement);
+
+    // A lost context is terminal for this renderer. Without this guard the
+    // frame loop kept calling `render()` on a dead context and every call threw
+    // "WebGL context was lost", once per frame, for as long as the screen
+    // stayed open. Nothing can be drawn anyway, so the scene goes quiet and
+    // reports itself as unusable instead.
+    this.renderer.domElement.addEventListener("webglcontextlost", this.onContextLost, false);
 
     // Daylight sky rather than a near-black void, and fog that only reaches in
     // at the map edges so the terrain keeps its colour.
@@ -1401,6 +1422,13 @@ export class BattleScene {
       }
       const scale = visual.baseScale * (0.35 + t * 0.9);
       visual.object.scale.setScalar(scale);
+      // Expanding rings (the compact burst) grow on top of the group scale, so
+      // the flash stays small while its shock ring spreads to the splash edge.
+      for (const child of visual.object.children) {
+        const expand = child.userData.expand as number | undefined;
+        if (expand === undefined) continue;
+        child.scale.setScalar(expand * (0.4 + t * 1.6));
+      }
       for (const material of visual.fade) {
         // Every effect material is transparent, so the fade is uniform; the
         // type check only guards the properties we know exist.
@@ -1568,6 +1596,56 @@ export class BattleScene {
         mesh.position.set(effect.x, 14, effect.y);
         return { object: mesh, age: 0, ttl: 0.2, baseScale: effect.radius, fade: [material] };
       }
+      case "burst": {
+        // The compact round: a brief flash with a thin ring, no fireball, no
+        // shockwave, no dynamic light. Defensive batteries fire these
+        // continuously, so anything larger turns a base under attack into a
+        // strobe. Sized from the splash radius but kept deliberately small.
+        const group = new THREE.Group();
+        group.position.set(effect.x, 0, effect.y);
+        const radius = Math.max(10, effect.radius);
+        const flashMaterial = new THREE.MeshBasicMaterial({
+          color: 0xffe0a8,
+          transparent: true,
+          opacity: 0.9,
+          depthWrite: false
+        });
+        const flash = new THREE.Mesh(new THREE.SphereGeometry(1, 8, 6), flashMaterial);
+        flash.position.y = radius * 0.35;
+        flash.scale.setScalar(radius * 0.28);
+        group.add(flash);
+        const ringMaterial = new THREE.MeshBasicMaterial({
+          color: 0xffc178,
+          transparent: true,
+          opacity: 0.7,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending
+        });
+        const ring = new THREE.Mesh(new THREE.RingGeometry(0.82, 1, 24), ringMaterial);
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.y = 1.2;
+        ring.scale.setScalar(radius * 0.3);
+        ring.userData.expand = radius * 0.55;
+        group.add(ring);
+        const sootMaterial = new THREE.MeshBasicMaterial({
+          color: 0x2a241d,
+          transparent: true,
+          opacity: 0.4,
+          depthWrite: false
+        });
+        const soot = new THREE.Mesh(new THREE.CircleGeometry(radius * 0.32, 14), sootMaterial);
+        soot.rotation.x = -Math.PI / 2;
+        soot.position.y = 0.7;
+        group.add(soot);
+        return {
+          object: group,
+          age: 0,
+          ttl: 0.3,
+          baseScale: 1,
+          fade: [flashMaterial, ringMaterial, sootMaterial]
+        };
+      }
       case "death": {
         // A short, dark, normal-blended puff that sits in the wake of the
         // blast. Deliberately not additive: the fire already covers the glow,
@@ -1665,7 +1743,8 @@ export class BattleScene {
         new THREE.RingGeometry(entityRadius * 0.85, entityRadius, 24),
         new THREE.MeshBasicMaterial({
           // The ring matches the commander's own colour, which is how you tell
-          // two allied armies apart at a glance.
+          // two allied armies apart at a glance. The palette is rebuilt once
+          // per selection; `syncSelection` recolours these every frame anyway.
           color: paletteForCommander(visual.spawnSlot, visual.team).glow,
           transparent: true,
           opacity: 0.9,
@@ -1703,6 +1782,13 @@ export class BattleScene {
       ring.rotation.z = this.elapsed * 0.6;
       const material = ring.material as THREE.MeshBasicMaterial;
       material.opacity = 0.55 + Math.sin(this.elapsed * 4) * 0.2;
+      // An inspected enemy is drawn in a neutral grey: the owner's colour would
+      // imply you command it, and the range footprint below is *your* reading
+      // of their threat, not a shared tactical display.
+      const foreign = entity.team !== view.viewerTeam;
+      material.color.setHex(
+        foreign ? 0xb9bec4 : paletteForCommander(this.commanderSlot(entity, view), entity.team).glow
+      );
     }
     this.syncRangeRings(view);
   }
@@ -1778,6 +1864,9 @@ export class BattleScene {
     let cursor = 0;
     for (const id of this.selectionRings.keys()) {
       const entity = view.entities.get(id);
+      // Order intent is private to the commander who gave it. An inspected
+      // enemy still gets a selection ring — it is only the destination line
+      // and its job markers that must never be drawn for another army.
       if (!entity || entity.category !== "unit" || entity.team !== view.viewerTeam) continue;
       const points: Vec2[] = [{ x: entity.x, y: entity.y }];
       if (entity.order.targetId !== null) {
@@ -1813,6 +1902,11 @@ export class BattleScene {
     (this.destinationLines.material as THREE.LineBasicMaterial).opacity = 0.34 + Math.sin(this.elapsed * 5) * 0.08;
   }
 
+  /**
+   * Construction and repair jobs are only ever shown for the viewer's own
+   * units. The queue badges name *what an army is about to do*, which is not
+   * something an inspected enemy should hand over.
+   */
   private updateBuilderQueues(view: MatchView): void {
     const signature: string[] = [];
     for (const id of this.selectionRings.keys()) {
@@ -1932,7 +2026,7 @@ export class BattleScene {
   }
 
   render(): void {
-    if (this.disposed) return;
+    if (this.disposed || this.contextLost) return;
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -2033,6 +2127,7 @@ export class BattleScene {
     (this.destinationLines.material as THREE.Material).dispose();
     disposeGroup(this.placementGrid, true);
     this.terrain.dispose();
+    this.renderer.domElement.removeEventListener("webglcontextlost", this.onContextLost, false);
     this.renderer.dispose();
     // The menu cycles matches in the same tab, so explicitly release the
     // context instead of waiting for GC to reclaim a limited WebGL slot.

@@ -71,9 +71,20 @@ export function steerToward(unit: UnitState, desired: number, dt: number): numbe
 }
 
 /**
- * Drive one sub-step toward `target`. This is a *distance* budget, not a time
- * budget: the turn allowance is derived from how long that distance would take
- * at the hull's speed, so a long step cannot sneak in an instant pivot.
+ * Drive one sub-step toward `target`.
+ *
+ * The waypoint only supplies a *bearing*. Travel is always along the hull's own
+ * heading, at the hull's own speed, and never along the straight line to the
+ * waypoint. That distinction is the whole fix for "tanks driving diagonally
+ * instead of forward": the old version slid the model along the direct line to
+ * the next waypoint, so a hull that could not turn fast enough was dragged
+ * sideways across its own tracks. Now a chassis that is still swinging covers
+ * almost no ground until its nose points where it is going, and whatever ground
+ * it does cover it covers nose-first.
+ *
+ * `stepDistance` is a distance budget, and the turn allowance is derived from
+ * how long that ground would take at the hull's speed, so a long step cannot
+ * sneak in an instant pivot.
  */
 function stepToward(nav: NavGrid, unit: UnitState, target: Vec2, stepDistance: number): boolean {
   const dx = target.x - unit.x;
@@ -83,21 +94,24 @@ function stepToward(nav: NavGrid, unit: UnitState, target: Vec2, stepDistance: n
   const speed = Math.max(1, unitSpeed(unit));
   const stepSeconds = Math.min(distance, stepDistance) / speed;
   const remainingTurn = steerToward(unit, Math.atan2(dy, dx), stepSeconds);
-  // A hull still swinging through a hard corner keeps its ground speed down;
-  // this is what stops tracked vehicles from sliding sideways into a wall.
+  // A hull still swinging through a hard corner keeps its ground speed down.
+  // Below about 35 degrees of error a tracked vehicle tracks straight instead
+  // of crabbing, which is what a real differential drive does.
   const alignment = Math.max(0, Math.cos(Math.min(Math.PI, remainingTurn)));
-  if (alignment < 0.25) return true;
-  const step = Math.min(distance, stepDistance * (0.35 + alignment * 0.65));
-  const moveX = (dx / distance) * step;
-  const moveY = (dy / distance) * step;
-  if (tryStep(nav, unit, moveX, moveY)) return true;
-  // Creep along the driven heading, then fall back to a single axis so a
+  const grip = Math.max(0, (alignment - 0.3) / 0.7);
+  if (grip <= 0.001) return true;
+  const step = Math.min(distance, stepDistance) * grip;
+  // Never longer than the waypoint is away: overshooting a corner then turning
+  // back is what produces the little S-curves and the sense of sliding.
+  const drive = Math.cos(unit.facing) * step;
+  const slide = Math.sin(unit.facing) * step;
+  if (tryStep(nav, unit, drive, slide)) return true;
+  // Blocked: creep forward alone, then try the two axes separately so a
   // glancing hit on a corner does not dead-stop the whole column.
-  const headingX = Math.cos(unit.facing) * step * 0.6;
-  const headingY = Math.sin(unit.facing) * step * 0.6;
-  if (tryStep(nav, unit, headingX, headingY)) return true;
-  if (Math.abs(moveX) > 0.01 && tryStep(nav, unit, moveX, 0)) return true;
-  if (Math.abs(moveY) > 0.01 && tryStep(nav, unit, 0, moveY)) return true;
+  const creep = step * 0.6;
+  if (tryStep(nav, unit, Math.cos(unit.facing) * creep, Math.sin(unit.facing) * creep)) return true;
+  if (Math.abs(drive) > 0.01 && tryStep(nav, unit, drive, 0)) return true;
+  if (Math.abs(slide) > 0.01 && tryStep(nav, unit, 0, slide)) return true;
   return false;
 }
 
@@ -184,14 +198,52 @@ export function setUnitGoal(unit: UnitState, goal: Vec2, mode: "move" | "attack-
   unit.order.nextRepathAt = 0;
 }
 
+/**
+ * How far outside a target's body a unit is happy to stop.
+ *
+ * The range check is centre-to-centre against `weapon.range + target.radius`,
+ * which means a gun can already hit from *well* outside the target's silhouette.
+ * What used to happen instead: `moveGoalNear` aimed at `radius + 40`, so a unit
+ * drove right up to the thing it was shooting and rubbed against it — most
+ * visibly on a command centre, whose 150-unit radius dwarfs a tank's gun reach.
+ *
+ * Now every attacker holds at the near edge of its own envelope: in range, with
+ * its hull clear of the target.
+ */
+/** Cushion between the hull's edge and the target's silhouette. */
+const STANDOFF_MARGIN = 26;
+/** Held back from the far edge of the envelope, so the stop is comfortably in. */
+const REACH_MARGIN = 30;
+const ENGINEER_MARGIN = 18;
+
+/**
+ * The distance from `target` at which `unit` should hold position, given how
+ * far its own weapon actually reaches. Falls back to a short approach distance
+ * for units with no weapon at all.
+ */
+export function standoffDistance(unit: UnitState, target: EntityState): number {
+  const weapon = unitDefinition(unit.kind).weapon;
+  // The hull must never overlap the target's silhouette, whatever the weapon.
+  const clearance = target.radius + unit.radius + STANDOFF_MARGIN;
+  if (!weapon) return clearance;
+  // `targetInRange` compares centre-to-centre, so this is the same figure the
+  // gun itself is judged against.
+  const reach = weapon.range + target.radius;
+  // Stop just inside the envelope: far enough out to stand off, close enough
+  // that the weapon is genuinely in range the moment the hull halts.
+  return Math.min(reach, Math.max(clearance, reach - REACH_MARGIN));
+}
+
 export function moveGoalNear(ctx: SimContext, unit: UnitState, target: EntityState, mode: "attack" | "build" | "repair"): void {
   unit.order.mode = mode;
   unit.order.targetId = target.id;
-  const range = mode === "attack" ? 40 : 80;
+  const desired =
+    mode === "attack"
+      ? standoffDistance(unit, target)
+      : target.radius + unit.radius + ENGINEER_MARGIN;
   const dx = unit.x - target.x;
   const dy = unit.y - target.y;
   const length = Math.hypot(dx, dy) || 1;
-  const desired = target.radius + range;
   unit.order.goal = {
     x: target.x + (dx / length) * desired,
     y: target.y + (dy / length) * desired

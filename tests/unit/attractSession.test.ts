@@ -63,4 +63,19 @@ describe("menu backdrop session", () => {
     expect((instance as unknown as { hosts: HTMLElement[] }).hosts).toEqual([host]);
     attractSession.release();
   });
+
+  it("leaves the loop running after attach, instead of suspending it again", () => {
+    // `attach` used to call `setHostActive(true)` and then `suspend()` in the
+    // same breath. `resume()` schedules the first animation frame and
+    // `suspend()` cancels it, so the session reported itself as running while
+    // nothing advanced at all: the menu simulation froze on its first frame.
+    attractSession.release();
+    const instance = attractSession.attach(() => fakeAttractor()) as unknown as {
+      resumes: number;
+      suspends: number;
+    };
+    expect(instance.resumes).toBe(1);
+    expect(instance.suspends).toBe(0);
+    attractSession.release();
+  });
 });
