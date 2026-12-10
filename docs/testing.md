@@ -3,7 +3,7 @@
 What is tested, how, and where the deliberate gaps are.
 
 ```bash
-npm test              # the suite: 335 tests, ~66 s
+npm test              # the suite: 391 tests, ~66 s
 npm run test:watch    # the same, on change
 npm run test:coverage # measure coverage and check the simulation gate
 npm run test:multiplayer  # real WebSocket end-to-end smoke test
@@ -19,7 +19,7 @@ One coverage threshold is enforced, and only one:
 | --- | --- | --- | --- |
 | `src/game/` (the simulation) | **85%** | **80%** | **80%** |
 
-Currently **89.1% / 85.1% / 87.4%**, so there is a few points of headroom.
+Currently **89.1% / 85.2% / 87.4%**, so there is a few points of headroom.
 
 It is scoped there because a simulation bug is the one kind this game cannot
 recover from: two machines running the same seed and command log must reach the
@@ -48,7 +48,7 @@ then, do not move the numbers back into `vitest.config.ts`.
 
 ## Where the coverage is
 
-As of the last measurement (335 tests):
+As of the last measurement (391 tests):
 
 | Scope | Statements | Branches | Note |
 | --- | --- | --- | --- |
@@ -56,9 +56,10 @@ As of the last measurement (335 tests):
 | `src/content` | 100% | 91.7% | Data tables |
 | `src/perf` | 94.4% | 98.2% | Pure statistics |
 | `src/app` | 72.2% | 80.9% | Screens, DOM |
+| `src/multiplayer` | 67.5% | 76.4% | Wire protocol, browser client |
 | `src/battle` | 67.6% | 70.8% | Renderer, HUD, input |
 | `src/audio` | 24.8% | 90.9% | WebAudio |
-| `server/` | 84.2% | 85.2% | Sockets, static files |
+| `server/` | 90.8% | 85.3% | Sockets, static files |
 
 The uncovered mass is concentrated in four files, and it is not an accident:
 `battleScene.ts`, `hud.ts`, `input.ts` and `battleController.ts`. They need a GPU
