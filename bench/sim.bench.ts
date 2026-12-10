@@ -287,7 +287,7 @@ describe("spawning", () => {
   bench(
     "openTiles — passable ground scan, radius 1",
     () => {
-      sink.value = openTiles(match.state.map, 1).length;
+      sink.value = openTiles(match, 1).length;
     },
     OPTIONS
   );

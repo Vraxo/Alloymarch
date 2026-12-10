@@ -7,17 +7,16 @@
  * and a fixture built per iteration would dominate the numbers.
  *
  * The cost of building an army or stepping a match into a realistic state is
- * paid once per file, so the suites deliberately pay it in `simulateInto` and
- * friends rather than in each iteration.
+ * paid once per file, so the suites pay it in `skirmish`/`loadedMatch` at module
+ * scope rather than in each iteration. Army building itself lives in
+ * `src/game/army.ts`, because the in-app frame capture needs the same thing.
  */
 import { createBot, thinkAndEnqueue, type BotController } from "../src/game/ai";
+import { buildArmy } from "../src/game/army";
 import { SIM_DT } from "../src/game/constants";
-import { createMap, TILE_SIZE } from "../src/game/map";
+import { createMap } from "../src/game/map";
 import { createMatch, stepMatch, type Match } from "../src/game/match";
-import { createSimContext } from "../src/game/context";
-import { createNavGrid, isBlocked } from "../src/game/pathfinding";
-import { spawnUnit } from "../src/game/structures";
-import type { BotDifficulty, MatchMap, TeamId, UnitKind, Vec2 } from "../src/game/types";
+import type { BotDifficulty, TeamId } from "../src/game/types";
 
 /**
  * A sink for results the compiler would otherwise be free to elide.
@@ -30,66 +29,8 @@ export const sink: { value: number } = { value: 0 };
 
 export const FIXTURE_SEED = 20261205;
 
-/** A regular roster, so "150 units" means a realistic mix rather than 150 tanks. */
-export const ARMY_MIX: UnitKind[] = [
-  "builder",
-  "scout",
-  "tank",
-  "tank",
-  "hover-tank",
-  "artillery",
-  "heavy-tank",
-  "laser-tank",
-  "missile-vehicle",
-  "combat-engineer",
-  "gunship",
-  "bomber",
-  "interceptor"
-];
-
-/** Open, passable tiles that hold at least `radius` clear ground around them. */
-export function openTiles(map: MatchMap, radius = 1): Vec2[] {
-  const nav = createNavGrid(map);
-  const out: Vec2[] = [];
-  for (let ty = radius; ty < map.height - radius; ty += 1) {
-    for (let tx = radius; tx < map.width - radius; tx += 1) {
-      let clear = true;
-      for (let oy = -radius; oy <= radius && clear; oy += 1) {
-        for (let ox = -radius; ox <= radius; ox += 1) {
-          if (isBlocked(nav, tx + ox, ty + oy)) {
-            clear = false;
-            break;
-          }
-        }
-      }
-      if (clear) out.push({ x: tx, y: ty });
-    }
-  }
-  return out;
-}
-
-/** World-space centre of a tile. */
-export function tileCentre(tile: Vec2): Vec2 {
-  return { x: (tile.x + 0.5) * TILE_SIZE, y: (tile.y + 0.5) * TILE_SIZE };
-}
-
-/**
- * Fill a match with `count` units split between both commanders, spread across
- * open ground. Units start idle; combat and steering costs show up as soon as
- * they are given orders, which the AI suite does for real.
- */
-export function buildArmy(match: Match, count: number): void {
-  const spawn = openTiles(match.state.map, 1);
-  const ctx = createSimContext(match.state, match.nav);
-  for (let index = 0; index < count; index += 1) {
-    const ownerId = index % 2;
-    const tile = spawn[(index * 7919) % spawn.length];
-    const centre = tileCentre(tile);
-    const jitter = ((index * 37) % 5) - 2;
-    const kind = ARMY_MIX[index % ARMY_MIX.length];
-    spawnUnit(ctx, ownerId, kind, centre.x + jitter * 6, centre.y + jitter * 6);
-  }
-}
+/** Shared with the in-app capture; see `src/game/army.ts` for why it lives there. */
+export { ARMY_MIX, buildArmy, openTiles, tileCentre } from "../src/game/army";
 
 /**
  * Run a two-bot skirmish forward until it has `seconds` of match time.
