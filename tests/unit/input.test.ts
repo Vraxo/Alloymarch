@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { BattleInput, type InputOptions } from "../../src/battle/input";
 import type { MouseScheme } from "../../src/app/controlSettings";
 import type { BattleScene } from "../../src/battle/render3d/battleScene";
@@ -306,17 +306,48 @@ describe("battle input", () => {
     const second = builder(12, 0);
     const game = harness([first, second]);
     try {
+      // The double-click window is 360 ms of wall clock, so the clicks are
+      // driven by a clock the test owns. Reading the real one made this pass or
+      // fail on how busy the machine was: under load the second click landed
+      // outside the window and selected only one unit.
+      let now = 10_000;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+
       game.pick(11);
       game.click("pointerdown", 400, 300);
       game.click("pointerup", 400, 300);
       expect([...game.selection]).toEqual([11]);
 
       // A second click on another unit of the same kind also fans out to all.
+      now += 120;
       game.pick(12);
       game.click("pointerdown", 400, 300);
       game.click("pointerup", 400, 300);
       expect([...game.selection].sort()).toEqual([11, 12]);
       expect(game.issued).toHaveLength(0);
+      clock.mockRestore();
+    } finally {
+      game.cleanup();
+    }
+  });
+
+  it("treats a slow second click as a fresh selection, not a double click", () => {
+    // The other half of the window: two clicks a second apart are two clicks.
+    const first = builder(11, 0);
+    const second = builder(12, 0);
+    const game = harness([first, second]);
+    try {
+      let now = 20_000;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+      game.pick(11);
+      game.click("pointerdown", 400, 300);
+      game.click("pointerup", 400, 300);
+      now += 1000;
+      game.pick(12);
+      game.click("pointerdown", 400, 300);
+      game.click("pointerup", 400, 300);
+      expect([...game.selection]).toEqual([12]);
+      clock.mockRestore();
     } finally {
       game.cleanup();
     }
