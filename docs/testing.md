@@ -3,13 +3,27 @@
 What is tested, how, and where the deliberate gaps are.
 
 ```bash
-npm test              # the suite: 459 tests, ~66 s
-npm run test:watch    # the same, on change
-npm run test:coverage # measure coverage and check the simulation gate
+npm test                  # the suite: 475 tests, ~55 s
+npm run test:watch        # the same, on change
+npm run test:coverage     # measure coverage and check the simulation gate
 npm run test:multiplayer  # real WebSocket end-to-end smoke test
+npm run test:browser      # the built bundle in headless Chromium
+npm run test:soak         # 15 simulated minutes, 2v2, invariant checks
+npm run mutate            # mutation score over a sample of src/game
 npm run test:architecture # layer and determinism guard
-npm run check         # everything above plus typecheck and build
+npm run check             # the blocking set: guard, typecheck, tests, sockets, build
 ```
+
+There are six layers, and they fail in different ways:
+
+| Layer | Runner | Catches | Blocks a PR |
+| --- | --- | --- | --- |
+| Unit (`tests/unit`) | Vitest, Node | simulation, server, protocol, wiring | yes |
+| UI (`tests/ui`) | Vitest, jsdom | screens, lobby, previews, client | yes |
+| Multiplayer smoke | real `ws` on a real port | handshake, snapshots, reconnect | yes |
+| Browser smoke | Chromium on the built bundle | boot, renderer, screens, pause menu | yes |
+| Architecture + coverage | scripts | layering, the `src/game` gate | yes |
+| Soak, mutation | scripts | long-run drift, tests that assert nothing | no, dispatched |
 
 ## The gate
 
@@ -19,7 +33,7 @@ One coverage threshold is enforced, and only one:
 | --- | --- | --- | --- |
 | `src/game/` (the simulation) | **85%** | **80%** | **80%** |
 
-Currently **89.1% / 85.2% / 87.4%**, so there is a few points of headroom.
+Currently **89.3% / 85.7% / 87.4%**, so there is a few points of headroom.
 
 It is scoped there because a simulation bug is the one kind this game cannot
 recover from: two machines running the same seed and command log must reach the
@@ -48,22 +62,136 @@ then, do not move the numbers back into `vitest.config.ts`.
 
 ## Where the coverage is
 
-As of the last measurement (459 tests):
+As of the last measurement (475 tests):
 
 | Scope | Statements | Branches | Note |
 | --- | --- | --- | --- |
-| `src/game` | 89.1% | 85.1% | Gated |
+| `src/game` | 89.3% | 85.7% | Gated |
 | `src/content` | 100% | 91.7% | Data tables |
 | `src/perf` | 94.4% | 98.2% | Pure statistics |
-| `src/app` | 73.1% | 81.4% | Screens, DOM |
-| `src/multiplayer` | 67.5% | 76.4% | Wire protocol, browser client |
-| `src/battle` | 67.6% | 70.8% | Renderer, HUD, input |
+| `src/app` | 73.8% | 81.0% | Screens, DOM |
+| `src/multiplayer` | 69.0% | 77.4% | Wire protocol, browser client |
+| `src/battle` | 67.7% | 70.7% | Renderer, HUD, input |
 | `src/audio` | 99.4% | 95.6% | WebAudio, fake graph |
-| `server/` | 90.8% | 85.3% | Sockets, static files |
+| `server/` | 95.0% | 90.4% | Sockets, static files |
 
 The uncovered mass is concentrated in four files, and it is not an accident:
 `battleScene.ts`, `hud.ts`, `input.ts` and `battleController.ts`. They need a GPU
 or a live pointer to mean anything. Covering them further would mostly test mocks.
+
+## The gap between server and client
+
+`determinism.test.ts` proves that *a* match replays into itself. That is
+necessary and not sufficient, because the thing that plays an online match is not
+a bare `createMatch` loop — it is `advanceRoom`, which batches wall-clock time
+into fixed steps, clamps catch-up at a quarter second, and schedules bot
+thinking between steps. If that wrapper ever changes the sequence of steps, two
+machines reach different states and the server cannot reconcile them.
+
+So the room stepping was extracted into `server/multiplayer/roomTick.ts`, and
+`desyncAgreement.test.ts` drives *the code the server runs* against a plain
+`stepMatch` loop from the same seed and the same bots, at the same tick, and
+compares `hashMatch`. It also pins batching invariance: the same elapsed time
+arriving as sixteen quarter-second chunks must produce the same match as one
+step at a time. Both were checked against a deliberate scheduler change (bots
+thinking after the step instead of before) and fail there.
+
+Writing it found a bug in the test itself worth keeping in mind: the first
+version shared one `BotController` between the two forks, and a controller
+carries a think timer. Two simulations sharing one is exactly the aliasing that
+causes a real desync, so the fixture now builds fresh controllers per fork.
+
+## The wire boundary, attacked
+
+`protocol.test.ts` checks the three messages the client actually sends. That is
+the happy path, and the happy path is not what a modified browser, a stale tab or
+a script produces. `protocolFuzz.test.ts` generates hostile payloads from a
+seeded PRNG — `NaN`, `±Infinity`, `1e308`, wrong types, truncated JSON, unknown
+message types, 4096-character strings — and asserts three things:
+
+- `parseClientMessage` either returns a message or `null`, and never throws.
+- `handleMessage` never throws, never invents a room that nobody asked for, and
+  still serves the next commander afterwards.
+- A command cannot put a non-finite number into the simulation. Half the storm is
+  *structurally valid* commands with poisoned coordinates, because purely random
+  objects are rejected long before coordinates matter.
+
+`validateCommand` is the defence here (`gatherUnits` rejects non-integer ids,
+`finitePoint` rejects `NaN`, coordinates clamp to the map). Removing the parse
+`try/catch` makes the first case fail; that is how the test was confirmed to
+assert anything.
+
+## The version handshake
+
+The client bundle and the match server ship together, but a tab left open across
+a deploy does not. It reconnects with the `Command` shapes it was built against,
+and without a handshake that becomes a desync a few minutes into a live match —
+the one failure this game cannot repair.
+
+`PROTOCOL_VERSION` lives in `protocol.ts`. `hello` carries it; the server answers
+a mismatch with a distinct `protocol-mismatch` message and closes the socket;
+the browser client stops reconnecting and says "reload". A socket that has not
+said hello cannot create a room, because it has not agreed on a message shape
+yet. On the server the cases are a future version, an older build that sends no
+version at all (`clientVersion: null`), and a conforming client that must stay
+connected. In the browser, `tests/ui/protocolMismatch.test.ts` drives a stub
+socket and asserts that no new socket is opened after the refusal, even thirty
+seconds of fake time later.
+
+## A real browser
+
+The Node and jsdom suites cannot see a renderer come up, and the four largest
+files in the project — `battleScene.ts`, `hud.ts`, `input.ts`,
+`battleController.ts` — are precisely the ones they cannot reach honestly.
+`npm run test:browser` closes that from the other end. It builds, serves `dist/`
+through the real static handler in `server/index.ts`, and in headless Chromium
+with SwiftShader it checks that:
+
+- the title screen renders and offers its actions
+- the skirmish setup lists battlefields and three AI ranks
+- deploying starts a battle, the HUD mounts, and a canvas obtains a **WebGL
+  context** — the difference between "the DOM mounted" and "the renderer came up"
+- three seconds of ticking produce no console error and no page error
+- Escape opens the field pause menu and RESUME closes it
+
+It does not assert what is drawn. Visual regression on the WebGL canvas is flaky
+across GPUs, and this test is here for the failures a unit test structurally
+cannot catch: a broken import graph, a screen that throws on mount, a context
+that never arrives.
+
+## Soak
+
+Every other suite plays for seconds. A match can run for 45 simulated minutes,
+four commanders, several hundred entities, wrecks that linger, an AI that keeps
+issuing waves, and on a server it is one process that is never restarted.
+`scripts/soak-test.ts` plays fifteen simulated minutes of 2v2 through
+`advanceRoom` and asserts the invariants that only a long run can break: every
+coordinate and health value finite and on the map, entity and projectile counts
+bounded, events drained, and the matchmaking actually working (units built, kills
+taken — four idle bases would satisfy every bound by doing nothing).
+
+It reports heap growth and tick-cost drift, and fails only on a gross regression:
+a wall-clock number depends on the machine, and this project's rule is that such
+a number informs a change but never gates one. `tests/unit/soakInvariants.test.ts`
+runs the same loop for two minutes inside `npm test`, where a regression is found
+on every run rather than in a dispatched workflow.
+
+## Mutation testing
+
+Coverage says a line ran. It does not say anyone checked it. `npm run mutate`
+breaks `src/game` in small, *compiling* ways — comparison flips, `===`/`!==`,
+`&&`/`||`, `+`/`-`, `Math.min`/`Math.max`, `return true`/`return false` — and
+counts how many of the breakages a test notices. Operators that usually produce
+a compile error are left out on purpose: a syntax error counted as a kill would
+make the score meaningless.
+
+It is not a gate, for the same reason the benchmarks are not: it runs for
+minutes, and a survivor is a question — is there a test missing, or is the line
+unnecessary? — rather than a red build. On the first sample over `movement.ts`
+it read 60%, with survivors concentrated in `applySeparation`. That is the
+correct answer to an uncomfortable question: the suites that assert
+self-consistency cannot notice a change to absolute positions, because both
+replay sides carry the mutation.
 
 ## What is tested beyond line coverage
 
@@ -130,10 +258,19 @@ runner. Both the positive and negative case are now pinned to a test-owned clock
 
 ## Known gaps
 
-- **Desync reporting is not wired into the client.** `hashMatch` is tested and
-  correct, but nothing calls it at runtime, so a desync would be felt as a
-  divergence rather than reported. This is the largest correctness gap in the
-  project.
+- **Desync reporting is still not wired into the client.** `hashMatch` is tested,
+  and the server's stepping now agrees with a standalone loop tick for tick, but
+  nothing calls `hashMatch` at runtime: a divergence between two *machines* —
+  a different V8, a different `Math.hypot` — would be felt as a desync rather
+  than reported. Putting a hash in the snapshot and comparing it client-side is
+  the remaining piece, and it is the largest correctness gap in the project.
+- **The browser smoke needs a real Chromium**, so `npm ci` alone is not enough;
+  CI installs it. It is also the one test in the suite that cannot be run in a
+  sandbox without a browser binary, so it is the one that is trusted on CI
+  evidence rather than local evidence.
+- **The mutation run is a sample.** Sixty mutants by default, roughly ten
+  minutes. It finds what a sample finds; it is not a claim about `src/game` as a
+  whole.
 - **`scripts/multiplayer-smoke-test.ts` still duplicates some of the server
   suite** over a real socket. It is worth keeping for the end-to-end handshake,
   but the in-process tests are the ones that pin behaviour.

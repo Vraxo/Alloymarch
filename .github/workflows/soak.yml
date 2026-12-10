@@ -1,0 +1,82 @@
+name: Soak
+
+# A match can run for 45 minutes of simulated time, four commanders, an AI that
+# keeps issuing waves. Every other suite plays for seconds. This plays for a
+# quarter of an hour by default and asserts the invariants that only a long run
+# can break: nothing drifts off the map, nothing accumulates without a bound,
+# the tick cost does not creep.
+#
+# Informational in the same sense as the benchmarks: it is dispatched by hand,
+# and a slow number is reported rather than failed. An *invariant* failure is a
+# real failure, and the exit code says so.
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "Simulated minutes to play"
+        required: false
+        default: "15"
+      seed:
+        description: "Seed"
+        required: false
+        default: "20261210"
+  # Opt-in per pull request with the `soak` label.
+  pull_request:
+    types: [labeled]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: soak-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  soak:
+    name: "15 simulated minutes, 2v2"
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'soak'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Soak
+        run: npm run test:soak -- --minutes "${{ inputs.minutes || '15' }}" --seed "${{ inputs.seed || '20261210' }}" --json bench-results/soak.json
+      - name: Summarise
+        if: always()
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = "bench-results/soak.json";
+            if (!fs.existsSync(path)) { console.log("No soak report written."); process.exit(0); }
+            const r = JSON.parse(fs.readFileSync(path, "utf8"));
+            const lines = [
+              "## Soak",
+              "",
+              `| | |`,
+              `| --- | --- |`,
+              `| Simulated | ${r.simulatedSeconds}s in ${r.wallSeconds}s wall |`,
+              `| Match | ${r.phase}${r.winnerTeam === null ? "" : ` (team ${r.winnerTeam})`} after ${r.ticks} ticks |`,
+              `| Entities | peak ${r.peakEntities}, final ${r.finalEntities} |`,
+              `| Activity | ${r.totals.unitsBuilt} built, ${r.totals.kills} kills |`,
+              `| Heap | ${r.heapStartMb} MB → ${r.heapEndMb} MB |`,
+              `| Tick | ${r.stepMsEarly} ms → ${r.stepMsLate} ms (${r.slowDown}x) |`,
+              "",
+              r.problems.length === 0 ? "All invariants held." : `**${r.problems.length} invariant failure(s)**\n`
+            ];
+            for (const problem of r.problems) lines.push(`- ${problem}`);
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+          '
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: soak
+          path: bench-results/soak.json
+          retention-days: 30
+          if-no-files-found: warn

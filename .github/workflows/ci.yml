@@ -77,3 +77,23 @@ jobs:
           path: coverage-json/coverage-final.json
           retention-days: 14
           if-no-files-found: warn
+
+  browser:
+    name: "Browser smoke (headless Chromium)"
+    # The Node and jsdom suites cannot see a renderer come up, and the four
+    # largest files in the project are the ones they cannot reach. This boots
+    # the built bundle in a real browser, starts a skirmish and opens the pause
+    # menu — the failures a unit test structurally cannot catch.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - run: npm run build
+      - run: npm run test:browser

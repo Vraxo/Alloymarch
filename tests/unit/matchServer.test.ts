@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { MatchServer } from "../../server/multiplayer/matchServer";
 import type { Client } from "../../server/core/types";
+import { PROTOCOL_VERSION } from "../../src/multiplayer/protocol";
 import type { ClientMessage, ServerMessage } from "../../src/multiplayer/protocol";
 import { MAX_DISCONNECT_SECONDS } from "../../server/core/types";
 
@@ -25,19 +26,20 @@ const OPEN = 1;
 interface FakeClient extends Client {
   /** Everything the server has sent this client, oldest first. */
   inbox: ServerMessage[];
+  /** True once the server has closed this socket. */
+  closed: boolean;
 }
 
-function makeClient(server: MatchServer, id: string, name = id): FakeClient {
+/**
+ * A connected socket, with a stub that records what the server sends and
+ * whether it hung up. It has *not* said hello — callers that want a normal
+ * client use `makeClient`, and the handshake tests use this directly because
+ * the interesting case is the socket that has not introduced itself yet.
+ */
+function connectRaw(server: MatchServer, id: string, name = id): FakeClient {
   const inbox: ServerMessage[] = [];
-  const socket = {
-    readyState: OPEN,
-    send: (payload: string) => {
-      inbox.push(JSON.parse(payload) as ServerMessage);
-    }
-  } as unknown as Client["socket"];
-  const client: FakeClient = {
+  const client = {
     id,
-    socket,
     name,
     resumeToken: "",
     roomId: null,
@@ -45,9 +47,26 @@ function makeClient(server: MatchServer, id: string, name = id): FakeClient {
     connectedAt: Date.now(),
     commandTimestamps: [],
     authenticated: false,
-    inbox
-  };
+    inbox,
+    closed: false
+  } as unknown as FakeClient;
+  client.socket = {
+    readyState: OPEN,
+    send: (payload: string) => {
+      inbox.push(JSON.parse(payload) as ServerMessage);
+    },
+    close: () => {
+      client.closed = true;
+    }
+  } as unknown as Client["socket"];
   server.registerClient(client, name);
+  return client;
+}
+
+function makeClient(server: MatchServer, id: string, name = id): FakeClient {
+  const client = connectRaw(server, id, name);
+  // Production order: the socket opens, the welcome arrives, then hello.
+  server.handleMessage(client, { type: "hello", name, version: PROTOCOL_VERSION });
   return client;
 }
 
@@ -491,7 +510,7 @@ describe("match server: disconnection", () => {
     const token = guest.resumeToken;
     current.handleDisconnect(guest);
     const returning = makeClient(current, "returning", "Vanguard");
-    send(returning, { type: "hello", name: "Vanguard", resumeToken: token });
+    send(returning, { type: "hello", name: "Vanguard", version: PROTOCOL_VERSION, resumeToken: token });
     const resumed = last(returning, "match-start");
     expect(resumed?.info.matchId).toBe(matchId);
     expect(resumed?.info.viewerPlayerId).toBe(seat);
@@ -511,5 +530,58 @@ describe("match server: disconnection", () => {
     send(guest, { type: "join-room", code: last(host, "room")!.code });
     current.handleDisconnect(guest);
     expect(last(host, "room")!.players).toHaveLength(1);
+  });
+});
+
+/*
+ * The version handshake.
+ *
+ * The client bundle and the match server ship together, but a tab left open
+ * across a deploy does not: it reconnects with the command shapes it was built
+ * against. Without a handshake that turns into a desync a few minutes into a
+ * live match, which is the one failure this game cannot repair after the fact.
+ */
+describe("protocol handshake", () => {
+  it("refuses a client built against another protocol version", () => {
+    const stale = connectRaw(current, "stale");
+    send(stale, { type: "hello", name: "Stale", version: PROTOCOL_VERSION + 1 });
+
+    const mismatch = last(stale, "protocol-mismatch");
+    expect(mismatch).toBeDefined();
+    expect(mismatch!.serverVersion).toBe(PROTOCOL_VERSION);
+    expect(mismatch!.clientVersion).toBe(PROTOCOL_VERSION + 1);
+    // Terminal: the socket is closed, so the stale client cannot stay in a lobby.
+    expect(stale.closed).toBe(true);
+    expect(current.roomCount).toBe(0);
+  });
+
+  it("names a missing version rather than guessing it", () => {
+    const ancient = connectRaw(current, "ancient");
+    send(ancient, { type: "hello", name: "Ancient" });
+    const mismatch = last(ancient, "protocol-mismatch");
+    // A build from before the handshake sends no version at all; null is the
+    // honest answer, and the message the browser shows is built from it.
+    expect(mismatch!.clientVersion).toBeNull();
+    expect(ancient.closed).toBe(true);
+  });
+
+  it("does not act on anything sent before hello", () => {
+    const anonymous = connectRaw(current, "anonymous");
+    send(anonymous, { type: "create-room" });
+    expect(current.roomCount).toBe(0);
+    expect(errors(anonymous).join()).toContain("hello");
+
+    // Introducing itself unlocks the same message, so the gate is the handshake
+    // and not a blanket refusal.
+    send(anonymous, { type: "hello", name: "Anonymous", version: PROTOCOL_VERSION });
+    send(anonymous, { type: "create-room" });
+    expect(current.roomCount).toBe(1);
+  });
+
+  it("keeps a conforming client connected", () => {
+    const client = makeClient(current, "conforming");
+    expect(client.closed).toBe(false);
+    expect(client.authenticated).toBe(true);
+    expect(last(client, "protocol-mismatch")).toBeUndefined();
   });
 });
