@@ -3,7 +3,7 @@
 What is tested, how, and where the deliberate gaps are.
 
 ```bash
-npm test              # the suite: 445 tests, ~66 s
+npm test              # the suite: 458 tests, ~66 s
 npm run test:watch    # the same, on change
 npm run test:coverage # measure coverage and check the simulation gate
 npm run test:multiplayer  # real WebSocket end-to-end smoke test
@@ -48,7 +48,7 @@ then, do not move the numbers back into `vitest.config.ts`.
 
 ## Where the coverage is
 
-As of the last measurement (445 tests):
+As of the last measurement (458 tests):
 
 | Scope | Statements | Branches | Note |
 | --- | --- | --- | --- |
@@ -85,6 +85,11 @@ or a live pointer to mean anything. Covering them further would mostly test mock
   and volume gates, a per-sound rate limiter (a hundred projectiles must not
   become a hundred voices), pan clamping, effect-to-sound mapping, and that every
   source started is also stopped, so nothing leaks a voice.
+- **HUD per-frame cost** (`tests/unit/hudFrameCost.test.ts`): counts work rather
+  than timing it, because a wall-clock assertion on a shared machine is flaky.
+  The minimap used to allocate a `<canvas>` per frame (~60/s) and the overlay
+  forced a layout flush per frame; both are now pinned at zero, and the tests
+  were checked against the original code where each counts 60.
 - **Benchmark harness** (`tests/unit/benchHarness.test.ts`): fixtures are the size
   the documentation claims, which is what makes the benchmark numbers mean
   anything.

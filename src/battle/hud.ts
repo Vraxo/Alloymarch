@@ -120,6 +120,19 @@ export class BattleHud {
   private readonly minimap: HTMLCanvasElement;
   private readonly minimapContext: CanvasRenderingContext2D;
   private readonly minimapTerrain: HTMLCanvasElement;
+  /**
+   * Scratch canvas for the minimap's fog layer.
+   *
+   * It used to be created inside `drawMinimap`, which runs every frame, so a
+   * fresh `<canvas>` element plus its backing store was allocated ~60 times a
+   * second and left for the collector. That periodic collection was the hitch
+   * players felt as the sim briefly freezing.
+   */
+  private readonly minimapFog: HTMLCanvasElement;
+  private readonly minimapFogContext: CanvasRenderingContext2D | null;
+  /** Cached overlay size, refreshed on resize rather than read every frame. */
+  private viewWidth = 0;
+  private viewHeight = 0;
   private readonly selectionTeam: HTMLElement;
   private readonly selectionTeamName: HTMLElement;
   private readonly selectionTitle: HTMLElement;
@@ -189,6 +202,10 @@ export class BattleHud {
     if (!minimapContext) throw new Error("2D canvas unavailable");
     this.minimapContext = minimapContext;
     this.minimapTerrain = document.createElement("canvas");
+    this.minimapFog = document.createElement("canvas");
+    this.minimapFog.width = 56;
+    this.minimapFog.height = 44;
+    this.minimapFogContext = this.minimapFog.getContext("2d");
     // The minimap carries no caption: the battlefield name belongs to the
     // mission briefing and the pause menu, not on the tactical picture.
     minimapWrap.append(this.minimap);
@@ -251,6 +268,8 @@ export class BattleHud {
   private layout(): void {
     const width = this.host.clientWidth;
     const height = this.host.clientHeight;
+    this.viewWidth = width;
+    this.viewHeight = height;
     const dpr = Math.min(window.devicePixelRatio, 2);
     this.overlay.width = Math.max(1, Math.floor(width * dpr));
     this.overlay.height = Math.max(1, Math.floor(height * dpr));
@@ -798,11 +817,14 @@ export class BattleHud {
     const view = this.view;
     if (!view) return;
     const context = this.overlayContext;
-    const rect = this.host.getBoundingClientRect();
-    context.clearRect(0, 0, rect.width, rect.height);
-
-    const width = this.host.clientWidth;
-    const height = this.host.clientHeight;
+    // Read from the cached size, not `getBoundingClientRect()` plus two
+    // `clientWidth/clientHeight` reads. Those force a synchronous layout flush,
+    // and doing it every frame stalled the main thread whenever the DOM happened
+    // to be dirty — the "freezes for a moment" players see. `layout()` refreshes
+    // these on resize, which is the only time they change.
+    const width = this.viewWidth || this.host.clientWidth;
+    const height = this.viewHeight || this.host.clientHeight;
+    context.clearRect(0, 0, width, height);
 
     if (this.dragRect) {
       const x = Math.min(this.dragRect.x0, this.dragRect.x1);
@@ -985,11 +1007,14 @@ export class BattleHud {
     const cellW = width / view.map.width;
     const cellH = height / view.map.height;
 
-    // Fog overlay from the client's explored/visible grids.
-    const fog = document.createElement("canvas");
-    fog.width = view.map.width;
-    fog.height = view.map.height;
-    const fogContext = fog.getContext("2d");
+    // Fog overlay from the client's explored/visible grids, drawn into the
+    // scratch canvas allocated in the constructor. Only the pixel data changes.
+    const fog = this.minimapFog;
+    if (fog.width !== view.map.width || fog.height !== view.map.height) {
+      fog.width = view.map.width;
+      fog.height = view.map.height;
+    }
+    const fogContext = this.minimapFogContext;
     if (fogContext) {
       const image = fogContext.createImageData(view.map.width, view.map.height);
       for (let index = 0; index < view.visible.length; index += 1) {
@@ -1005,7 +1030,12 @@ export class BattleHud {
       context.drawImage(fog, 0, 0, width, height);
     }
 
-    for (const entity of renderableEntities(view)) {
+    const renderables = renderableEntities(view);
+    // Slot lookup is a scan of a four-entry list; doing it per entity meant two
+    // array rebuilds per entity per frame for no reason.
+    const slotById = new Map<number, number>();
+    for (const player of view.players) slotById.set(player.id, player.spawnSlot);
+    for (const entity of renderables) {
       const visible =
         entity.team === view.viewerTeam ||
         view.visible[Math.min(view.map.height - 1, Math.max(0, Math.floor(entity.y / 64))) * view.map.width +
@@ -1015,7 +1045,7 @@ export class BattleHud {
       const y = (entity.y / (view.map.height * view.map.tileSize)) * height;
       // Minimap dots use the commander's colour, so four-way matches stay
       // readable instead of collapsing into two hues.
-      const entitySlot = view.players.find((player) => player.id === entity.ownerId)?.spawnSlot;
+      const entitySlot = slotById.get(entity.ownerId);
       const palette = paletteForCommander(entitySlot ?? entity.team, entity.team);
       context.fillStyle = `#${palette.glow.toString(16).padStart(6, "0")}`;
       if (entity.category === "building") {
