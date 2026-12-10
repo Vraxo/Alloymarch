@@ -6,8 +6,8 @@ deterministic fixtures — fixed seed, fixed roster, fixed map — so two runs o
 same machine are directly comparable.
 
 They intentionally measure **CPU work only**. There is no renderer, no GPU upload
-and no browser here; frame pacing is what the in-app capture is for. See
-[Scope limits](#scope-limits).
+and no browser here; frame pacing is what the in-app capture is for — see
+[`browser/README.md`](browser/README.md). See [Scope limits](#scope-limits).
 
 ## Running
 
@@ -127,9 +127,10 @@ the reason several others exist.
 
 What is still open:
 
-- **No measurement of the GPU, and no honest way to fake one.** Draw calls,
-  overdraw, shader cost and frame pacing need a real device. The next tool for
-  that is a capture harness in the app, not another Node suite.
+- **The GPU is measured by the browser capture, not here.** Draw calls, overdraw
+  and shader cost need a real device: open the game with `?perfCapture=scripted`
+  and read [`browser/README.md`](browser/README.md). Everything in this file
+  stops at the CPU boundary.
 - **`requestPath` cold is the largest single cost in the sim**, at ~2.2 ms for
   40 units, and it happens on the frame a move order lands. Under the 33 ms
   budget, but it is the first thing to look at if large group moves stutter.
@@ -145,3 +146,6 @@ What is still open:
   objects directly (models, raycaster, `DataTexture`) work without a DOM.
 - **No thresholds.** Nothing here fails a build. A regression shows up as a ratio
   against a saved `bench.json` and a human deciding whether it matters.
+- **No frame timing.** The tick and the scene work are measured in isolation;
+  how they interleave in a real frame is the browser capture's job. The two
+  report different things on purpose, and neither should be read as the other.

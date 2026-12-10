@@ -7,6 +7,7 @@ import {
   type LocalBattleConfig,
   type LocalRosterEntry
 } from "../battle/battleController";
+import type { FrameTick } from "../perf/frameCapture";
 import { OnlineClient, type ConnectionState } from "../multiplayer/onlineClient";
 import type { LobbyPlayerInfo, RoomInfo } from "../multiplayer/protocol";
 import type { MatchStartInfo } from "../multiplayer/protocol";
@@ -1194,6 +1195,37 @@ export class App {
     this.lobbyContext = null;
     const config: BattleConfig = { mode: "online", client: this.online, start: info };
     this.mountBattle(config);
+  }
+
+  /**
+   * Start a local skirmish under a frame capture.
+   *
+   * Only reached from `?perfCapture=`, where `main.ts` dynamically imports the
+   * capture module. The battle is mounted exactly as a player's would be — same
+   * config path, same controller — and each frame is timed around the
+   * controller's own draw work, so the numbers describe real play rather than a
+   * synthetic render loop.
+   */
+  startCaptureBattle(config: LocalBattleConfig, onFrame: (tick: FrameTick) => void): BattleController {
+    attractSession.release();
+    this.menuMusic.stop();
+    if (this.battle) {
+      this.battle.stop();
+      this.battle = null;
+    }
+    clear(this.root);
+    this.screenName = "battle";
+    const host = el("div", "battle-host");
+    this.root.appendChild(host);
+    this.screen = host;
+    const controller = new BattleController(host, config, {
+      onExit: () => this.showHome(),
+      onRestart: () => this.showHome()
+    });
+    controller.setFrameObserver(onFrame);
+    this.battle = controller;
+    controller.start();
+    return controller;
   }
 
   private mountBattle(config: BattleConfig): void {

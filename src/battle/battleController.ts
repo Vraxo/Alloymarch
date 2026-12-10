@@ -1,5 +1,6 @@
 import { createBot, thinkAndEnqueue, type BotController } from "../game/ai";
 import { loadMouseScheme } from "../app/controlSettings";
+import type { FrameTick } from "../perf/frameCapture";
 import { validateCommand } from "../game/commands";
 import { validatePlacement } from "../game/placement";
 import { SIM_DT } from "../game/constants";
@@ -89,6 +90,8 @@ export class BattleController {
   private maxEffectIdSeen = 0;
   private lastAlertPoint: { x: number; y: number } | null = null;
   private onlineOpponentAway = false;
+  /** Set only by the frame capture; null in normal play. */
+  private frameObserver: ((tick: FrameTick) => void) | null = null;
 
   constructor(host: HTMLElement, config: BattleConfig, callbacks: BattleCallbacks) {
     this.host = host;
@@ -186,6 +189,18 @@ export class BattleController {
   }
 
   /* ---------------- lifecycle ---------------- */
+
+  /**
+   * Observe every frame's work.
+   *
+   * Used by the URL-gated frame capture (`?perfCapture=`) to timestamp the
+   * draw sequence. The hook is stored rather than called through a wrapper so an
+   * ordinary session pays one property read per frame at most, and none when no
+   * observer is set.
+   */
+  setFrameObserver(observer: ((tick: FrameTick) => void) | null): void {
+    this.frameObserver = observer;
+  }
 
   start(): void {
     this.lastFrame = performance.now();
@@ -298,6 +313,7 @@ export class BattleController {
   /* ---------------- loop ---------------- */
 
   private update(dt: number): void {
+    const observationStart = this.frameObserver ? performance.now() : 0;
     if (this.localMatch && !this.paused && this.view.phase === "playing") {
       this.accumulator += dt;
       let steps = 0;
@@ -339,6 +355,12 @@ export class BattleController {
 
     if (this.view.phase === "finished" && !this.resultsShown) {
       this.showResults(this.view.winnerTeam);
+    }
+
+    // Hand over how long this frame's work took; the capture derives pacing and
+    // phases from it, so the controller keeps no capture state of its own.
+    if (this.frameObserver) {
+      this.frameObserver({ start: observationStart, ms: performance.now() - observationStart });
     }
   }
 

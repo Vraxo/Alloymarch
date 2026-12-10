@@ -73,7 +73,7 @@ describe("benchmark harness", () => {
 
   it("clears enough open ground to place an army", () => {
     const match = skirmish(60);
-    const tiles = openTiles(match.state.map, 1);
+    const tiles = openTiles(match, 1);
     // The fixtures index into this list with a fixed stride; it must be large
     // enough that a few hundred units spread out instead of stacking.
     expect(tiles.length).toBeGreaterThan(500);

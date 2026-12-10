@@ -110,6 +110,17 @@ report(
   ])
 );
 
+/* 4b. The app must not depend on the benchmark harness. */
+report(
+  "src does not import the benchmark harness",
+  scan("src", [
+    {
+      pattern: /\bfrom\s+["'][^"']*\b(bench\/|\/bench\b)/,
+      message: "must not import from bench/ — shared helpers belong in src"
+    }
+  ])
+);
+
 /* 5. One simulation entry point, shared by every host. */
 const hostFiles = ["src/battle/battleController.ts", "server/multiplayer/matchServer.ts", "scripts/simulate.ts"];
 const missingShared = [];
