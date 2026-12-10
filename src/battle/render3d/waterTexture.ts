@@ -1,185 +1,237 @@
+import * as THREE from "three";
+
 /**
- * Procedural water shading.
+ * Procedural water.
  *
- * Water is chaotic, not periodic. An earlier version drew near-horizontal
- * wavy strokes into a tile and used them as both colour and bump; at the
- * battle camera's oblique angle that read as ruled bars. A later version summed
- * a few sine waves, which is the textbook water normal map — but sines of
- * whole-number frequencies always interfere into a lattice, and on a repeating
- * tile that lattice is a visible grid.
+ * Every earlier version of the lake was *a texture scrolled across a slab*, and
+ * each was reported as wrong for the same underlying reason: a static image slid
+ * along a plane is not water, and at the battle camera's oblique angle the slide
+ * is obvious. The symptoms, in order, were ruled bars (painted strokes), a
+ * visible grid (a sine lattice), and finally "still looks foggy and like a
+ * scrolling pattern of fog" (warped fbm: soft greyscale mottling with no scale
+ * to it, sliding across the surface).
  *
- * This warps value noise by another noise field before sampling it. The warp
- * breaks the lattice entirely, so what is left is a chaotic surface that still
- * tiles seamlessly (the warp is itself built from integer-frequency noise).
+ * Water is not a pattern, it is a *spectrum of travelling waves*. Three things
+ * make it read as water, and none of them survives a scrolling texture:
+ *
+ *  - **Dispersion.** Short waves travel more slowly than long ones. Scroll one
+ *    image and every wavelength moves at the same rate, which is the visual
+ *    signature of a moving picture rather than a moving surface.
+ *  - **Scale.** Amplitude falls off with wave number, so crests are visible at
+ *    many sizes at once instead of one blurry blob scale.
+ *  - **Aperiodicity.** No two waves share a period, so the surface never repeats
+ *    within a map. (An earlier version used integer wave numbers on a repeating
+ *    tile — the correct answer when sampling a *texture*, and the reason the same
+ *    puddle came back every 220 world units here.)
+ *
+ * The shading itself is deliberately plain: a normal bent by the chop, a sky
+ * reflection that strengthens at grazing angles, and a sun glint. The height
+ * field barely touches the colour — driving colour from height turned the lake
+ * into pale blobs with dark outlines, which is not what water looks like.
+ *
+ * `waterHeightAt` / `waterSlopeAt` are an exact CPU twin of the GLSL. There is no
+ * GLSL compiler or headless browser in this repo's test environment, so the
+ * shader is verified through the twin, and a test asserts the two wave lists
+ * agree so the twin cannot drift away from what ships.
  */
 
-const SIZE = 256;
-/** Integer frequency of the warp field, so the tile stays seamless. */
-const WARP_CYCLES = 3;
 /**
- * Integer frequencies of the surface field. Coprime-ish keeps it from beating.
+ * The wave spectrum, as the shader receives it.
  *
- * These were [5, 7, 9] — five to nine wave cells across a whole tile. Repeated
- * every ~3.5 tiles on the lake that is one crest per ~25 world units, which at
- * the battle camera reads as a blurry cloud, not as water: the rendered tile
- * was literally a soft white cloud pattern (dumped and inspected) and the
- * normal map sat within 12 levels of flat. Choppy water needs many small
- * crests per tile, so the base frequency is now much higher and the ridge
- * octave carries real weight.
+ * `kx`/`ky` are radians per world unit, so the wavelength is `2π / |k|`.
+ * Directions come from the golden angle (evenly spread, no two parallel, no
+ * clustered sectors that would beat into a plaid). Wavelengths run geometrically
+ * from a 300-unit swell down to 7-unit ripples, and amplitude falls off linearly
+ * with wavelength so every scale carries weight.
  */
-const SURFACE_CYCLES = [11, 17, 23] as const;
+export const WATER_WAVES: { kx: number; ky: number; amplitude: number; phase: number }[] = [
+  { kx: 0.01995, ky: 0.00639, amplitude: 1.0, phase: 0.0 },
+  { kx: -0.02444, ky: 0.01126, amplitude: 0.7784, phase: 2.399 },
+  { kx: -0.01338, ky: 0.03187, amplitude: 0.6059, phase: 4.798 },
+  { kx: 0.01498, ky: 0.04181, amplitude: 0.4716, phase: 0.914 },
+  { kx: 0.05047, ky: 0.0266, amplitude: 0.3671, phase: 3.313 },
+  { kx: -0.07089, ky: 0.0186, amplitude: 0.2858, phase: 5.712 },
+  { kx: -0.05102, ky: 0.07914, amplitude: 0.2224, phase: 1.828 },
+  { kx: 0.02035, ky: 0.11924, amplitude: 0.1731, phase: 4.227 },
+  { kx: 0.12276, ky: 0.0953, amplitude: 0.1348, phase: 0.343 },
+  { kx: -0.19899, ky: 0.01625, amplitude: 0.1049, phase: 2.742 },
+  { kx: -0.1744, ky: 0.18808, amplitude: 0.0817, phase: 5.141 },
+  { kx: -0.002, ky: 0.32951, amplitude: 0.0636, phase: 1.257 },
+  { kx: 0.28406, ky: 0.31388, amplitude: 0.0495, phase: 3.656 },
+  { kx: 0.54147, ky: 0.05083, amplitude: 0.0385, phase: 6.055 },
+  { kx: -0.55704, ky: 0.42174, amplitude: 0.03, phase: 2.171 },
+  { kx: -0.1617, ky: 0.88291, amplitude: 0.0233, phase: 4.57 }
+];
 
-function hash2(x: number, y: number): number {
-  let h = Math.imul(x | 0, 374761393) ^ Math.imul(y | 0, 668265263);
-  h = Math.imul(h ^ (h >>> 13), 1274126177);
-  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+/**
+ * Overall steepness of the surface.
+ *
+ * The spectrum's own mean slope is 0.106; scaling by this gives a mean tilt of
+ * about 8 degrees and a 90th percentile of 13 — a working sea rather than a
+ * mirror or a storm.
+ */
+export const WATER_TILT = 2.6;
+
+/**
+ * Deep-water dispersion constant: the *phase* speed of a wave is
+ * `WATER_SPEED * sqrt(|k|) / |k|`, so long waves outrun short ones.
+ */
+const WATER_SPEED = 1.15;
+
+/** Angular frequency of a wave with the given wave number. */
+export function waterAngularSpeed(magnitude: number): number {
+  return WATER_SPEED * Math.sqrt(magnitude);
 }
 
-/**
- * Value noise sampled on a torus, so `x`/`y` in [0, 1) wrap exactly.
- *
- * Sampling on the torus is what makes the result tile: the lattice points at
- * x = 0 and x = 1 are literally the same lattice point, so there is no seam to
- * disguise. `cells` must be an integer.
- */
-function torusNoise(x: number, y: number, cells: number, seed: number): number {
-  const fx = x * cells;
-  const fy = y * cells;
-  const ix = Math.floor(fx);
-  const iy = Math.floor(fy);
-  const tx = fx - ix;
-  const ty = fy - iy;
-  const u = tx * tx * (3 - 2 * tx);
-  const v = ty * ty * (3 - 2 * ty);
-  // Wrap lattice lookups around the torus.
-  const wrap = (value: number): number => ((value % cells) + cells) % cells;
-  const x0 = wrap(ix);
-  const x1 = wrap(ix + 1);
-  const y0 = wrap(iy);
-  const y1 = wrap(iy + 1);
-  const a = hash2(x0 * 73 + seed * 911, y0 * 131 + seed * 337);
-  const b = hash2(x1 * 73 + seed * 911, y0 * 131 + seed * 337);
-  const c = hash2(x0 * 73 + seed * 911, y1 * 131 + seed * 337);
-  const d = hash2(x1 * 73 + seed * 911, y1 * 131 + seed * 337);
-  const top = a + (b - a) * u;
-  const bottom = c + (d - c) * u;
-  return top + (bottom - top) * v;
+function magnitudeOf(wave: { kx: number; ky: number }): number {
+  return Math.hypot(wave.kx, wave.ky);
 }
 
-/** Fractal sum of torus noise. */
-function fbm(x: number, y: number, cells: number, octaves: number, seed: number): number {
-  let value = 0;
-  let amplitude = 0.5;
-  let total = 0;
-  let frequency = cells;
-  for (let octave = 0; octave < octaves; octave += 1) {
-    value += torusNoise(x, y, frequency, seed + octave * 17) * amplitude;
-    total += amplitude;
-    amplitude *= 0.5;
-    frequency *= 2;
+/** Exact CPU twin of the GLSL height field, in world units. */
+export function waterHeightAt(x: number, z: number, time: number): number {
+  let height = 0;
+  for (const wave of WATER_WAVES) {
+    const phase = wave.kx * x + wave.ky * z + wave.phase;
+    height += wave.amplitude * Math.sin(phase - waterAngularSpeed(magnitudeOf(wave)) * time);
   }
-  return value / total;
+  return height;
 }
 
-/** Ridge the noise into sharper crests, the way wind chop looks. */
-function ridged(value: number): number {
-  const centred = value * 2 - 1;
-  return 1 - Math.abs(centred);
-}
-
-export interface WaterTextures {
-  /** Brightness variation, used to break up the specular highlight. */
-  color: HTMLCanvasElement;
-  /** Tangent-space normal map. */
-  normal: HTMLCanvasElement;
+/** Exact CPU twin of the GLSL surface slope, already scaled to real steepness. */
+export function waterSlopeAt(x: number, z: number, time: number): { x: number; z: number } {
+  let slopeX = 0;
+  let slopeZ = 0;
+  for (const wave of WATER_WAVES) {
+    const phase = wave.kx * x + wave.ky * z + wave.phase;
+    const derivative = wave.amplitude * Math.cos(phase - waterAngularSpeed(magnitudeOf(wave)) * time);
+    slopeX += derivative * wave.kx;
+    slopeZ += derivative * wave.ky;
+  }
+  return { x: slopeX * WATER_TILT, z: slopeZ * WATER_TILT };
 }
 
 /**
- * Build the water colour and normal canvases. Pure data: the caller owns the
- * DOM canvases and decides when to upload them.
+ * The fragment-stage injection.
+ *
+ * Written as a string so it can be injected with `onBeforeCompile`: the material
+ * keeps every `MeshStandardMaterial` feature (lights, shadows, roughness) and
+ * gains a procedural, animated surface, with no texture to scroll and no second
+ * material system to maintain.
  */
-export function buildWaterTextures(): WaterTextures {
-  const colorCanvas = document.createElement("canvas");
-  const normalCanvas = document.createElement("canvas");
-  colorCanvas.width = normalCanvas.width = SIZE;
-  colorCanvas.height = normalCanvas.height = SIZE;
-  const colorContext = colorCanvas.getContext("2d");
-  const normalContext = normalCanvas.getContext("2d");
-  if (!colorContext || !normalContext) {
-    return { color: colorCanvas, normal: normalCanvas };
-  }
+function fragmentChunk(): string {
+  // One unrolled call per wave. Arrays of structs with constant initialisers are
+  // GLSL ES 3.00; three.js compiles this material's shader as GLSL ES 1.00, where
+  // they are a compile error (a black lake, with no JS error at all). Unrolled
+  // function calls are valid in both.
+  const calls = WATER_WAVES.map(
+    (wave) =>
+      `      waterAdd(p, t, vec2(${wave.kx.toFixed(5)}, ${wave.ky.toFixed(5)}), ${wave.amplitude.toFixed(4)}, ${wave.phase.toFixed(4)}, height, slope);`
+  ).join("\n");
+  return /* glsl */ `
+    uniform float uWaterTime;
+    varying vec3 vWaterWorld;
 
-  const colorImage = colorContext.createImageData(SIZE, SIZE);
-  const normalImage = normalContext.createImageData(SIZE, SIZE);
+    const float WATER_TILT = ${WATER_TILT.toFixed(3)};
+    const float WATER_SPEED = ${WATER_SPEED.toFixed(3)};
 
-  // Height field first, so the normal is a real derivative of it rather than
-  // an independent pattern that would not line up with the colour.
-  const height = new Float32Array(SIZE * SIZE);
-  for (let y = 0; y < SIZE; y += 1) {
-    for (let x = 0; x < SIZE; x += 1) {
-      const u = x / SIZE;
-      const v = y / SIZE;
-      // Warp the lookup position by another noise field. This is what turns a
-      // periodic lattice into something that looks like open water.
-      const warpX = fbm(u, v, WARP_CYCLES, 2, 3) - 0.5;
-      const warpY = fbm(u, v, WARP_CYCLES, 2, 7) - 0.5;
-      const warpedU = u + warpX * 0.22;
-      const warpedV = v + warpY * 0.22;
-      // Wind chop is mostly *ridged* noise: sharp crests with rounded troughs.
-      // A plain fbm sum washes out into blotches, which is what the old mix
-      // (50% smooth, 30% smooth, 20% ridged) produced.
-      const surface =
-        ridged(fbm(warpedU, warpedV, SURFACE_CYCLES[0], 3, 11)) * 0.55 +
-        fbm(warpedU, warpedV, SURFACE_CYCLES[1], 2, 23) * 0.25 +
-        ridged(fbm(warpedU, warpedV, SURFACE_CYCLES[2], 2, 31)) * 0.2;
-      height[y * SIZE + x] = surface;
+    // One travelling wave, mirrored exactly by waterSlopeAt() / waterHeightAt()
+    // in waterTexture.ts.
+    void waterAdd(vec2 p, float t, vec2 dir, float amplitude, float wavePhase, inout float height, inout vec2 slope) {
+      // Long waves travel faster than short ones, so the surface resolves itself
+      // instead of sliding as a single image. Mirrors waterAngularSpeed().
+      float omega = WATER_SPEED * sqrt(length(dir));
+      float angle = dot(dir, p) + wavePhase - omega * t;
+      height += amplitude * sin(angle);
+      slope += amplitude * cos(angle) * dir;
     }
-  }
 
-  // Normalise to 0..1 so the shade range is predictable.
-  let min = Infinity;
-  let max = -Infinity;
-  for (const value of height) {
-    if (value < min) min = value;
-    if (value > max) max = value;
-  }
-  const span = Math.max(0.0001, max - min);
-
-  for (let y = 0; y < SIZE; y += 1) {
-    for (let x = 0; x < SIZE; x += 1) {
-      const offset = (y * SIZE + x) * 4;
-      const here = (height[y * SIZE + x] - min) / span;
-
-      // Central differences, wrapping at the edges to keep the tile seamless.
-      const left = height[y * SIZE + ((x - 1 + SIZE) % SIZE)];
-      const right = height[y * SIZE + ((x + 1) % SIZE)];
-      const up = height[((y - 1 + SIZE) % SIZE) * SIZE + x];
-      const down = height[((y + 1) % SIZE) * SIZE + x];
-      // Scale so the tilt is real without becoming a cliff. The previous 0.85
-      // left the whole map inside 115..140 — effectively a flat sheet, so the
-      // only thing the eye could see was the colour map's soft blotches.
-      const nx = ((left - right) / span) * 2.6;
-      const ny = ((up - down) / span) * 2.6;
-      const nz = 1;
-      const length = Math.hypot(nx, ny, nz);
-
-      // The colour map modulates the material's own teal, so this is a
-      // brightness multiplier, not paint: a wide, mostly-bright range keeps the
-      // lake the colour of water while letting crests catch light.
-      const level = Math.round((0.68 + here * 0.42) * 255);
-      colorImage.data[offset] = Math.min(255, level);
-      colorImage.data[offset + 1] = Math.min(255, level);
-      colorImage.data[offset + 2] = Math.min(255, level);
-      colorImage.data[offset + 3] = 255;
-
-      normalImage.data[offset] = (nx / length) * 0.5 * 255 + 127.5;
-      normalImage.data[offset + 1] = (ny / length) * 0.5 * 255 + 127.5;
-      normalImage.data[offset + 2] = (nz / length) * 0.5 * 255 + 127.5;
-      normalImage.data[offset + 3] = 255;
+    void waterSample(vec2 p, float t, out float height, out vec2 slope) {
+      height = 0.0;
+      slope = vec2(0.0);
+${calls}
+      slope *= WATER_TILT;
     }
-  }
 
-  colorContext.putImageData(colorImage, 0, 0);
-  normalContext.putImageData(normalImage, 0, 0);
-  return { color: colorCanvas, normal: normalCanvas };
+    /**
+     * The surface, in the two places the standard material can still be
+     * influenced: the shading normal (view space, which is what the light loop
+     * reads) and the diffuse colour.
+     */
+    void waterSurface(vec2 p, vec3 eyePosition, inout vec3 normal, inout vec3 diffuse) {
+      // The sheet is white so this is the real albedo. Open-water teal, a touch
+      // brighter than mid so the sky sheen has somewhere to sit.
+      vec3 body = vec3(0.212, 0.545, 0.588);
+
+      float height;
+      vec2 slope;
+      waterSample(p, uWaterTime, height, slope);
+
+      // The plane's normal is world +Y. Carry it, and the world-space slope that
+      // tilts it, through the view matrix: the light loop below works entirely in
+      // view space, so a world-space normal here would light the lake as if it
+      // were standing on its side.
+      vec3 upView = normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
+      vec3 slopeView = (viewMatrix * vec4(slope.x, 0.0, slope.y, 0.0)).xyz;
+      normal = normalize(upView - slopeView);
+
+      // Colour is almost entirely the material's teal. Only the smallest lift on
+      // the tallest crests: driving colour from height made pale blobs with dark
+      // outlines, i.e. exactly the fog pattern this replaced.
+      float crest = smoothstep(0.55, 1.6, height);
+      diffuse = body * (0.94 + crest * 0.14);
+
+      // Fresnel. Looking along the surface, water is a sky mirror; looking
+      // straight down, it is water. The battle camera looks down at about 40
+      // degrees, so this is what makes the far end of a lake read as a surface
+      // rather than as a painted floor.
+      float facing = clamp(abs(dot(normal, normalize(eyePosition))), 0.0, 1.0);
+      float fresnel = pow(1.0 - facing, 4.0);
+      diffuse = mix(diffuse, diffuse * 0.62 + vec3(0.20, 0.30, 0.36), fresnel * 0.85);
+    }
+  `;
+}
+
+const VERTEX_CHUNK = /* glsl */ `
+  varying vec3 vWaterWorld;
+`;
+
+/**
+ * Give a standard material the procedural water surface.
+ *
+ * `onBeforeCompile` keeps the lighting model; the clock is pushed into the live
+ * uniform every frame by the caller, so the waves advance with the match.
+ */
+export function applyWaterSurface(
+  material: THREE.MeshStandardMaterial,
+  state: { time: number }
+): void {
+  const chunk = fragmentChunk();
+  // The shader's uniform object is the only handle on the clock after compile,
+  // so keep it here; a recompile (a new quality tier) simply replaces it.
+  let uniforms: { uWaterTime?: { value: number } } | null = null;
+  material.userData.waterUniforms = () => uniforms;
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uWaterTime = { value: state.time };
+    uniforms = shader.uniforms;
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", `#include <common>\n${VERTEX_CHUNK}`)
+      .replace(
+        "#include <project_vertex>",
+        `#include <project_vertex>
+        vWaterWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", `#include <common>\n${chunk}`)
+      // Applied after the base normal is known but before the light loop reads
+      // it. There is no normal map any more, so the tangent-space step is a
+      // no-op here.
+      .replace(
+        "#include <normal_fragment_maps>",
+        `#include <normal_fragment_maps>
+        waterSurface(vWaterWorld.xz, vViewPosition, normal, diffuseColor.rgb);`
+      );
+  };
+  // `onBeforeCompile` alone leaves the program cache keyed on the default
+  // material, so this injection would share a program with unrelated materials.
+  material.customProgramCacheKey = () => "water-surface";
 }
