@@ -114,7 +114,7 @@ describe("cloud fog field", () => {
     field.sync(view, 0.05);
     const uniforms = materialOf(field).uniforms;
     const trough = uniforms.uTrough.value as THREE.Color;
-    const crest = uniforms.uLight.value as THREE.Color;
+    const crest = uniforms.uCrest.value as THREE.Color;
     // Every channel stays well below mid-grey: this hides unexplored ground,
     // it is not weather being lit from inside.
     for (const colour of [trough, crest]) {
@@ -200,6 +200,120 @@ describe("cloud fog field", () => {
     expect(settledAlpha).toBeLessThan(firstAlpha);
     expect(settledAlpha).toBeLessThan(20);
     field.dispose();
+  });
+
+  it("binds every uniform its shader declares", () => {
+    // The cream of the drift was being thrown away: the shader samples `uCrest`
+    // but the material supplied `uLight`, so the lit cloud colour was never
+    // bound and the whole bank rendered as one flat dark sheet.
+    const { map } = fogSnapshot();
+    const field = createFogField(map);
+    for (const mesh of sheets(field)) {
+      const material = mesh.material as THREE.ShaderMaterial;
+      const declared = [...material.fragmentShader.matchAll(/uniform\s+\w+\s+(\w+)\s*;/g)].map(
+        (match) => match[1]
+      );
+      expect(declared.length).toBeGreaterThan(5);
+      for (const name of declared) {
+        expect(Object.keys(material.uniforms)).toContain(name);
+      }
+    }
+    field.dispose();
+  });
+
+  it("keeps the bank visibly moving: structure, and change over time", () => {
+    // A CPU port of the fragment shader's density path, so "more animated" is a
+    // measured property rather than an eyeballed one. (There is no GLSL
+    // compiler or headless browser in this sandbox.)
+    const hash = (x: number, y: number) => {
+      let px = (x * 123.34) % 1;
+      let py = (y * 456.21) % 1;
+      if (px < 0) px += 1;
+      if (py < 0) py += 1;
+      const d = px * (px + 45.32) + py * (py + 45.32);
+      px += d;
+      py += d;
+      let v = (px * py) % 1;
+      if (v < 0) v += 1;
+      return v;
+    };
+    const noise = (x: number, y: number) => {
+      const ix = Math.floor(x);
+      const iy = Math.floor(y);
+      const fx = x - ix;
+      const fy = y - iy;
+      const ux = fx * fx * (3 - 2 * fx);
+      const uy = fy * fy * (3 - 2 * fy);
+      const a = hash(ix, iy);
+      const b = hash(ix + 1, iy);
+      const c = hash(ix, iy + 1);
+      const d = hash(ix + 1, iy + 1);
+      const top = a + (b - a) * ux;
+      const bottom = c + (d - c) * ux;
+      return top + (bottom - top) * uy;
+    };
+    const fbm = (x: number, y: number) => {
+      let total = 0;
+      let amplitude = 0.5;
+      let px = x;
+      let py = y;
+      for (let octave = 0; octave < 4; octave += 1) {
+        total += noise(px, py) * amplitude;
+        px = px * 2.03 + 17.1;
+        py = py * 2.03 + 17.1;
+        amplitude *= 0.5;
+      }
+      return total;
+    };
+
+    /** Fragment-shader density at a tile coordinate, for a given time/drift. */
+    const densityAt = (tileX: number, tileY: number, time: number, driftX: number, driftY: number) => {
+      let windX = tileX * 0.22 + driftX;
+      let windY = tileY * 0.22 + driftY;
+      const shear = Math.sin(time * 0.11) * 0.22;
+      const cs = Math.cos(shear);
+      const sn = Math.sin(shear);
+      const rotatedX = cs * windX - sn * windY;
+      const rotatedY = sn * windX + cs * windY;
+      windX = rotatedX;
+      windY = rotatedY;
+      const warp = fbm(windX * 0.55 + time * 0.021, windY * 0.55 - time * 0.015);
+      const breath = 1 + Math.sin(time * 0.37 + warp * 6.2831) * 0.13;
+      const surfaceX = windX + (warp - 0.5) * 0.9 * breath;
+      const surfaceY = windY + (warp - 0.5) * 0.9 * breath;
+      const body = fbm(surfaceX * 1.35, surfaceY * 1.35);
+      const crest = 1 - Math.abs(fbm(surfaceX * 2.6 - 4.7, surfaceY * 2.6 - 4.7) * 2 - 1);
+      return body * 0.62 + crest * 0.38;
+    };
+
+    const sample = (time: number, driftX: number, driftY: number) => {
+      const values: number[] = [];
+      for (let y = 0; y < 40; y += 1) {
+        for (let x = 0; x < 40; x += 1) values.push(densityAt(x, y, time, driftX, driftY));
+      }
+      return values;
+    };
+
+    const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length;
+    const deviation = (values: number[]) => {
+      const average = mean(values);
+      return Math.sqrt(values.reduce((sum, value) => sum + (value - average) ** 2, 0) / values.length);
+    };
+
+    const first = sample(0, 0, 0);
+    // Real cloud structure, not a flat wash or a uniform grey.
+    expect(deviation(first)).toBeGreaterThan(0.04);
+
+    // Three seconds later the bank has moved on: the field must differ
+    // materially, and keep differing, rather than sitting still.
+    const second = sample(3, 3 * 0.068, 0);
+    const difference = first.reduce((sum, value, index) => sum + Math.abs(value - second[index]), 0) / first.length;
+    expect(difference).toBeGreaterThan(0.01);
+
+    // And it is still not a still frame after a long stretch of match time.
+    const third = sample(30, 30 * 0.068, 0);
+    const later = second.reduce((sum, value, index) => sum + Math.abs(value - third[index]), 0) / second.length;
+    expect(later).toBeGreaterThan(0.01);
   });
 
   it("hides every sheet when fog is off and forgets the mask on reset", () => {

@@ -1938,8 +1938,24 @@ select.text-input {
   border: 1px solid var(--line);
   background: rgba(15, 17, 20, 0.92);
   padding: 8px 12px;
+  /* The card never grows the bar, so it has to be able to shrink below its
+     content — otherwise the grid row keeps the content height and the bottom
+     of the card is pushed past the bar it is clipped by. */
+  min-height: 0;
   overflow: hidden;
   min-width: 0;
+}
+
+.selection-panel {
+  /* Top-aligned and allowed to scroll: the body is measured by the HUD so it
+     shows only complete lines, and anything that still does not fit scrolls
+     instead of being sliced by the card's edge. */
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  align-self: start;
+  max-height: 100%;
+  overflow-y: auto;
 }
 
 .selection-team {
@@ -1981,7 +1997,11 @@ select.text-input {
   line-height: 1.7;
   color: var(--muted);
   white-space: pre-line;
-  overflow: hidden;
+  overflow-y: auto;
+  min-height: 0;
+  /* A line drawn at the bottom edge is a cut glyph; when the body scrolls, fade
+     the last few pixels so nothing looks truncated. */
+  mask-image: linear-gradient(180deg, #000 calc(100% - 10px), transparent 100%);
 }
 
 .command-card {

@@ -62,7 +62,15 @@ interface EntityVisual {
   targetFacing: number;
   ghost: boolean;
   scaffold: THREE.Object3D | null;
+  /** Flight height above the ground; 0 for anything that walks or is built. */
   height: number;
+  /**
+   * Top of the model above its own base, measured from the real geometry once
+   * at creation. Picking and the silhouette fallback both need this: a command
+   * centre's mast is far taller than its footprint, and guessing a height was
+   * the whole inaccuracy.
+   */
+  modelTop: number;
   /** Eases idle turret scanning out while the weapon is firing. */
   scanBlend: number;
   /** Solid materials, faded while the structure is under construction. */
@@ -523,20 +531,35 @@ export class BattleScene {
   }
 
   /**
-   * Footprint of one entity on screen, in pixels. The real models are boxes
-   * and hulls, not discs, so picking tests the projected silhouette rect of the
-   * model (scaled from its unit radius) rather than a circular halo that could
-   * either overreach into a neighbour or shrink below the visible body.
+   * Projected footprint of one entity, in screen pixels.
+   *
+   * This is only the *fallback* now. It used to be the whole picking model: a
+   * guessed box built from the unit's radius, assuming every model topped out
+   * at a fixed height (10, 20 or `AIR_VISUAL_HEIGHT` world units). Real models
+   * do not: a command centre's mast, a factory's smokestack and a tank's turret
+   * all sit well above their footprint, so a click that visibly landed on the
+   * hull could miss while empty sky beside the model hit it. That mismatch is
+   * exactly why clicking felt inaccurate.
+   *
+   * `pickEntity` now raycasts against the models themselves; this rect is the
+   * safety net for entities that have no mesh yet (a planned structure, one
+   * still popping into existence) and for the box-select pass.
    */
   pickRect(entity: EntityState): { left: number; right: number; top: number; bottom: number } | null {
     const air = entity.category === "unit" && unitDefinition(entity.kind).domain === "air";
-    const centre = this.worldToScreen(entity.x, entity.y, air ? AIR_VISUAL_HEIGHT : entity.category === "building" ? 20 : 10);
+    // Sample the base and the top of the volume, so the rect covers the model
+    // rather than a slab centred on a guessed mid-height.
+    const visual = this.entities.get(entity.id);
+    const baseY = air ? AIR_VISUAL_HEIGHT : 0;
+    const topY = baseY + (visual?.modelTop ?? (entity.category === "building" ? 60 : 24));
+    const centre = this.worldToScreen(entity.x, entity.y, (baseY + topY) / 2);
     const perPixel = (this.viewHeight / this.cameraZoom) / Math.max(1, this.container.clientHeight);
     const radius = entity.radius;
     const worldWidth = radius * (air ? 2.6 : entity.category === "building" ? 2.2 : 2.1);
-    const worldHeight = radius * (air ? 1.4 : 1.1) + (air ? AIR_VISUAL_HEIGHT * 0.3 : 16);
+    const heightPixels = Math.abs(centre.y - this.worldToScreen(entity.x, entity.y, topY).y) * 2;
+    const worldHeight = radius * 1.1 + 16;
     const halfWidth = worldWidth / perPixel / 2;
-    const halfHeight = worldHeight / perPixel / 2;
+    const halfHeight = Math.max(worldHeight / perPixel, heightPixels) / 2;
     return {
       left: centre.x - halfWidth,
       right: centre.x + halfWidth,
@@ -545,19 +568,70 @@ export class BattleScene {
     };
   }
 
+  /**
+   * Pick the entity under a screen point.
+   *
+   * Three passes, most truthful first:
+   *
+   *  1. **Raycast against the models.** The ray goes through the real meshes, so
+   *     a click lands on what it visually looks like it landed on — a mast, a
+   *     turret, a smokestack — rather than on a guessed box around the footprint.
+   *  2. **Silhouette rect.** For anything with no mesh in the scene yet.
+   *  3. **A small halo.** A tight tolerance around the model so a click just
+   *     beside a fast-moving hull still counts, without the halo swallowing a
+   *     neighbour.
+   *
+   * `padding` scales only the halo, so the wider order-click tolerance cannot
+   * also widen the true hit area.
+   */
   pickEntity(clientX: number, clientY: number, entities: EntityState[], padding = 1): number | null {
-    // 1. A click inside a projected hull wins immediately. Among overlapping
-    //    hulls the nearest centre takes it, so a builder parked against a tank
-    //    stays individually clickable.
+    const byId = new Set(entities.map((entity) => entity.id));
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1,
+      -((clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1
+    );
+    this.raycaster.setFromCamera(ndc, this.camera);
+    // A click can arrive between frames, so the model transforms may still be
+    // one render behind. Refresh them, otherwise the ray is tested against
+    // stale matrices and the hit does not match what is on screen.
+    this.scene.updateMatrixWorld();
+
+    // 1. The click test. `intersectObjects` returns hits sorted by distance, so
+    //    the first hit belonging to a selectable entity is the front-most
+    //    surface under the cursor — the thing a click visibly landed on.
+    let meshId: number | null = null;
+    const targets: THREE.Object3D[] = [];
+    const ownerOf = new Map<THREE.Object3D, number>();
+    for (const id of byId) {
+      const visual = this.entities.get(id);
+      if (!visual || !visual.group) continue;
+      targets.push(visual.group);
+      ownerOf.set(visual.group, id);
+    }
+    if (targets.length > 0) {
+      for (const hit of this.raycaster.intersectObjects(targets, true)) {
+        // Walk up to the model root this hit belongs to.
+        let node: THREE.Object3D | null = hit.object;
+        while (node && !ownerOf.has(node)) node = node.parent;
+        if (node) {
+          meshId = ownerOf.get(node)!;
+          break;
+        }
+      }
+    }
+    if (meshId !== null) return meshId;
+
+    // 2. Silhouette rect, for entities with no mesh yet.
     let hullId: number | null = null;
     let hullScore = Infinity;
     for (const entity of entities) {
-      const rect = this.pickRect(entity);
-      if (!rect) continue;
-      if (clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom) continue;
-      const air = entity.category === "unit" && unitDefinition(entity.kind).domain === "air";
-      const centre = this.worldToScreen(entity.x, entity.y, air ? AIR_VISUAL_HEIGHT : entity.category === "building" ? 20 : 10);
-      const score = Math.hypot(centre.x - clientX, centre.y - clientY) - (entity.category === "building" ? 6 : 0);
+      if (this.entities.has(entity.id)) continue;
+      const bounds = this.pickRect(entity);
+      if (!bounds) continue;
+      if (clientX < bounds.left || clientX > bounds.right || clientY < bounds.top || clientY > bounds.bottom) continue;
+      const centre = this.worldToScreen(entity.x, entity.y, 10);
+      const score = Math.hypot(centre.x - clientX, centre.y - clientY);
       if (score < hullScore) {
         hullScore = score;
         hullId = entity.id;
@@ -565,32 +639,34 @@ export class BattleScene {
     }
     if (hullId !== null) return hullId;
 
-    // 2. Near-miss tolerance: a tight halo (about half a hull) around the same
-    //    rect, so a click just outside a fast-moving tank still lands.
+    // 3. Near-miss halo, measured from the entity's projected centre *and* from
+    //    the top of its model, so the halo follows the silhouette instead of
+    //    floating at a fixed height above it.
     let bestId: number | null = null;
     let bestScore = Infinity;
     for (const entity of entities) {
       const air = entity.category === "unit" && unitDefinition(entity.kind).domain === "air";
-      const screen = this.worldToScreen(
-        entity.x,
-        entity.y,
-        air ? AIR_VISUAL_HEIGHT : entity.category === "building" ? 20 : 12
+      const visual = this.entities.get(entity.id);
+      const baseY = air ? AIR_VISUAL_HEIGHT : 0;
+      const topY = baseY + (visual?.modelTop ?? (entity.category === "building" ? 60 : 24));
+      const base = this.worldToScreen(entity.x, entity.y, baseY);
+      const top = this.worldToScreen(entity.x, entity.y, topY);
+      const distance = Math.min(
+        Math.hypot(base.x - clientX, base.y - clientY),
+        Math.hypot(top.x - clientX, top.y - clientY)
       );
-      const distance = Math.hypot(screen.x - clientX, screen.y - clientY);
-      // Small support units (especially builders) were easy to miss because
-      // their hull radius is tiny at normal zoom. Give every ground unit a
-      // generous click halo while keeping structures and aircraft distinct.
+      const screenRadius = this.entityScreenRadius(entity);
       const threshold =
         (air
-          ? Math.max(36, this.entityScreenRadius(entity) * 2.6)
+          ? Math.max(24, screenRadius * 1.8)
           : entity.category === "building"
-            ? Math.max(28, this.entityScreenRadius(entity) * 1.1)
-            : Math.max(28, this.entityScreenRadius(entity) * 1.8)) * padding;
+            ? Math.max(14, screenRadius * 0.35)
+            : Math.max(18, screenRadius * 0.85)) * padding;
       if (distance > threshold) continue;
       // Engineers are the smallest models on the field; bias picking toward
       // them so a builder sharing a tank's silhouette stays clickable.
-      const builderBias = entity.category === "unit" && unitDefinition(entity.kind).builder ? 6 : 0;
-      const score = distance - (entity.category === "building" ? 10 : 0) - builderBias;
+      const builderBias = entity.category === "unit" && unitDefinition(entity.kind).builder ? 4 : 0;
+      const score = distance - (entity.category === "building" ? 8 : 0) - builderBias;
       if (score < bestScore) {
         bestScore = score;
         bestId = entity.id;
@@ -897,6 +973,10 @@ export class BattleScene {
 
     const height =
       entity.category === "unit" && unitDefinition(entity.kind).domain === "air" ? AIR_VISUAL_HEIGHT : 0;
+    // Real model height, not a guess: the tallest point of the built geometry.
+    group.updateMatrixWorld(true);
+    const bounds = new THREE.Box3().setFromObject(group);
+    const modelTop = Number.isFinite(bounds.max.y) ? Math.max(0, bounds.max.y) : 0;
     // Named barrel meshes recoil on a shot; multi-barrel turrets alternate.
     const barrels: THREE.Object3D[] = [];
     const barrelNames = new Set(["barrel-single", "barrel-multi", "barrel-centre", "barrel-arty", "barrel-flame"]);
@@ -925,6 +1005,7 @@ export class BattleScene {
       ghost,
       scaffold,
       height,
+      modelTop,
       scanBlend: 0,
       buildMaterials: [...buildMaterials],
       buildColors: [...buildMaterials].map((material) => material.color.clone()),
