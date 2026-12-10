@@ -58,12 +58,11 @@ As of the last measurement (335 tests):
 | `src/app` | 72.2% | 80.9% | Screens, DOM |
 | `src/battle` | 67.6% | 70.8% | Renderer, HUD, input |
 | `src/audio` | 24.8% | 90.9% | WebAudio |
-| `server/` | 49.4% | 49.0% | Sockets, static files |
+| `server/` | 84.2% | 85.2% | Sockets, static files |
 
 The uncovered mass is concentrated in four files, and it is not an accident:
-`battleScene.ts` (1075 uncovered blocks), `hud.ts` (350), `input.ts` (285) and
-`battleController.ts` (231). They need a GPU or a live pointer to mean anything.
-Covering them further would mostly test mocks.
+`battleScene.ts`, `hud.ts`, `input.ts` and `battleController.ts`. They need a GPU
+or a live pointer to mean anything. Covering them further would mostly test mocks.
 
 ## What is tested beyond line coverage
 
@@ -82,14 +81,39 @@ Covering them further would mostly test mocks.
   the documentation claims, which is what makes the benchmark numbers mean
   anything.
 
+## The server
+
+`tests/unit/matchServer.test.ts` drives `MatchServer` in-process with fake
+clients — no socket, no port. That matters because the interesting server
+behaviour is *refusal*, and a client's own code never exercises refusing itself:
+a commander claiming another player's id, a guest rearranging the lobby, an
+unknown fog mode, a command flood, a resume token from a match that is gone.
+`tick(now)` takes its clock as an argument, so a 75-second reconnection timeout
+is tested by advancing a number.
+
+`tests/unit/serverHttp.test.ts` uses raw sockets against a real server, because
+two of its cases need a request line a browser would normalise away. Both were
+live bugs:
+
+- **Path traversal.** The static handler checked `candidate.startsWith(root)`.
+  With the bundle in `dist`, `GET /..%2fdist-secrets%2fsecret.txt` resolved into
+  a sibling directory and was served with `200 OK`, because `dist-secrets` begins
+  with `dist`. Containment is now checked on a path boundary.
+- **Remote crash.** `decodeURIComponent` was called unguarded; `GET /%E0%A4%A`
+  threw out of the request handler and the process exited, taking every live
+  match with it. One unauthenticated request. It now returns `400`.
+
+The tests were checked against the *original* code to confirm they fail there —
+a security test that only ever passes is not evidence of anything.
+
 ## Known gaps
 
 - **Desync reporting is not wired into the client.** `hashMatch` is tested and
   correct, but nothing calls it at runtime, so a desync would be felt as a
   divergence rather than reported. This is the largest correctness gap in the
   project.
-- **`server/` is the weakest measured layer.** `scripts/multiplayer-smoke-test.ts`
-  exercises it but runs outside vitest, so the reported number does not count it.
-  Moving that into the suite is the cheapest coverage win available.
+- **`scripts/multiplayer-smoke-test.ts` still duplicates some of the server
+  suite** over a real socket. It is worth keeping for the end-to-end handshake,
+  but the in-process tests are the ones that pin behaviour.
 - **Nothing asserts on the GPU.** Frame pacing is an in-app capture, not a test;
   see `bench/browser/README.md`.
