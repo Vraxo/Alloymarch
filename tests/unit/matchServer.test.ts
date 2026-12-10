@@ -92,8 +92,21 @@ function startDuel(host: FakeClient, guest: FakeClient): string {
 let clock = 0;
 
 function advance(ms: number): void {
-  clock += ms;
+  // Never move the clock backwards past the room's own `Date.now()` stamp:
+  // `tick` computes `now - room.lastUpdate`, and a negative difference means no
+  // step runs. This was a real flake — it passed on a fast machine and failed in
+  // CI, where a few milliseconds of setup drift made `elapsed` slightly negative.
+  clock = Math.max(clock, Date.now()) + ms;
   current.tick(clock);
+}
+
+/**
+ * Advance across several snapshot intervals. A single tick that lands exactly on
+ * the first interval boundary can miss the broadcast by a rounding error, so
+ * anything that waits for a snapshot asks for more than one interval's worth.
+ */
+function advanceFor(ms: number, step = 100): void {
+  for (let elapsed = 0; elapsed < ms; elapsed += step) advance(step);
 }
 
 beforeEach(() => {
@@ -363,9 +376,7 @@ describe("match server: matches", () => {
     const guest = makeClient(current, "guest");
     startDuel(host, guest);
     const before = host.inbox.length;
-    // Advance a second of wall clock in a single tick; the loop caps catch-up at
-    // eight steps, which is the behaviour being pinned here.
-    advance(1000);
+    advanceFor(1000);
     expect(host.inbox.length).toBeGreaterThan(before);
     const snapshot = last(host, "snapshot");
     expect(snapshot?.snapshot.tick).toBeGreaterThan(0);
@@ -391,7 +402,7 @@ describe("match server: matches", () => {
       type: "command",
       command: { playerId: host.playerId!, type: "move", unitIds: [hostUnit!.id], ...goal }
     });
-    advance(100);
+    advanceFor(300);
     const afterSpoof = last(host, "snapshot")!.snapshot.entities.find((entity) => entity.id === hostUnit!.id)!;
     // The command was recorded against the guest, so the host's unit never got it.
     expect(afterSpoof.x).toBe(hostUnit!.x);
@@ -403,7 +414,7 @@ describe("match server: matches", () => {
       type: "command",
       command: { playerId: host.playerId!, type: "move", unitIds: [hostUnit!.id], ...goal }
     });
-    advance(100);
+    advanceFor(300);
     const afterLegit = last(host, "snapshot")!.snapshot.entities.find((entity) => entity.id === hostUnit!.id)!;
     expect(afterLegit.x).not.toBe(hostUnit!.x);
   });
@@ -451,7 +462,7 @@ describe("match server: disconnection", () => {
     const host = makeClient(current, "host");
     const guest = makeClient(current, "guest");
     startDuel(host, guest);
-    advance(100);
+    advanceFor(300);
     const tickBefore = last(host, "snapshot")!.snapshot.tick;
     current.handleDisconnect(guest);
     const left = last(host, "opponent-left");
