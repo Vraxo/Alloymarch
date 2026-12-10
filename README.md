@@ -132,7 +132,7 @@ npm run bench:json     # same, plus bench-results/bench.json
 
 Benchmarks measure the simulation tick and the main-thread scene work: tick cost at realistic and stressed entity counts, AI thinking, pathing cold vs warm, fog mask repaint, model building, click raycasts and mask shaping. They print numbers and never fail a build — see [`bench/README.md`](bench/README.md) for the tables, the reference figures and what has already been found with them.
 
-Frame pacing needs a real GPU, so it is measured in the browser instead. Open `http://localhost:5173/?perfCapture=scripted` while `npm run dev` is running: the game starts a fixed skirmish, records four phases, and prints a frame-time table to the console. `?perfCapture=manual` records a normal session until F8. See [`bench/browser/README.md`](bench/browser/README.md).
+Frame pacing needs a real GPU, so it is measured in the browser instead. Open `http://localhost:5173/?perfCapture=scripted` while `npm run dev` is running: the game starts a fixed skirmish, records four phases, and prints a frame-time table to the console. `?perfCapture=manual` records a normal session until F8. `npm run bench:browser` does the same thing headlessly in Chromium, which is how the Benchmarks workflow runs it — dispatch that from the Actions tab, or add a `bench` label to a pull request, and both tables appear on the run summary. See [`bench/browser/README.md`](bench/browser/README.md).
 
 Headless tools:
 

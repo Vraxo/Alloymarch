@@ -25,8 +25,11 @@ fails `npm run check` — the same guarantee the tests have. Benchmarks are **no
 part of `npm run check`: a wall-clock number depends on the machine, so it can
 inform a change but never gate one.
 
-`bench-results/` is git-ignored. The manually dispatched Benchmarks workflow
-uploads the JSON as an artifact; routine CI does not run benchmarks.
+`bench-results/` is git-ignored. The Benchmarks workflow is dispatched by hand
+(or started by adding a `bench` label to a pull request) and writes both tables
+to the run's Summary page as well as uploading the JSON as an artifact; routine
+CI does not run benchmarks. The same workflow runs the headless browser capture
+— see [`browser/README.md`](browser/README.md).
 
 ## What is measured
 

@@ -83,6 +83,44 @@ Two details worth knowing:
   that reports pressure and a smooth `mean ms` means the cost is spiky rather
   than sustained.
 
+## Running it in CI
+
+The capture also runs headlessly, so nobody has to hold a keyboard:
+
+```bash
+npm run build
+npx playwright install --with-deps chromium
+npm run bench:browser                       # or -- --seconds 10
+```
+
+That is what the Benchmarks workflow does. It runs in two halves, because they
+answer different questions:
+
+| Job | What | Where the result goes |
+| --- | --- | --- |
+| **CPU benchmarks** | `npm run bench:json` | Run summary + `bench-cpu` artifact |
+| **Frame capture** | Headless Chromium at `?perfCapture=scripted` | Run summary + `bench-browser` artifact |
+
+Trigger it either way:
+
+- **Actions → Benchmarks → Run workflow** (`workflow_dispatch`), with a phase
+  length and a switch to skip the browser job.
+- **Add the `bench` label to a pull request.** That is the only pull-request
+  trigger; it is not run on every push.
+
+Both tables land in the run's **Summary** page, which is the point: an artifact
+expires in 30 days, a comment on a PR does not.
+
+**Read the renderer line.** A GitHub runner has no GPU, so the browser job
+reports something like `SwiftShader` — a software rasteriser. Those numbers are
+CPU-side frame cost on that runner: useful for comparing two commits, and
+**not** a prediction of what a player's machine does. If the log reports a real
+renderer, the number is closer to what you would see locally.
+
+`node scripts/bench-summary.mjs <results.json> --kind cpu|browser` renders
+either artifact as Markdown, and is what the workflow calls. It is also the way
+to turn a downloaded artifact into a table without opening a browser.
+
 ## What this cannot tell you
 
 - **Where the time went.** A browser gives no honest CPU/GPU split without timer
