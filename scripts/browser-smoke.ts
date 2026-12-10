@@ -262,9 +262,17 @@ async function main(): Promise<void> {
       // Right-click the ground: select → command → order state, through the
       // same path a player uses. `input.test.ts` covers the command shape in
       // jsdom; this proves the same gesture works against a live scene.
-      const canvas = page.locator("canvas.battle-canvas");
-      const box = (await canvas.boundingBox())!;
-      await canvas.click({ position: { x: box.width * 0.7, y: box.height * 0.62 }, button: "right", timeout: 5000 });
+      /*
+       * A raw mouse click, not `locator.click`.
+       *
+       * The locator path waits for the element to be "stable" — two consecutive
+       * frames with an unchanged box — and a canvas that is being redrawn at
+       * 60 Hz under SwiftShader does not reliably give it that. The drag above
+       * uses raw mouse input for the same reason, and raw input is what a
+       * player's hardware produces anyway.
+       */
+      const box = (await page.locator("canvas.battle-canvas").boundingBox())!;
+      await page.mouse.click(box.x + box.width * 0.7, box.y + box.height * 0.62, { button: "right" });
       await page.waitForTimeout(400);
 
       if (selection.single) {
