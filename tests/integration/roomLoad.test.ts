@@ -194,7 +194,6 @@ describe("several rooms under one server", () => {
 
     for (let tick = 0; tick < 4; tick += 1) advance();
 
-    const quietBefore = snapshotOf(quiet.host)!;
     const loudBefore = snapshotOf(loud.host)!;
 
     // Order one commander's units somewhere else, in the *loud* room only.
@@ -232,21 +231,23 @@ describe("several rooms under one server", () => {
     // The order crossed into exactly one room, and the evidence is the goal
     // rather than a position: positions depend on how many steps each room has
     // taken, a goal is set by the command itself.
-    const loudUnit = loudAfter.entities.find((entity) => entity.id === mover!.id);
-    const quietUnit = quietAfter.entities.find((entity) => entity.id === mover!.id);
-    expect(loudUnit).toBeDefined();
-    expect(quietUnit).toBeDefined();
     const target = { x: 300, y: 300 };
-    const offset = (goal: Vec2 | null | undefined): number =>
-      goal ? Math.hypot(goal.x - target.x, goal.y - target.y) : Number.POSITIVE_INFINITY;
+    /** Distance from the move destination to a unit's standing order, if any. */
+    const offset = (snapshot: MatchSnapshot, id: number): number => {
+      const entity = snapshot.entities.find((candidate) => candidate.id === id);
+      const goal: Vec2 | null = entity?.category === "unit" ? entity.order.goal : null;
+      return goal ? Math.hypot(goal.x - target.x, goal.y - target.y) : Number.POSITIVE_INFINITY;
+    };
     // The command was worth issuing: the unit was not already headed there.
-    expect(offset(mover!.order?.goal)).toBeGreaterThan(40);
-    expect(offset(loudUnit!.order?.goal)).toBeLessThan(40);
+    expect(offset(loudBefore, mover!.id)).toBeGreaterThan(40);
+    expect(offset(loudAfter, mover!.id)).toBeLessThan(40);
     // The twin, running the same bot from the same seed, never saw the order.
-    expect(offset(quietUnit!.order?.goal)).toBeGreaterThan(40);
+    expect(offset(quietAfter, mover!.id)).toBeGreaterThan(40);
 
     // And the quiet room is still exactly the quiet room: its units are where
     // its own simulation put them, not where the other room's order would.
+    const quietUnit = quietAfter.entities.find((entity) => entity.id === mover!.id);
+    expect(quietUnit).toBeDefined();
     expect(quietUnit!.x).not.toBe(300);
   });
 
