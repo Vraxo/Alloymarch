@@ -48,35 +48,62 @@ const lingerSeconds = Number(arg("seconds", "3"));
  * no order line, so it cannot show that an order was issued.
  */
 async function pickUnit(page: Page): Promise<{ x: number; y: number } | null> {
-  const viewport = page.viewportSize() ?? { width: 1600, height: 900 };
-  const centre = { x: Math.round(viewport.width / 2), y: Math.round(viewport.height / 2) };
+  const canvas = page.locator("canvas.battle-canvas");
+  const box = await canvas.boundingBox();
+  if (!box) {
+    note("the battle canvas has no bounding box: nothing can be clicked");
+    return null;
+  }
+  console.log(`  ok    battle canvas at ${Math.round(box.x)},${Math.round(box.y)} ${Math.round(box.width)}x${Math.round(box.height)}`);
 
-  // Centre the camera on the player's own base first: starting units stand
-  // beside it, so the search can assume the base is the middle of the screen.
+  // Centre the camera on the player's own base: starting units stand beside it,
+  // so the search can assume the base is the middle of the canvas.
   await page.keyboard.press("f");
-  await page.waitForTimeout(250);
+  await page.waitForTimeout(400);
 
-  // A grid rather than a guess. Units are small at the opening zoom, and where
-  // exactly the camera parks them is a detail this test has no business
-  // asserting — it only needs *one* of its own units under a click.
+  const centre = { x: Math.round(box.width / 2), y: Math.round(box.height / 2) };
   const offsets: [number, number][] = [];
-  for (const dx of [-200, -100, 0, 100, 200]) {
-    for (const dy of [-160, -80, 0, 80, 160]) offsets.push([dx, dy]);
+  for (const radius of [0, 60, 120, 200, 300]) {
+    if (radius === 0) {
+      offsets.push([0, 0]);
+      continue;
+    }
+    for (let step = 0; step < 8; step += 1) {
+      const angle = (step / 8) * Math.PI * 2;
+      offsets.push([Math.round(Math.cos(angle) * radius), Math.round(Math.sin(angle) * radius)]);
+    }
   }
 
   const seen: string[] = [];
   for (const [dx, dy] of offsets) {
-    const point = { x: centre.x + dx, y: centre.y + dy };
-    await page.mouse.click(point.x, point.y);
+    const point = { x: Math.max(2, Math.min(box.width - 2, centre.x + dx)), y: Math.max(2, Math.min(box.height - 2, centre.y + dy)) };
+    await canvas.click({ position: point, force: false, timeout: 4000 });
     await page.waitForTimeout(90);
     if (!(await page.locator(".selection-health").isVisible())) continue;
     const body = (await page.textContent(".selection-body")) ?? "";
     const title = ((await page.textContent(".selection-title")) ?? "").trim();
     // A unit's detail lines name its role; a structure's say "Operational".
-    if (/(Engineer|Combat|Aircraft)/.test(body)) return point;
-    if (seen.length < 5 && title) seen.push(`${title} at ${dx},${dy}`);
+    if (/(Engineer|Combat|Aircraft)/.test(body)) return { x: dx, y: dy };
+    if (seen.length < 6) seen.push(`${title || "(untitled)"} @${dx},${dy}`);
   }
-  note(`nothing selected as a unit; what the clicks found: ${seen.join(" | ") || "nothing at all"}`);
+
+  note(`nothing selected as a unit. Clicks found: ${seen.join(" | ") || "nothing at all"}`);
+  note(`diagnostics: ${JSON.stringify(await page.evaluate(() => {
+    const cx = Math.round(window.innerWidth / 2);
+    const cy = Math.round(window.innerHeight / 2);
+    const at = document.elementFromPoint(cx, cy) as HTMLElement | null;
+    return {
+      canvases: [...document.querySelectorAll("canvas")].map((entry) => ({
+        cls: (entry as HTMLElement).className || "(none)",
+        w: entry.clientWidth,
+        h: entry.clientHeight
+      })),
+      atCentre: at ? `${at.tagName}.${at.className}` : "none",
+      active: document.activeElement ? document.activeElement.tagName : "none",
+      ui: (document.querySelector(".battle-ui") as HTMLElement | null)?.className ?? "missing",
+      title: (document.querySelector(".selection-title") as HTMLElement | null)?.textContent ?? "missing"
+    };
+  }))}`);
   return null;
 }
 
@@ -221,7 +248,8 @@ async function main(): Promise<void> {
       // Right-click the ground: select → command → order state, through the
       // same path a player uses. `input.test.ts` covers the command shape in
       // jsdom; this proves the same gesture works against a live scene.
-      await page.mouse.click(picked.x + 240, picked.y + 40, { button: "right" });
+      const canvas = page.locator("canvas.battle-canvas");
+      await canvas.click({ position: { x: 260 + picked.x, y: 120 + picked.y }, button: "right", timeout: 4000 });
       const ordered = await waitForText(page, ".selection-body", /Order: (move|attack)/);
       check(ordered !== null, "right-clicking the ground issues an order the HUD reports");
       if (ordered) {
