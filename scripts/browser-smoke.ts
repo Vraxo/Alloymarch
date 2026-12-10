@@ -308,6 +308,141 @@ async function main(): Promise<void> {
     await page.locator(".pause-panel").waitFor({ state: "hidden", timeout: 5_000 });
     check(true, "resume closes it again");
 
+    /* ---- 6. the same battle, on a phone held sideways ---- */
+    // Everything above ran at 1600x900. A phone is 780x360 of CSS pixels, and
+    // that is where the HUD used to fall apart: a 244px minimap covering the
+    // tactical picture and a pause menu whose bottom actions were clipped off
+    // the screen. Resizing an already-running battle exercises exactly the
+    // relayout a rotation triggers, and skips the menu screens on the way.
+    await page.setViewportSize({ width: 780, height: 360 });
+    await page.waitForTimeout(600);
+
+    /*
+     * No local `const rect = (…) => …` in here. `tsx` compiles this file with
+     * esbuild's `keepNames`, which rewrites named function bindings to
+     * `__name(…)` — a helper that exists in this process and not in the page,
+     * so the evaluate dies with `ReferenceError: __name is not defined` on CI
+     * and never locally. Straight-line expressions cross the boundary cleanly.
+     */
+    const phoneLayout = await page.evaluate(() => {
+      const minimap = document.querySelector(".minimap-wrap")?.getBoundingClientRect();
+      const menu = document.querySelector(".battle-menu-button")?.getBoundingClientRect();
+      const credits = document.querySelector(".credits-block")?.getBoundingClientRect();
+      return {
+        viewport: { width: window.innerWidth, height: window.innerHeight },
+        overflow: document.documentElement.scrollWidth - window.innerWidth,
+        minimap: minimap
+          ? {
+              x: minimap.x,
+              y: minimap.y,
+              width: minimap.width,
+              height: minimap.height,
+              right: minimap.right,
+              bottom: minimap.bottom
+            }
+          : null,
+        menu: menu ? { x: menu.x, width: menu.width, height: menu.height } : null,
+        credits: credits ? { left: credits.left, right: credits.right } : null
+      };
+    });
+
+    check(phoneLayout.overflow <= 0, `the HUD fits a phone viewport (${phoneLayout.viewport.width}x${phoneLayout.viewport.height}, overflow ${phoneLayout.overflow}px)`);
+    const minimap = phoneLayout.minimap;
+    check(
+      minimap !== null && minimap.right <= phoneLayout.viewport.width + 0.5 && minimap.width <= 140 && minimap.width >= 60,
+      `the minimap stays in its corner and stays small (${minimap ? `${Math.round(minimap.width)}px, right edge ${Math.round(minimap.right)}` : "missing"})`
+    );
+    const menu = phoneLayout.menu;
+    check(menu !== null && menu.width >= 40 && menu.height >= 36, `the pause button is thumb-sized (${menu ? `${Math.round(menu.width)}x${Math.round(menu.height)}` : "missing"})`);
+    check(
+      phoneLayout.credits !== null && minimap !== null && phoneLayout.credits.right <= minimap.x + 1,
+      "the credit plate does not run under the minimap"
+    );
+
+    // The pause menu is the one overlay a player cannot do without: on a phone
+    // its actions used to start below the bottom of the screen with no scroll.
+    await page.locator(".battle-menu-button").click();
+    await page.locator(".pause-panel").waitFor({ timeout: 5_000 });
+    const pauseFit = await page.evaluate(() => {
+      const panel = document.querySelector(".pause-panel") as HTMLElement | null;
+      if (!panel) return null;
+      panel.scrollTop = panel.scrollHeight;
+      const box = panel.getBoundingClientRect();
+      const buttons = Array.from(panel.querySelectorAll(".pause-actions button")) as HTMLElement[];
+      const last = buttons[buttons.length - 1];
+      const lastBox = last ? last.getBoundingClientRect() : null;
+      return {
+        fits: box.top >= -1 && box.bottom <= window.innerHeight + 1,
+        lastInside: lastBox !== null && lastBox.top >= box.top - 1 && lastBox.bottom <= box.bottom + 1,
+        label: last?.textContent?.trim() ?? ""
+      };
+    });
+    check(pauseFit !== null && pauseFit.fits, "the pause menu fits a phone held sideways");
+    check(pauseFit !== null && pauseFit.lastInside, `the last pause action can be reached (${pauseFit?.label ?? "none"})`);
+    await page.locator(".pause-actions button", { hasText: /RESUME|RETURN TO BATTLE/ }).first().click();
+    await page.locator(".pause-panel").waitFor({ state: "hidden", timeout: 5_000 });
+
+    /* ---- 7. a phone can reach the battlefield at all ---- */
+    /*
+     * A fresh page in a phone-shaped, touch-emulating context: 780x360 of CSS
+     * pixels with `(pointer: coarse)` matching, which is the branch the resize
+     * above could not reach. The title screen is taller than that, and it used
+     * to be clipped rather than scrolled, so the question is not whether the
+     * menu looks tidy — it is whether a phone player can press anything.
+     */
+    //
+    // The battle page is closed first. Two live WebGL contexts on SwiftShader —
+    // a software rasteriser — starve each other, and the first load of the
+    // second page timed out at 30 s for exactly that reason.
+    await page.close();
+    const phoneContext = await browser.newContext({
+      viewport: { width: 780, height: 360 },
+      hasTouch: true,
+      isMobile: true,
+      deviceScaleFactor: 2
+    });
+    const phonePage = await phoneContext.newPage();
+    phonePage.on("pageerror", (error) => errors.push(String(error)));
+    phonePage.on("console", (message) => {
+      if (message.type() === "error") errors.push(message.text());
+    });
+    await phonePage.goto(origin, { waitUntil: "load", timeout: 60_000 });
+    await phonePage.waitForSelector(".hero-title", { timeout: 30_000 });
+
+    const home = await phonePage.evaluate(() => {
+      const title = document.querySelector(".hero-title")?.getBoundingClientRect();
+      const cards = Array.from(document.querySelectorAll(".home-actions button"));
+      const first = cards[0]?.getBoundingClientRect();
+      return {
+        viewport: { width: window.innerWidth, height: window.innerHeight },
+        title: title ? { top: title.top, bottom: title.bottom } : null,
+        first: first ? { top: first.top, bottom: first.bottom, height: first.height } : null,
+        cards: cards.length,
+        coarse: window.matchMedia("(pointer: coarse)").matches
+      };
+    });
+
+    check(home.coarse, "the phone context reports a coarse pointer");
+    check(
+      home.first !== null && home.first.height >= 44 && home.first.top >= -1 && home.first.bottom <= home.viewport.height + 1,
+      `the first action is on-screen and thumb-sized (${home.first ? `${Math.round(home.first.height)}px` : "missing"})`
+    );
+    check(home.cards >= 3, `the title screen still offers its actions (${home.cards})`);
+
+    // The rest of the list has to be *reachable*, not merely present: scroll
+    // the menu to the bottom and the last action must come into view.
+    const lastReachable = await phonePage.evaluate(() => {
+      const screen = document.querySelector(".screen");
+      if (!screen) return false;
+      screen.scrollTop = screen.scrollHeight;
+      const cards = Array.from(document.querySelectorAll(".home-actions button"));
+      const last = cards[cards.length - 1]?.getBoundingClientRect();
+      return last ? last.top >= -1 && last.bottom <= window.innerHeight + 1 : false;
+    });
+    check(lastReachable, "the last action can be scrolled into reach on a phone");
+    await phonePage.close();
+    await phoneContext.close();
+
     // Non-fatal: warnings are reported so a noisy release is visible, but the
     // bar for failing is an error.
     for (const warning of warnings.slice(0, 5)) console.log(`  warn  ${warning}`);

@@ -109,6 +109,32 @@ body {
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
   font-optical-sizing: auto;
+  /* A phone must not rubber-band the whole app when a drag runs off the edge
+     of a card, and no tap should flash a grey rectangle over the battlefield.
+     Text size stays fixed when the device is turned sideways. */
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+/* A full-height box measured with `height: 100%` is measured against the
+   *largest* mobile viewport, so the bottom of the app hides behind the browser
+   toolbar. The dynamic unit follows the toolbar as it retracts. */
+@supports (height: 100dvh) {
+  html,
+  body {
+    height: 100dvh;
+  }
+}
+
+/* Kill the 300ms double-tap-to-zoom wait on every control; the game wants the
+   tap immediately, and pinch on the battlefield is handled by the canvas. */
+button,
+.action-card,
+.map-card,
+.difficulty-card {
+  touch-action: manipulation;
 }
 
 button {
@@ -170,6 +196,13 @@ select:focus-visible {
   position: relative;
   width: 100%;
   height: 100%;
+}
+
+@supports (height: 100dvh) {
+  /* Declared after the rule above so it wins on source order. */
+  .app-root {
+    height: 100dvh;
+  }
 }
 
 .screen {
@@ -4120,4 +4153,259 @@ select.text-input {
   gap: 12px;
   max-width: 640px;
   margin: 0 auto;
+}
+
+/* ==========================================================================
+   Battle HUD on a phone
+   The battle layout is built for a mouse and a monitor: a 244px minimap, a
+   24px credit count and a 58px command button are comfortable at 1440px and
+   absurd at 780x360, which is a phone held sideways. Everything here is driven
+   off the short edge, so the tactical picture stays the largest thing on
+   screen and the controls stay thumb-sized.
+   ========================================================================== */
+
+@media (pointer: coarse), (max-width: 820px) {
+  .battle-ui {
+    /* One pair of numbers drives the corner: the minimap is sized here and the
+       alert stack is parked immediately below it. */
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-right: env(safe-area-inset-right, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+    --safe-left: env(safe-area-inset-left, 0px);
+    /* The minimap keeps the canvas's 224:176 aspect, so the height follows. */
+    --minimap-width: clamp(72px, 14vw, 116px);
+    --minimap-height: calc(var(--minimap-width) * 0.7857);
+  }
+
+  .battle-topbar {
+    top: calc(var(--safe-top) + 8px);
+    left: calc(var(--safe-left) + 8px);
+    right: auto;
+  }
+
+  .topbar-left {
+    gap: 6px;
+  }
+
+  /* 44px wide is the smallest reliable touch target for the one control that
+     has to be hit while the other thumb is dragging a box. */
+  .battle-menu-button {
+    width: 44px;
+    height: 40px;
+  }
+
+  .battle-topbar .credits-block {
+    padding: 3px 10px 3px 8px;
+    max-width: calc(100vw - var(--minimap-width) - 40px);
+  }
+
+  .battle-topbar .resource-value {
+    font-size: clamp(13px, 2.6vw, 20px);
+  }
+
+  .minimap-wrap {
+    top: calc(var(--safe-top) + 8px);
+    right: calc(var(--safe-right) + 8px);
+    left: auto;
+    /* The desktop rule parks the minimap by its bottom edge; measured from the
+       corner it has to be pinned by the top instead. */
+    bottom: auto;
+    width: var(--minimap-width);
+  }
+
+  .battle-ui.no-selection .minimap-wrap {
+    top: calc(var(--safe-top) + 8px);
+    right: calc(var(--safe-right) + 8px);
+    bottom: auto;
+  }
+
+  .alert-list {
+    top: calc(var(--safe-top) + var(--minimap-height) + 18px);
+    right: calc(var(--safe-right) + 8px);
+    width: min(60vw, 240px);
+  }
+
+  .alert {
+    padding: 5px 8px;
+    font-size: 10px;
+  }
+
+  .command-panel {
+    /* Two columns still beat one on a sideways phone: the bar is short, not
+       narrow. The selection column is a third of the width at most. */
+    grid-template-columns: minmax(96px, 34%) minmax(0, 1fr);
+    gap: 6px;
+    /* Pixel cap first, viewport-aware fallback second: the same shape as the
+       desktop rule, so a short window can never grow the bar. */
+    max-height: 150px;
+    max-height: min(150px, 38vh);
+    padding: 6px 8px;
+    padding: 6px calc(var(--safe-right) + 8px) calc(6px + var(--safe-bottom)) calc(var(--safe-left) + 8px);
+  }
+
+  .selection-panel,
+  .command-card {
+    padding: 6px 8px;
+  }
+
+  /* The selection panel's body is mouse prose ("drag to select, right-click to
+     move"). Touch has its own vocabulary and no room to spend on it. */
+  .selection-body {
+    display: none;
+  }
+
+  .panel-tag {
+    margin-bottom: 5px;
+    font-size: 9px;
+    letter-spacing: 0.18em;
+  }
+
+  .selection-title {
+    margin-bottom: 4px;
+    font-size: 11.5px;
+  }
+
+  .selection-health {
+    height: 14px;
+    margin: 2px 0 6px;
+  }
+
+  .selection-health-text {
+    font-size: 9px;
+  }
+
+  .command-grid {
+    grid-template-columns: repeat(auto-fill, minmax(88px, 1fr));
+    gap: 5px;
+  }
+
+  .cmd-btn {
+    grid-template-columns: 30px minmax(0, 1fr);
+    column-gap: 6px;
+    height: 44px;
+    padding: 4px 6px;
+  }
+
+  .cmd-btn.short {
+    grid-template-columns: 24px minmax(0, 1fr);
+    height: 40px;
+  }
+
+  .cmd-icon,
+  .cmd-btn.short .cmd-icon {
+    width: 30px;
+    height: 30px;
+  }
+
+  .cmd-name {
+    font-size: 10.5px;
+  }
+
+  .cmd-cost {
+    font-size: 9px;
+  }
+
+  .command-footer {
+    font-size: 9px;
+  }
+
+  .queue-item {
+    min-height: 34px;
+  }
+
+  .inspection-title,
+  .placement-title {
+    font-size: 10px;
+  }
+
+  .inspection-copy,
+  .placement-copy {
+    font-size: 10px;
+    line-height: 1.5;
+  }
+
+  .toast {
+    bottom: calc(var(--safe-bottom) + 92px);
+    padding: 7px 12px;
+    font-size: 10.5px;
+  }
+
+  .battle-ui.no-selection .toast {
+    bottom: calc(var(--safe-bottom) + 28px);
+  }
+
+  /* The pause and results panels are taller than a phone held sideways, and
+     they were centred with nothing to scroll: the HUD clipped the bottom of
+     the stack, so "exit" and "surrender" sat off-screen with no way to reach
+     them. The panel now fits the screen and scrolls inside itself instead. */
+  .overlay-screen {
+    padding: calc(var(--safe-top) + 10px) 10px calc(var(--safe-bottom) + 10px);
+  }
+
+  .modal-panel,
+  .results-panel {
+    width: min(560px, 100%);
+    max-height: 100%;
+    overflow-y: auto;
+  }
+
+  .pause-panel {
+    width: min(380px, 100%);
+    padding: 16px 14px 14px;
+  }
+
+  .modal-title {
+    font-size: clamp(19px, 5vw, 26px);
+  }
+
+  .pause-actions {
+    gap: 6px;
+    margin-top: 12px;
+  }
+
+  .pause-actions button {
+    min-height: 42px;
+    padding: 9px 12px;
+    font-size: 11px;
+  }
+
+  .results-row {
+    grid-template-columns: 1.3fr repeat(4, auto);
+    gap: 8px;
+    padding: 7px 8px;
+    font-size: 10px;
+  }
+}
+
+/* ==========================================================================
+   Menu screens on a short viewport
+   A phone held sideways is 360-400 CSS pixels tall, and the title screen is
+   taller than that: a CLI-scale hero title, four action cards and a footer.
+   The screens are flex columns with `overflow: hidden`, so what did not fit was
+   not shrunk, it was gone. The battle screen is not a `.screen` and keeps its
+   own layout.
+   ========================================================================== */
+
+@media (max-height: 620px) {
+  .screen {
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+  }
+
+  /* Centring a child taller than its box inside a scroll container pushes half
+     of it above the scroll origin, where scrolling cannot reach it. Start at
+     the top instead and let the screen scroll. */
+  .home-main {
+    align-items: flex-start;
+  }
+}
+
+/* A phone held upright has no room for the two-column bar at all. */
+@media (max-width: 560px) {
+  .command-panel {
+    grid-template-columns: minmax(0, 1fr);
+    max-height: 168px;
+    max-height: min(168px, 34vh);
+  }
 }

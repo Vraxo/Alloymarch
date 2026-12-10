@@ -150,10 +150,10 @@ function buildMutants(file) {
  * notice a mutation whose effect only appears once a whole tick runs.
  */
 const ALWAYS_TESTS = [
-  "tests/unit/simulation.test.ts",
-  "tests/unit/determinism.test.ts",
-  "tests/unit/desyncAgreement.test.ts",
-  "tests/unit/soakInvariants.test.ts"
+  "tests/integration/simulation.test.ts",
+  "tests/integration/determinism.test.ts",
+  "tests/integration/desyncAgreement.test.ts",
+  "tests/integration/soakInvariants.test.ts"
 ].map((file) => join(root, file));
 
 /** Tests that plausibly exercise a module: by import, then by filename. */

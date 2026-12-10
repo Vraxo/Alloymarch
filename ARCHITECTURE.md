@@ -89,6 +89,8 @@ Obstacles carry a penalty instead of a hard wall. `NavGrid.cost` is a per-tile m
 
 `MatchState.effects` is a flat list of TTL'd visual events consumed only by the renderer. Muzzle flashes, impacts and explosions are plain entries; `flame` is a short-lived jet emit, and `wreck` is a nine-second corpse carrying the dead vehicle's `modelKind` and `facing` so the renderer can build a charred copy of the exact hull that died. Effects never influence simulation outcomes.
 
+Explosion lighting comes from a fixed pool (`src/battle/render3d/blastLights.ts`) resident in the scene from the first frame. three.js folds the *number* of each light type into every lit material's shader, so an explosion that brings its own `PointLight` obliges the renderer to recompile the terrain, every hull and every structure the first time one plays — a one-second stall on a phone, arriving exactly when the first two units trade kills. The pool only ever moves and dims lights; nothing may add, hide or remove one after construction.
+
 ### Commands
 
 `Command` is a discriminated union: `move`, `attack`, `hold`, `stop`, `build`, `assist-build`, `cancel-build`, `repair`, `produce`, `cancel-production`, `upgrade` (with an optional `targetLevel` for branching trees such as the turret's), `cancel-upgrade`, `set-rally`.
@@ -178,14 +180,14 @@ Server → client:
 
 | Suite | What it proves |
 | --- | --- |
-| `tests/unit/simulation.test.ts` | Same seed/orders → identical snapshots; economy accrues at a fixed rate; building-only elimination |
+| `tests/integration/simulation.test.ts` | Same seed/orders → identical snapshots; economy accrues at a fixed rate; building-only elimination |
 | `tests/unit/commands.test.ts` | Ownership rejection, movement, production costs/refunds, extractor placement rules, upgrades, turret upgrade tree (branching prerequisites, per-mount weapon profiles, cancel refunds) |
 | `tests/unit/ai.test.ts` | Bot orders are always valid, the bot expands and builds combat units, difficulty scales output |
-| `tests/unit/visibility.test.ts` | Fog hides enemies and enemy economy, spectators see all |
+| `tests/integration/visibility.test.ts` | Fog hides enemies and enemy economy, spectators see all |
 | `tests/unit/map.test.ts` | Deterministic, passable, mirrored maps with reachable pools |
 | `tests/unit/protocol.test.ts` | Parsing, malformed input rejection, full match-start round trip |
-| `tests/ui/appScreens.test.ts` | The DOM shell renders home, skirmish, lobby and manual screens and persists settings |
-| `tests/ui/onlineClient.test.ts` | The real browser WebSocket client connects, matches against a practice bot, receives snapshots and sends commands |
+| `tests/dom/appScreens.test.ts` | The DOM shell renders home, skirmish, lobby and manual screens and persists settings |
+| `tests/integration/onlineClient.test.ts` | The real browser WebSocket client connects, matches against a practice bot, receives snapshots and sends commands |
 | `scripts/multiplayer-smoke-test.ts` | Real WebSocket clients: matchmaking, commands, surrender, private rooms, practice AI, match end |
 | `scripts/check-architecture.mjs` | Layering and determinism guards |
 

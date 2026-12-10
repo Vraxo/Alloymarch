@@ -190,7 +190,10 @@ scripts/                  simulate, smoke test, dev orchestration, architecture 
 bench/                    CPU benchmarks (vitest bench), browser capture, findings
 src/perf/                 pure frame-capture statistics (no DOM, unit tested)
 docs/testing.md           what is tested, the coverage gate, and the known gaps
-tests/unit/               vitest suites
+tests/unit/               vitest: one module, no I/O
+tests/dom/                vitest: components that need jsdom
+tests/integration/        vitest: server, simulation, wire, browser client
+tests/tooling/            vitest: the coverage gate and bench harness themselves
 ```
 
 ## Credits
