@@ -3,7 +3,7 @@
 What is tested, how, and where the deliberate gaps are.
 
 ```bash
-npm test              # the suite: 428 tests, ~66 s
+npm test              # the suite: 445 tests, ~66 s
 npm run test:watch    # the same, on change
 npm run test:coverage # measure coverage and check the simulation gate
 npm run test:multiplayer  # real WebSocket end-to-end smoke test
@@ -48,14 +48,14 @@ then, do not move the numbers back into `vitest.config.ts`.
 
 ## Where the coverage is
 
-As of the last measurement (428 tests):
+As of the last measurement (445 tests):
 
 | Scope | Statements | Branches | Note |
 | --- | --- | --- | --- |
 | `src/game` | 89.1% | 85.1% | Gated |
 | `src/content` | 100% | 91.7% | Data tables |
 | `src/perf` | 94.4% | 98.2% | Pure statistics |
-| `src/app` | 72.2% | 80.9% | Screens, DOM |
+| `src/app` | 73.1% | 81.4% | Screens, DOM |
 | `src/multiplayer` | 67.5% | 76.4% | Wire protocol, browser client |
 | `src/battle` | 67.6% | 70.8% | Renderer, HUD, input |
 | `src/audio` | 99.4% | 95.6% | WebAudio, fake graph |
