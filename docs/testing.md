@@ -3,7 +3,7 @@
 What is tested, how, and where the deliberate gaps are.
 
 ```bash
-npm test              # the suite: 391 tests, ~66 s
+npm test              # the suite: 445 tests, ~66 s
 npm run test:watch    # the same, on change
 npm run test:coverage # measure coverage and check the simulation gate
 npm run test:multiplayer  # real WebSocket end-to-end smoke test
@@ -48,17 +48,17 @@ then, do not move the numbers back into `vitest.config.ts`.
 
 ## Where the coverage is
 
-As of the last measurement (391 tests):
+As of the last measurement (445 tests):
 
 | Scope | Statements | Branches | Note |
 | --- | --- | --- | --- |
 | `src/game` | 89.1% | 85.1% | Gated |
 | `src/content` | 100% | 91.7% | Data tables |
 | `src/perf` | 94.4% | 98.2% | Pure statistics |
-| `src/app` | 72.2% | 80.9% | Screens, DOM |
+| `src/app` | 73.1% | 81.4% | Screens, DOM |
 | `src/multiplayer` | 67.5% | 76.4% | Wire protocol, browser client |
 | `src/battle` | 67.6% | 70.8% | Renderer, HUD, input |
-| `src/audio` | 24.8% | 90.9% | WebAudio |
+| `src/audio` | 99.4% | 95.6% | WebAudio, fake graph |
 | `server/` | 90.8% | 85.3% | Sockets, static files |
 
 The uncovered mass is concentrated in four files, and it is not an accident:
@@ -78,6 +78,13 @@ or a live pointer to mean anything. Covering them further would mostly test mock
   the browser layer; `src` cannot import `bench/`.
 - **Frame capture** (`tests/unit/frameCapture.test.ts`, `captureSession.test.ts`):
   the statistics, the URL gate and the phase runner, without a browser.
+- **Audio** (`tests/unit/gameAudio.test.ts`): WebAudio has no jsdom
+  implementation, so these drive a fake graph that refuses connections to
+  anything that is not a node. They pin the decisions rather than the sound —
+  what is scheduled, how loud, panned where, and what is suppressed: the mute
+  and volume gates, a per-sound rate limiter (a hundred projectiles must not
+  become a hundred voices), pan clamping, effect-to-sound mapping, and that every
+  source started is also stopped, so nothing leaks a voice.
 - **Benchmark harness** (`tests/unit/benchHarness.test.ts`): fixtures are the size
   the documentation claims, which is what makes the benchmark numbers mean
   anything.

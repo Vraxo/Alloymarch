@@ -42,7 +42,31 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Measure and check
-        run: npm run test:coverage
+        # `pipefail` is load-bearing: without it `tee` returns 0 and a failing
+        # test run reports success, which it did once already.
+        shell: bash
+        run: |
+          set -o pipefail
+          npm run test:coverage 2>&1 | tee coverage-run.log
+        env:
+          FORCE_COLOR: "0"
+          NO_COLOR: "1"
+      - name: Report why it failed
+        if: failure()
+        shell: bash
+        run: |
+          # The step log is not reachable from every environment, but annotations
+          # are, so the reason is published as one.
+          python3 - <<'PY'
+          import os, pathlib
+          log = pathlib.Path("coverage-run.log")
+          text = log.read_text(errors="replace") if log.exists() else "(no log written)"
+          tail = text[-3500:]
+          escaped = tail.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+          print(f"::error title=Coverage run failed::{escaped}")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write("## Coverage run failed\n\n```\n" + tail + "\n```\n")
+          PY
       - name: Summarise
         if: always()
         run: node scripts/coverage-summary.mjs >> "$GITHUB_STEP_SUMMARY"
