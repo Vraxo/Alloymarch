@@ -33,6 +33,15 @@ const UNSEEN_ALPHA = 0.94;
 const EXPLORED_ALPHA = 0.5;
 /** Time constant for tiles fading in or out as vision changes. */
 const ALPHA_TAU = 0.22;
+/**
+ * Wind, in tiles per second. It was 0.019 x / 0.012 y, which read as a still
+ * image: at that speed a cloud feature took about four minutes to cross itself
+ * once the noise scale was applied. The bank is meant to *roll*, slowly but
+ * visibly, so the speed is roughly quadrupled and the heading curves.
+ */
+const WIND_SPEED = 0.068;
+/** Radians per second the wind slowly turns through, so the drift is not a rail. */
+const WIND_TURN = 0.055;
 /** How often the mask texture is uploaded. The drift itself is per frame. */
 const ANIMATION_INTERVAL = 1 / 30;
 const TRANSITION_INTERVAL = 1 / 45;
@@ -69,6 +78,7 @@ const FRAGMENT_SHADER = /* glsl */ `
   uniform float uTile;        // one tile, in world units
   uniform vec2 uDrift;        // accumulated wind offset, in tile units
   uniform float uTime;
+  uniform float uMotion;      // 0..1 strength of the time-varying terms
   uniform vec3 uTrough;       // darkest cloud colour
   uniform vec3 uCrest;        // lit cloud colour
   uniform float uOpacity;     // lid 1.0, veil well under 1
@@ -127,8 +137,20 @@ const FRAGMENT_SHADER = /* glsl */ `
     // Wind. The warp field is sampled at a much coarser scale than the surface
     // so crests billow as whole masses instead of shimmering per pixel.
     vec2 wind = tileCoord * 0.22 + uDrift;
-    float warp = fbm(wind * 0.55 + vec2(uTime * 0.013, -uTime * 0.009));
-    vec2 surface = wind + (warp - 0.5) * 0.9;
+
+    // Slow shear: the masses deform against each other instead of sliding as
+    // one rigid sheet. A small oscillation, not a spin — the bank should look
+    // alive, not like it is being stirred.
+    float shear = sin(uTime * 0.11) * 0.22 * uMotion;
+    float cs = cos(shear);
+    float sn = sin(shear);
+    wind = mat2(cs, -sn, sn, cs) * wind;
+
+    float warp = fbm(wind * 0.55 + vec2(uTime * 0.021, -uTime * 0.015) * uMotion);
+    // Breath: the vapour swells and thins by a few percent on its own slow
+    // cycle, so a still patch of fog is never actually still.
+    float breath = 1.0 + sin(uTime * 0.37 + warp * 6.2831) * 0.13 * uMotion;
+    vec2 surface = wind + (warp - 0.5) * 0.9 * breath;
     float body = fbm(surface * 1.35);
     // Ridged octave for the crest highlights: 1 - |2n-1|.
     float crest = 1.0 - abs(fbm(surface * 2.6 - 4.7) * 2.0 - 1.0);
@@ -143,7 +165,7 @@ const FRAGMENT_SHADER = /* glsl */ `
     // Multiplicative on the mask, so visible ground is untouched no matter how
     // dense the field gets. The drift only makes the bank billow between 0.72
     // and 1.0 of its coverage; it must never lift the fog off hidden ground.
-    float alpha = mask * (0.72 + density * 0.28) * uOpacity;
+    float alpha = mask * (0.72 + density * 0.28) * uOpacity * (0.97 + 0.03 * breath);
     // A little extra body where the bank is densest, which is what gives it the
     // look of a solid mass rather than a tinted window.
     alpha = clamp(alpha * (0.86 + shade * 0.22), 0.0, 1.0);
@@ -202,7 +224,11 @@ export class FogField {
       // crests. Both far below mid-grey: this hides unexplored ground, it is
       // not weather being lit from inside.
       uTrough: { value: new THREE.Color(0x0b1018) },
-      uLight: { value: new THREE.Color(0x333d52) },
+      // Must match the shader's uniform name: it samples `uCrest`. Supplying
+      // `uLight` left the lit colour unbound at black, which is why the bank
+      // read as a flat dark sheet with no structure in it at all.
+      uCrest: { value: new THREE.Color(0x333d52) },
+      uMotion: { value: 1 },
       uOpacity: { value: 1 },
       uSkirt: { value: FOG_SKIRT_TILES * map.tileSize }
     });
@@ -271,9 +297,12 @@ export class FogField {
   sync(view: MatchView, dt: number): void {
     const step = Math.max(0, Math.min(0.25, dt));
     this.elapsed += step;
-    // The wind always advances, whether or not the mask needs re-uploading.
-    this.drift.x += step * 0.019;
-    this.drift.y -= step * 0.012;
+    // The wind always advances, whether or not the mask needs re-uploading. Its
+    // heading turns slowly, so the bank curves across the field instead of
+    // tracking one straight rail for the whole match.
+    const heading = -0.55 + this.elapsed * WIND_TURN;
+    this.drift.x += Math.cos(heading) * step * WIND_SPEED;
+    this.drift.y += Math.sin(heading) * step * WIND_SPEED;
 
     const visible = view.fogMode !== "none";
     for (const sheet of this.sheets) sheet.mesh.visible = visible;

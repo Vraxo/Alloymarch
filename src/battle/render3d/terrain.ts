@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { TERRAIN_GROUND, TERRAIN_LAVA, TERRAIN_POOL, TERRAIN_ROCK, TERRAIN_WATER, type MatchMap } from "../../game/types";
-import { buildWaterTextures } from "./waterTexture";
+import { createLavaField } from "./lavaField";
+import { applyWaterSurface } from "./waterTexture";
 import { isSharedSurfaceTexture, surfaceTexture } from "./textures";
 
 /**
@@ -133,30 +134,11 @@ export function createTerrain(map: MatchMap): TerrainView {
     }
   }
 
-  const surfaceGeometry = new THREE.PlaneGeometry(map.tileSize * 1.005, map.tileSize * 1.005);
-  surfaceGeometry.rotateX(-Math.PI / 2);
-  const surfaceMatrix = new THREE.Matrix4();
-  if (lavaTiles.length > 0) {
-    const lavaDetail = surfaceTexture("rock", 1);
-    const lavaMesh = new THREE.InstancedMesh(
-      surfaceGeometry,
-      new THREE.MeshStandardMaterial({
-        color: 0xd5531e,
-        emissive: 0x9a2600,
-        emissiveIntensity: 1.35,
-        roughness: 0.74,
-        ...(lavaDetail ? { map: lavaDetail, bumpMap: lavaDetail, bumpScale: 1.2 } : {})
-      }),
-      lavaTiles.length
-    );
-    lavaTiles.forEach((tile, index) => {
-      surfaceMatrix.makeTranslation((tile.x + 0.5) * map.tileSize, 1.45, (tile.y + 0.5) * map.tileSize);
-      lavaMesh.setMatrixAt(index, surfaceMatrix);
-    });
-    lavaMesh.instanceMatrix.needsUpdate = true;
-    lavaMesh.receiveShadow = true;
-    group.add(lavaMesh);
-  }
+  // Lava is one continuous field, not a square per tile. The old version drew an
+  // instanced quad over every lava cell, which read as exactly what it was: a
+  // grid of sharp orange tiles with visible seams, pasted onto grass.
+  const lava = lavaTiles.length > 0 ? createLavaField(map, lavaTiles) : null;
+  if (lava) group.add(lava.mesh);
 
   /* ---------------- rocks ---------------- */
 
@@ -278,7 +260,10 @@ export function createTerrain(map: MatchMap): TerrainView {
 
   return {
     group,
-    update: (dt: number) => updateWater?.(dt),
+    update: (dt: number) => {
+      updateWater?.(dt);
+      lava?.update(dt);
+    },
     dispose: () => {
       group.traverse((object) => {
         const mesh = object as THREE.Mesh;
@@ -709,46 +694,32 @@ function createWaterSurface(map: MatchMap, waterTiles: { x: number; y: number }[
   maskTexture.generateMipmaps = false;
   maskTexture.colorSpace = THREE.NoColorSpace;
 
-  const detail = createWaterDetail();
   const width = map.width * map.tileSize;
   const height = map.height * map.tileSize;
-  if (detail) {
-    // Repeat in world units, not tile counts. The texture carries ~23 crest
-    // cells across its width, so one texture tile per 8 map tiles gives a crest
-    // every ~22 world units: ripple-sized at the battle camera, and coarse
-    // enough that the finest octave still lands under a pixel. (It used to be
-    // one tile per 3.5 map tiles with only 5-9 cells in the texture, which is
-    // why the lake read as a few enormous soft blotches.)
-    const repeats = width / (map.tileSize * 8);
-    detail.texture.repeat.set(repeats, repeats);
-    detail.normal.repeat.set(repeats, repeats);
-  }
 
   const geometry = new THREE.PlaneGeometry(width, height);
   geometry.rotateX(-Math.PI / 2);
-  const water = new THREE.Mesh(
-    geometry,
-    new THREE.MeshStandardMaterial({
-      // Open-water teal. The previous value was 0x0e3a40 — so dark that in the
-      // battle camera's shadowed light it came out almost black, and the only
-      // thing left to see was the ripple noise, which read as fog on the lake.
-      // The sheet stays near-opaque: the bed underneath supplies the depth
-      // variation, so a translucent surface only washes the whole pool out.
-      color: 0x1e6b74,
-      map: detail?.texture ?? null,
-      normalMap: detail?.normal ?? null,
-      normalScale: new THREE.Vector2(0.3, 0.3),
-      alphaMap: maskTexture,
-      transparent: true,
-      opacity: 0.94,
-      // Slightly rougher than a mirror: at 0.16 the only specular was one
-      // narrow sun glint and everything else went flat, which darkened the
-      // whole surface. 0.24 spreads it into a sheen across the ripples.
-      roughness: 0.24,
-      metalness: 0.2,
-      depthWrite: false
-    })
-  );
+  const waterMaterial = new THREE.MeshStandardMaterial({
+    // White, because the wave shader writes the water's own teal into the albedo
+    // (a coloured base multiplies it down to sludge). The sheet stays
+    // near-opaque: the bed underneath supplies the depth variation, so a
+    // translucent surface only washes the whole pool out.
+    color: 0xffffff,
+    alphaMap: maskTexture,
+    transparent: true,
+    opacity: 0.94,
+    // Slightly rougher than a mirror: at 0.16 the only specular was one narrow
+    // sun glint and everything else went flat, which darkened the whole
+    // surface. 0.24 spreads it into a sheen across the ripples.
+    roughness: 0.24,
+    metalness: 0.2,
+    depthWrite: false
+  });
+  // The waves are evaluated in the fragment shader, in world space, with
+  // dispersion — there is no texture to scroll and no offset to see stepping.
+  const waterClock = { time: 0 };
+  applyWaterSurface(waterMaterial, waterClock);
+  const water = new THREE.Mesh(geometry, waterMaterial);
   water.position.set(width / 2, 1.4, height / 2);
   water.receiveShadow = true;
   water.renderOrder = -1;
@@ -778,39 +749,14 @@ function createWaterSurface(map: MatchMap, waterTiles: { x: number; y: number }[
   return {
     mesh,
     update: (dt: number) => {
-      if (!detail) return;
-      // Two layers drifting at different rates would need two meshes; scrolling
-      // the pair in x and y at slightly different speeds gives the same sense
-      // of moving water for one draw call.
-      detail.texture.offset.x = (detail.texture.offset.x + dt * 0.012) % 1;
-      detail.texture.offset.y = (detail.texture.offset.y + dt * 0.007) % 1;
-      detail.normal.offset.set(detail.texture.offset.x, detail.texture.offset.y);
+      waterClock.time += dt;
+      // Push the clock into the live shader uniform. The uniform object only
+      // exists after the material has compiled, and a recompile (quality tier
+      // change) replaces it, so it is looked up through the material each frame
+      // rather than captured.
+      const live = (waterMaterial.userData.waterUniforms as (() => { uWaterTime?: { value: number } } | null) | undefined)?.();
+      if (live?.uWaterTime) live.uWaterTime.value = waterClock.time;
     }
-  };
-}
-
-/**
- * Upload the procedural water shading once and configure it for tiling.
- *
- * The pattern itself lives in waterTexture.ts: value noise warped by another
- * noise field, which tiles seamlessly and has no lattice to see through.
- */
-function createWaterDetail(): { texture: THREE.CanvasTexture; normal: THREE.CanvasTexture } | null {
-  if (typeof document === "undefined") return null;
-  const canvases = buildWaterTextures();
-  const configure = (canvas: HTMLCanvasElement, srgb: boolean): THREE.CanvasTexture => {
-    const texture = new THREE.CanvasTexture(canvas);
-    texture.wrapS = THREE.RepeatWrapping;
-    texture.wrapT = THREE.RepeatWrapping;
-    texture.minFilter = THREE.LinearMipmapLinearFilter;
-    texture.magFilter = THREE.LinearFilter;
-    // A normal map is geometry data, not colour, and must not be colour-managed.
-    texture.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-    return texture;
-  };
-  return {
-    texture: configure(canvases.color, true),
-    normal: configure(canvases.normal, false)
   };
 }
 

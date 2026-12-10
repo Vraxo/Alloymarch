@@ -1938,8 +1938,24 @@ select.text-input {
   border: 1px solid var(--line);
   background: rgba(15, 17, 20, 0.92);
   padding: 8px 12px;
+  /* The card never grows the bar, so it has to be able to shrink below its
+     content — otherwise the grid row keeps the content height and the bottom
+     of the card is pushed past the bar it is clipped by. */
+  min-height: 0;
   overflow: hidden;
   min-width: 0;
+}
+
+.selection-panel {
+  /* Top-aligned and allowed to scroll: the body is measured by the HUD so it
+     shows only complete lines, and anything that still does not fit scrolls
+     instead of being sliced by the card's edge. */
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  align-self: start;
+  max-height: 100%;
+  overflow-y: auto;
 }
 
 .selection-team {
@@ -1981,7 +1997,11 @@ select.text-input {
   line-height: 1.7;
   color: var(--muted);
   white-space: pre-line;
-  overflow: hidden;
+  overflow-y: auto;
+  min-height: 0;
+  /* A line drawn at the bottom edge is a cut glyph; when the body scrolls, fade
+     the last few pixels so nothing looks truncated. */
+  mask-image: linear-gradient(180deg, #000 calc(100% - 10px), transparent 100%);
 }
 
 .command-card {
@@ -2370,6 +2390,18 @@ select.text-input {
   flex-wrap: wrap;
   gap: 10px;
   margin-top: 8px;
+}
+
+/* Menus that are a short list of decisions stack their buttons; a wrapped flex
+   row reads as a toolbar and puts two unrelated actions side by side. */
+.modal-actions-stacked {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.modal-actions-stacked button {
+  width: 100%;
+  justify-content: center;
 }
 
 .results-panel {
@@ -3538,7 +3570,46 @@ select.text-input {
    ========================================================================== */
 
 .pause-panel {
-  width: min(520px, 90vw);
+  /* Narrower than the settlement and results panels: the pause menu is a short
+     stack of decisions, not a report. */
+  width: min(360px, 88vw);
+  padding: 26px 22px 20px;
+}
+
+.pause-panel .modal-title {
+  margin-bottom: 4px;
+}
+
+.pause-actions {
+  /* One button per row, full width. The old flex row wrapped two or three
+     actions per line and left the list looking like a toolbar; a vertical
+     stack is what a pause menu is. */
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin-top: 20px;
+}
+
+.pause-actions button {
+  width: 100%;
+  justify-content: center;
+}
+
+/* The destructive action is pushed away from the rest, so nobody ends a match
+   on the way to the settings. */
+.pause-actions .danger-button {
+  margin-top: 10px;
+}
+
+.pause-actions .danger-button::before {
+  content: "";
+  display: block;
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -11px;
+  height: 1px;
+  background: var(--line-soft);
 }
 
 .modal-copy-quiet {

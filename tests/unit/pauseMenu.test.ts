@@ -5,6 +5,8 @@ import type { BattleScene } from "../../src/battle/render3d/battleScene";
 import type { AudioSettings } from "../../src/audio/audioSettings";
 import { createView } from "../../src/battle/viewState";
 import { createMap } from "../../src/game/map";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 
 /** jsdom has no canvas backend, so hand the HUD a do-nothing 2D context. */
 function stubCanvas2d(): void {
@@ -93,22 +95,36 @@ describe("field pause menu", () => {
     window.localStorage.clear();
   });
 
-  it("opens with resume, settings and exit actions", () => {
+  it("is one vertical stack of actions, resume first", () => {
     const game = harness();
     try {
       game.hud.showPause({ online: false });
       const panel = game.host.querySelector(".pause-panel")!;
       expect(panel).not.toBeNull();
-      const actions = [...panel.querySelectorAll(".modal-actions button")].map((node) => node.textContent);
-      expect(actions).toContain("RESUME");
-      expect(actions).toContain("SURRENDER");
-      expect(actions).toContain("RESTART SKIRMISH");
-      expect(actions).toContain("ABANDON MISSION");
+      const actions = [...panel.querySelectorAll(".pause-actions button")].map((node) => node.textContent);
+      // One button per action, in the order a commander reaches for them.
+      // Surrender is last so it cannot be hit on the way to anything else.
+      expect(actions).toEqual(["RESUME", "SETTINGS", "RESTART SKIRMISH", "ABANDON MISSION", "SURRENDER"]);
+      // Nothing is left in the wrapped flex row the old panel used.
+      expect(panel.querySelector(".modal-actions")).toBeNull();
       // Settings are a separate screen, not a wall of sliders in the middle of
       // the pause list.
       expect(labels(panel)).toEqual([]);
       const openSettings = panel.querySelector('[data-action="pause-settings"]') as HTMLButtonElement;
       expect(openSettings.textContent).toBe("SETTINGS");
+    } finally {
+      game.cleanup();
+    }
+  });
+
+  it("keeps the copy to one line so the buttons stay on screen", () => {
+    const game = harness();
+    try {
+      game.hud.showPause({ online: false });
+      const panel = game.host.querySelector(".pause-panel")!;
+      // The panel used to stack four paragraphs above the actions.
+      expect(panel.querySelectorAll("p").length).toBe(1);
+      expect(panel.querySelectorAll(".modal-title").length).toBe(1);
     } finally {
       game.cleanup();
     }
@@ -128,7 +144,7 @@ describe("field pause menu", () => {
       const back = panel.querySelector('[data-action="pause-back"]') as HTMLButtonElement;
       back.click();
       const pausePanel = game.host.querySelector(".pause-panel")!;
-      expect(pausePanel.querySelector(".modal-title")?.textContent).toBe("OPERATION SUSPENDED");
+      expect(pausePanel.querySelector(".modal-title")?.textContent).toBe("BATTLE PAUSED");
     } finally {
       game.cleanup();
     }
@@ -243,17 +259,30 @@ describe("field pause menu", () => {
     const game = harness();
     try {
       game.hud.showPause({ online: true });
-      const resume = [...game.host.querySelectorAll(".modal-actions button")].find(
+      const resume = [...game.host.querySelectorAll(".pause-actions button")].find(
         (node) => node.textContent === "RETURN TO BATTLE"
       ) as HTMLButtonElement;
       resume.click();
       expect(game.callbacks.onTogglePause).toHaveBeenCalledTimes(1);
       // Online pauses never offer a restart: the match is server-authoritative.
-      expect([...game.host.querySelectorAll(".modal-actions button")].map((node) => node.textContent)).not.toContain(
+      expect([...game.host.querySelectorAll(".pause-actions button")].map((node) => node.textContent)).not.toContain(
         "RESTART SKIRMISH"
       );
     } finally {
       game.cleanup();
     }
+  });
+
+  it("stacks the pause actions in a single column", () => {
+    const css = readFileSync(resolve(__dirname, "../../src/app/styles.css"), "utf8").replace(
+      /\/\*[\s\S]*?\*\//g,
+      ""
+    );
+    const block = /(?:^|\n)\.pause-actions\s*\{([^}]*)\}/.exec(css);
+    expect(block).not.toBeNull();
+    // A wrapped flex row put two or three buttons on a line; the pause menu is
+    // a vertical stack.
+    expect(block![1]).toMatch(/display:\s*grid/);
+    expect(block![1]).toMatch(/grid-template-columns:\s*minmax\(0,\s*1fr\)/);
   });
 });

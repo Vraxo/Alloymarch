@@ -62,6 +62,27 @@ interface AlertEntry {
   at: number;
 }
 
+/**
+ * Last-resort line count for the selection body when it cannot be measured
+ * (jsdom, a hidden panel, the first frame before layout).
+ */
+const FALLBACK_SELECTION_LINES = 4;
+
+/**
+ * Keep only the lines that fit, and say how many were left out.
+ *
+ * Lines are pushed priority-first, so the tail is what gets dropped; the last
+ * kept row carries a `+N more` note instead of the text being cut through the
+ * middle of a glyph by the panel edge.
+ */
+function fitLines(lines: string[], max: number): string[] {
+  if (max <= 0) return [];
+  if (lines.length <= max) return lines;
+  const kept = lines.slice(0, max);
+  kept[max - 1] = `${lines[max - 1]} · +${lines.length - max} more`;
+  return kept;
+}
+
 export class BattleHud {
   private readonly host: HTMLElement;
   private readonly scene: BattleScene;
@@ -348,6 +369,43 @@ export class BattleHud {
 
   /* ---------------- selection and commands ---------------- */
 
+  /**
+   * How many complete lines the selection body has room for right now.
+   *
+   * The panel is content-sized inside a bar capped at `min(200px, 30vh)`, so on
+   * a laptop window only a handful of detail lines fit — and a lone structure
+   * can describe itself in ten. Measuring the space left under the health bar is
+   * what keeps the text whole: the alternative, letting the panel clip, sliced
+   * the last line in half.
+   */
+  private selectionLineBudget(): number {
+    const panel = this.selectionBody.parentElement;
+    if (!panel) return FALLBACK_SELECTION_LINES;
+    const style = window.getComputedStyle(this.selectionBody);
+    const fontSize = Number.parseFloat(style.fontSize);
+    const lineHeight = Number.parseFloat(style.lineHeight);
+    const rowHeight = Number.isFinite(lineHeight) ? lineHeight : Number.isFinite(fontSize) ? fontSize * 1.6 : 19;
+    if (!(rowHeight > 0)) return FALLBACK_SELECTION_LINES;
+    const body = this.selectionBody.getBoundingClientRect();
+    const panelStyle = window.getComputedStyle(panel);
+    const bottomPadding = Number.parseFloat(panelStyle.paddingBottom) || 0;
+    // The panel is content-sized, but it lives in a bar that is capped at
+    // `min(200px, 30vh)`. When its content outgrows the bar the panel hangs past
+    // the cap, so clamp to the bar (and to the viewport) rather than trusting
+    // the panel's own box.
+    const bar = panel.parentElement;
+    const visibleBottom = Math.min(
+      panel.getBoundingClientRect().bottom,
+      bar ? bar.getBoundingClientRect().bottom : Number.POSITIVE_INFINITY,
+      window.innerHeight || Number.POSITIVE_INFINITY
+    );
+    const available = visibleBottom - bottomPadding - body.top;
+    // Unmeasurable (or a panel too short to show one line): fall back rather
+    // than blanking the panel.
+    if (!(available >= rowHeight)) return Math.max(1, FALLBACK_SELECTION_LINES);
+    return Math.max(1, Math.floor(available / rowHeight));
+  }
+
   private renderSelection(view: MatchView, selection: Set<number>): void {
     const selected = [...selection]
       .map((id) => entityForSelection(view, id))
@@ -361,6 +419,7 @@ export class BattleHud {
       this.selectionTitle.style.color = "";
       this.selectionTitle.textContent = "NO SELECTION";
       this.selectionBody.textContent = `Drag to select units. ${this.mouse.order} to move, attack or set a rally point. ${this.mouse.select} empty ground to deselect.`;
+      this.selectionBody.scrollTop = 0;
       return;
     }
 
@@ -391,6 +450,8 @@ export class BattleHud {
       this.selectionTitle.textContent = `${foreign ? "ENEMY " : ""}${entityName(entity).toUpperCase()}`;
       const planned = isPlannedStructure(entity);
       if (planned) this.selectionTitle.style.color = "#7cc4e8";
+      // Ordered by how much a commander needs it at a glance: state first, then
+      // what the model can do, then bookkeeping. `fitLines` truncates the tail.
       const lines: string[] = [];
       if (!planned) lines.push(`${Math.ceil(entity.hp)} / ${Math.ceil(entity.maxHp)} HP`);
       lines.push(`Owner: ${owner?.name ?? "Unknown commander"}`);
@@ -440,7 +501,8 @@ export class BattleHud {
         }
         if (entity.queue.length > 0) lines.push(`Production queue: ${entity.queue.length}`);
       }
-      this.selectionBody.textContent = lines.join("\n");
+      this.selectionBody.textContent = fitLines(lines, this.selectionLineBudget()).join("\n");
+      this.selectionBody.scrollTop = 0;
       return;
     }
 
@@ -455,6 +517,7 @@ export class BattleHud {
     }
     const summary = [...composition.entries()].slice(0, 4).map(([name, count]) => `${count}× ${name}`).join("  ·  ");
     this.selectionBody.textContent = `${summary}\n${Math.round(hp)} / ${Math.round(maxHp)} HP${units.length ? ` · ${units.length} mobile` : ""}`;
+    this.selectionBody.scrollTop = 0;
   }
 
   private renderCommandCard(view: MatchView, selection: Set<number>): void {
@@ -997,40 +1060,53 @@ export class BattleHud {
     const panel = el("div", "modal-panel pause-panel");
     panel.append(
       el("div", "modal-tag", "FIELD PAUSE"),
-      el("h2", "modal-title", "OPERATION SUSPENDED"),
-      el("p", "modal-copy", options.online ? "Online matches keep running while this menu is open." : "The simulation is paused."),
-      el("p", "modal-copy modal-copy-quiet", "Esc resumes. Click outside this panel to resume too.")
+      el("h2", "modal-title", options.online ? "MATCH PAUSED" : "BATTLE PAUSED"),
+      // One line of state. The old panel stacked four paragraphs of explanation
+      // above the buttons, which pushed the actions down the screen for no gain.
+      el(
+        "p",
+        "modal-copy modal-copy-quiet",
+        options.online ? "Online matches keep running." : "Esc or click outside to resume."
+      )
     );
 
-    // Settings live behind their own screen: a pause menu should be a list of
-    // things you might want to do, not a wall of sliders.
-    const settingsButton = el("button", "ghost-button wide", "SETTINGS");
-    settingsButton.type = "button";
-    settingsButton.dataset.action = "pause-settings";
-    settingsButton.addEventListener("click", () => this.showPauseSettings(options));
-    panel.appendChild(settingsButton);
-
-    const actions = el("div", "modal-actions");
+    // A plain vertical list: one full-width button per action, in the order a
+    // commander actually reaches for them. Settings still live on their own
+    // screen, because a pause menu is a list of things to do, not a slider wall.
+    const actions = el("div", "pause-actions");
     const resume = el("button", "primary-button", options.online ? "RETURN TO BATTLE" : "RESUME");
     resume.type = "button";
     resume.addEventListener("click", () => {
       // The controller owns pause state and hides the overlay.
       this.callbacks.onTogglePause();
     });
-    const surrender = el("button", "danger-button", "SURRENDER");
-    surrender.type = "button";
-    surrender.addEventListener("click", () => this.callbacks.onSurrender());
-    actions.append(resume, surrender);
+    actions.appendChild(resume);
+
+    const settingsButton = el("button", "ghost-button", "SETTINGS");
+    settingsButton.type = "button";
+    settingsButton.dataset.action = "pause-settings";
+    settingsButton.addEventListener("click", () => this.showPauseSettings(options));
+    actions.appendChild(settingsButton);
+
     if (!options.online) {
       const restart = el("button", "ghost-button", "RESTART SKIRMISH");
       restart.type = "button";
       restart.addEventListener("click", () => this.callbacks.onRestart());
-      actions.append(restart);
+      actions.appendChild(restart);
     }
+
     const exit = el("button", "ghost-button", "ABANDON MISSION");
     exit.type = "button";
     exit.addEventListener("click", () => this.callbacks.onExit());
-    actions.append(exit);
+    actions.appendChild(exit);
+
+    // Surrender is last and separated: it ends the match, so it should not sit
+    // a stray click away from the button used to get back into it.
+    const surrender = el("button", "danger-button", "SURRENDER");
+    surrender.type = "button";
+    surrender.addEventListener("click", () => this.callbacks.onSurrender());
+    actions.appendChild(surrender);
+
     panel.appendChild(actions);
     this.pauseOverlay.appendChild(panel);
     // Clicking the dimmed field outside the panel resumes, the way every other
@@ -1059,7 +1135,7 @@ export class BattleHud {
       el("p", "modal-copy modal-copy-quiet", "Changes apply immediately and are stored on this device.")
     );
     panel.appendChild(this.pauseSettings());
-    const actions = el("div", "modal-actions");
+    const actions = el("div", "modal-actions modal-actions-stacked");
     const back = el("button", "primary-button", "BACK");
     back.type = "button";
     back.dataset.action = "pause-back";
@@ -1207,7 +1283,7 @@ export class BattleHud {
     }
     panel.appendChild(table);
 
-    const actions = el("div", "modal-actions");
+    const actions = el("div", "modal-actions modal-actions-stacked");
     if (!options.online) {
       const rematch = el("button", "primary-button", "RUN IT AGAIN");
       rematch.type = "button";
