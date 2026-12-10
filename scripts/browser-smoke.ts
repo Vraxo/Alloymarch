@@ -317,19 +317,32 @@ async function main(): Promise<void> {
     await page.setViewportSize({ width: 780, height: 360 });
     await page.waitForTimeout(600);
 
+    /*
+     * No local `const rect = (…) => …` in here. `tsx` compiles this file with
+     * esbuild's `keepNames`, which rewrites named function bindings to
+     * `__name(…)` — a helper that exists in this process and not in the page,
+     * so the evaluate dies with `ReferenceError: __name is not defined` on CI
+     * and never locally. Straight-line expressions cross the boundary cleanly.
+     */
     const phoneLayout = await page.evaluate(() => {
-      const rect = (selector: string) => {
-        const element = document.querySelector(selector);
-        if (!element) return null;
-        const box = element.getBoundingClientRect();
-        return { x: box.x, y: box.y, width: box.width, height: box.height, right: box.right, bottom: box.bottom };
-      };
+      const minimap = document.querySelector(".minimap-wrap")?.getBoundingClientRect();
+      const menu = document.querySelector(".battle-menu-button")?.getBoundingClientRect();
+      const credits = document.querySelector(".credits-block")?.getBoundingClientRect();
       return {
         viewport: { width: window.innerWidth, height: window.innerHeight },
         overflow: document.documentElement.scrollWidth - window.innerWidth,
-        minimap: rect(".minimap-wrap"),
-        menu: rect(".battle-menu-button"),
-        credits: rect(".credits-block")
+        minimap: minimap
+          ? {
+              x: minimap.x,
+              y: minimap.y,
+              width: minimap.width,
+              height: minimap.height,
+              right: minimap.right,
+              bottom: minimap.bottom
+            }
+          : null,
+        menu: menu ? { x: menu.x, width: menu.width, height: menu.height } : null,
+        credits: credits ? { left: credits.left, right: credits.right } : null
       };
     });
 
