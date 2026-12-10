@@ -42,7 +42,22 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Measure and check
-        run: npm run test:coverage
+        # Tee the output: when this fails, the reason is otherwise only in the
+        # log, which the failure annotation does not carry.
+        run: npm run test:coverage 2>&1 | tee coverage-run.log
+        env:
+          FORCE_COLOR: "0"
+          NO_COLOR: "1"
+          CI: "true"
+      - name: Show any failure
+        if: failure()
+        run: |
+          {
+            echo '## Coverage run output'
+            echo '```'
+            tail -c 6000 coverage-run.log 2>/dev/null || echo '(no log)'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Summarise
         if: always()
         run: node scripts/coverage-summary.mjs >> "$GITHUB_STEP_SUMMARY"
