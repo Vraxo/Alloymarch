@@ -134,7 +134,7 @@ describe("credits badge", () => {
   it("shows integer income without a trailing decimal", () => {
     // The regression: `toFixed(1)` turned an integer 14 into "14.0".
     const text = render(3500, 14);
-    expect(text).toBe("$3,500 +14");
+    expect(text).toBe("$3,500 (+14)");
     expect(text).not.toContain(".0");
   });
 
@@ -151,7 +151,7 @@ describe("credits badge", () => {
   });
 
   it("keeps fractional income off the display", () => {
-    expect(render(500, 16.1)).toBe("$500 +16");
+    expect(render(500, 16.1)).toBe("$500 (+16)");
   });
 
   it("rounds rather than truncating, so a short frame does not read a unit low", () => {
@@ -173,12 +173,12 @@ describe("credits badge", () => {
   });
 
   it("keeps large balances readable", () => {
-    expect(render(1234567, 250)).toBe("$1,234,567 +250");
+    expect(render(1234567, 250)).toBe("$1,234,567 (+250)");
   });
 
   it("survives a non-finite balance without printing NaN", () => {
     const text = render(Number.NaN, 5);
     expect(text).not.toContain("NaN");
-    expect(text).toBe("$0 +5");
+    expect(text).toBe("$0 (+5)");
   });
 });

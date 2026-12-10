@@ -30,6 +30,53 @@ describe("vehicle steering", () => {
     expect(remaining).toBeGreaterThan(Math.PI * 0.9);
   });
 
+  it("keeps moving while it swings round to a reversed order", () => {
+    // The bug this guards: `stepToward` scaled ground speed by
+    // `(cos(turnError) - 0.3) / 0.7`, clamped at zero. A hull told to drive the
+    // other way was therefore *motionless* until it was within ~72 degrees of
+    // its new heading — a tank sat dead for over a second. Re-clicking a
+    // destination behind a moving column read as the unit ignoring the order.
+    const { ctx, unit } = field("tank");
+    setUnitGoal(unit, { x: unit.x - 600, y: unit.y }, "move");
+    let firstMovement = -1;
+    for (let frame = 1; frame <= 120; frame += 1) {
+      const x0 = unit.x;
+      ctx.state.time += SIM_DT;
+      advanceUnit(ctx, unit, SIM_DT);
+      if (Math.abs(unit.x - x0) > 0.2) {
+        firstMovement = frame;
+        break;
+      }
+    }
+    expect(firstMovement).toBeGreaterThan(0);
+    // A third of a second is generous; the old curve took about a full second.
+    expect(firstMovement * SIM_DT).toBeLessThan(0.34);
+  });
+
+  it("still never travels across its own heading while turning", () => {
+    // The floor on ground speed must not reintroduce the sideways slide: the
+    // hull may creep, but it creeps nose-first.
+    const { ctx, unit } = field("tank");
+    unit.facing = 0;
+    setUnitGoal(unit, { x: unit.x - 700, y: unit.y + 60 }, "move");
+    let worstSlip = 0;
+    for (let frame = 0; frame < 90; frame += 1) {
+      const x0 = unit.x;
+      const y0 = unit.y;
+      const facing0 = unit.facing;
+      ctx.state.time += SIM_DT;
+      advanceUnit(ctx, unit, SIM_DT);
+      const dx = unit.x - x0;
+      const dy = unit.y - y0;
+      if (Math.hypot(dx, dy) <= 0.5) continue;
+      let slip = Math.abs(Math.atan2(dy, dx) - facing0);
+      while (slip > Math.PI) slip = Math.abs(slip - Math.PI * 2);
+      worstSlip = Math.max(worstSlip, slip);
+    }
+    // Within a few degrees of nose-first throughout the turn.
+    expect((worstSlip * 180) / Math.PI).toBeLessThan(12);
+  });
+
   it("takes longer to turn heavy armour than light vehicles", () => {
     const heavy = field("heavy-tank").unit;
     const scout = field("scout").unit;
