@@ -42,22 +42,31 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Measure and check
-        # Tee the output: when this fails, the reason is otherwise only in the
-        # log, which the failure annotation does not carry.
-        run: npm run test:coverage 2>&1 | tee coverage-run.log
+        # `pipefail` is load-bearing: without it `tee` returns 0 and a failing
+        # test run reports success, which it did once already.
+        shell: bash
+        run: |
+          set -o pipefail
+          npm run test:coverage 2>&1 | tee coverage-run.log
         env:
           FORCE_COLOR: "0"
           NO_COLOR: "1"
-          CI: "true"
-      - name: Show any failure
+      - name: Report why it failed
         if: failure()
+        shell: bash
         run: |
-          {
-            echo '## Coverage run output'
-            echo '```'
-            tail -c 6000 coverage-run.log 2>/dev/null || echo '(no log)'
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          # The step log is not reachable from every environment, but annotations
+          # are, so the reason is published as one.
+          python3 - <<'PY'
+          import os, pathlib
+          log = pathlib.Path("coverage-run.log")
+          text = log.read_text(errors="replace") if log.exists() else "(no log written)"
+          tail = text[-3500:]
+          escaped = tail.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+          print(f"::error title=Coverage run failed::{escaped}")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write("## Coverage run failed\n\n```\n" + tail + "\n```\n")
+          PY
       - name: Summarise
         if: always()
         run: node scripts/coverage-summary.mjs >> "$GITHUB_STEP_SUMMARY"
