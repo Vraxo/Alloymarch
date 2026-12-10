@@ -71,6 +71,23 @@ export function steerToward(unit: UnitState, desired: number, dt: number): numbe
 }
 
 /**
+ * Ground speed kept while the hull is pointed across its track.
+ *
+ * Non-zero on purpose: a turning hull should slow down, not stop. See
+ * `stepToward` for what a zero floor did to re-targeted columns.
+ */
+const MINIMUM_GRIP = 0.28;
+
+/**
+ * How much of a step a wedged hull may shuffle sideways to work free of an
+ * obstruction, as a fraction of the step it wanted to take.
+ *
+ * Zero is wrong: hulls deadlock in concave corners. One is wrong too: that was
+ * the full-step axis translation that read as tanks sliding sideways.
+ */
+const LATERAL_ESCAPE = 0.2;
+
+/**
  * Drive one sub-step toward `target`.
  *
  * The waypoint only supplies a *bearing*. Travel is always along the hull's own
@@ -94,24 +111,44 @@ function stepToward(nav: NavGrid, unit: UnitState, target: Vec2, stepDistance: n
   const speed = Math.max(1, unitSpeed(unit));
   const stepSeconds = Math.min(distance, stepDistance) / speed;
   const remainingTurn = steerToward(unit, Math.atan2(dy, dx), stepSeconds);
-  // A hull still swinging through a hard corner keeps its ground speed down.
-  // Below about 35 degrees of error a tracked vehicle tracks straight instead
-  // of crabbing, which is what a real differential drive does.
+  // A hull still swinging keeps its ground speed down, but it must never be
+  // *zero*: a tracked vehicle pulling a pivot turn creeps round rather than
+  // standing still. The old curve was `(cos - 0.3) / 0.7`, clamped at zero,
+  // which held a hull motionless until it was within ~72 degrees of its heading
+  // — a tank reversing direction sat dead for a full second, and a commander
+  // who re-clicked behind a moving column read that as the unit ignoring them.
+  //
+  // This keeps the original curve and only lifts its dead zone to
+  // MINIMUM_GRIP, so mid-corner handling is untouched and a broadside turn
+  // crawls instead of stopping. The speed reduction is what makes a turning hull
+  // read as tracked; coming to a stop reads as a stall.
   const alignment = Math.max(0, Math.cos(Math.min(Math.PI, remainingTurn)));
-  const grip = Math.max(0, (alignment - 0.3) / 0.7);
-  if (grip <= 0.001) return true;
+  const grip = Math.max(MINIMUM_GRIP, (alignment - 0.3) / 0.7);
   const step = Math.min(distance, stepDistance) * grip;
   // Never longer than the waypoint is away: overshooting a corner then turning
   // back is what produces the little S-curves and the sense of sliding.
   const drive = Math.cos(unit.facing) * step;
   const slide = Math.sin(unit.facing) * step;
   if (tryStep(nav, unit, drive, slide)) return true;
-  // Blocked: creep forward alone, then try the two axes separately so a
-  // glancing hit on a corner does not dead-stop the whole column.
+  // Blocked on the full step: shorten it rather than changing its direction.
+  //
+  // This block used to fall back to `(drive, 0)` and `(0, slide)` — movement
+  // along a single *world* axis. A hull facing 45 degrees that clipped a corner
+  // therefore translated due-east while its nose pointed north-east, which is
+  // exactly the sideways slide players reported. A tracked vehicle has no way to
+  // move across its own tracks, so every fallback here stays on the heading.
   const creep = step * 0.6;
   if (tryStep(nav, unit, Math.cos(unit.facing) * creep, Math.sin(unit.facing) * creep)) return true;
-  if (Math.abs(drive) > 0.01 && tryStep(nav, unit, drive, 0)) return true;
-  if (Math.abs(slide) > 0.01 && tryStep(nav, unit, 0, slide)) return true;
+  // Still wedged. This is the one place a hull may shuffle across its tracks,
+  // and it is deliberately a crawl: the old code moved a full step along a single
+  // world axis, so a hull facing 45 degrees translated several units due-east
+  // with its nose pointed north-east — the "tanks drive sideways" report. But
+  // removing the escape entirely deadlocked any hull that had to cross a concave
+  // corner (measured: 12 of 16 tanks never arrived). A small clamp keeps the
+  // safety valve while making the lateral movement too slow to read as sliding.
+  const escapeStep = step * LATERAL_ESCAPE;
+  if (Math.abs(drive) > 0.01 && tryStep(nav, unit, Math.sign(drive) * Math.min(Math.abs(drive), escapeStep), 0)) return true;
+  if (Math.abs(slide) > 0.01 && tryStep(nav, unit, 0, Math.sign(slide) * Math.min(Math.abs(slide), escapeStep))) return true;
   return false;
 }
 
@@ -119,8 +156,10 @@ export function requestPath(ctx: SimContext, unit: UnitState, goal: Vec2): boole
   const path = findPath(ctx.nav, { x: unit.x, y: unit.y }, goal);
   unit.path = path ?? [];
   // Failed paths retry quickly: a unit that cannot route should not sit idle
-  // for most of a second while the commander watches.
-  unit.order.nextRepathAt = ctx.state.time + (path ? 0.9 : 0.35);
+  // for most of a second while the commander watches. A *successful* path is not
+  // rate-limited at all — the retry only exists to recover from a failure, and
+  // charging it on success is what stalled a re-targeted hull.
+  unit.order.nextRepathAt = path ? 0 : ctx.state.time + 0.35;
   return Boolean(path);
 }
 
@@ -148,7 +187,14 @@ export function advanceUnit(ctx: SimContext, unit: UnitState, dt: number, speedM
     if (ctx.state.time >= unit.order.nextRepathAt) {
       if (!requestPath(ctx, unit, goal)) return "blocked";
     } else {
-      return "idle";
+      // Waiting out a failed-path retry must not freeze the hull. Previously it
+      // returned "idle" here without touching `facing`, so a commander who
+      // re-targeted a moving column saw it stand still for up to a second and
+      // only then begin to pivot. Turning toward where the unit wants to go
+      // costs nothing and makes the wait read as "committing to the turn".
+      const bearing = Math.atan2(goal.y - unit.y, goal.x - unit.x);
+      steerToward(unit, bearing, dt);
+      return "blocked";
     }
   }
 
