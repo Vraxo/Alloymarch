@@ -139,6 +139,19 @@ export const REPAIR_BEAM_RADIUS = 0.65;
 /** Cool blueprint colour for paid-but-not-yet-started structures. */
 const PLANNED_BLUEPRINT = 0x7cc4e8;
 
+/**
+ * Travel, in world units per frame, above which the chassis is turned by its
+ * actual movement rather than by the simulation's heading.
+ *
+ * Between `HULL_CRAWL` and this, the travel vector is too short to be a reliable
+ * bearing — a hull creeping out of a pivot turn nudges a fraction of a unit per
+ * frame, and `atan2` of that noise snaps the model around. The hull follows its
+ * simulation facing there instead.
+ */
+const HULL_TRAVEL = 0.9;
+/** Below this the hull is effectively stationary and keeps its current heading. */
+const HULL_CRAWL = 0.02;
+
 export class BattleScene {
   readonly scene = new THREE.Scene();
   readonly camera: THREE.OrthographicCamera;
@@ -1053,9 +1066,17 @@ export class BattleScene {
     // Aircraft are always nose-first, so they do follow their heading.
     if (air) visual.facing = lerpAngle(visual.facing, entity.facing, 1 - Math.exp(-dt * 12));
     visual.aim = lerpAngle(visual.aim, aim, 1 - Math.exp(-dt * 16));
-    if (travel > 0.04) {
+    // Two thresholds, not one. Above `HULL_TRAVEL` the chassis follows where it is
+    // actually going. Below it the hull is slow enough that the travel vector is
+    // mostly float noise, and driving the chassis from that reads as a vehicle
+    // sliding sideways or slowly drifting off its heading. In that band the hull
+    // follows the simulation's own facing instead, which is where the model is
+    // pointed.
+    if (travel > HULL_TRAVEL) {
       const desiredHull = Math.atan2(travelY, travelX);
       visual.hullFacing = lerpAngle(visual.hullFacing, desiredHull, 1 - Math.exp(-dt * 14));
+    } else if (travel > HULL_CRAWL && !air) {
+      visual.hullFacing = lerpAngle(visual.hullFacing, entity.facing, 1 - Math.exp(-dt * 8));
     }
 
     const building: BuildingState | null = entity.category === "building" ? entity : null;

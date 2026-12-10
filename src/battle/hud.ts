@@ -76,9 +76,10 @@ const FALLBACK_SELECTION_LINES = 4;
  * screen. Rounded rather than floored so a balance that is one frame short of an
  * integer still reads as that integer rather than flickering a unit low.
  *
- * Income carries a `+` and lives inside the same badge as the balance, so it
- * needs no unit suffix — `$1,200 +14` reads as "plus fourteen a second" in
- * context, and `/s` was doing nothing but taking up space.
+ * Income sits in parentheses beside the balance: `$1,200 (+14)`. It needs no
+ * unit suffix — the `+` and the badge imply a rate, and `/s` was doing nothing
+ * but taking up space. The parentheses keep it visibly secondary to the number
+ * being spent.
  */
 function creditsText(balance: number, income = 0): string {
   const rounded = Math.round(Number.isFinite(balance) ? balance : 0);
@@ -86,7 +87,7 @@ function creditsText(balance: number, income = 0): string {
   // Drop the rate when it rounds to nothing: `+0` claims an income the commander
   // does not have, and a 0.4 drip is not worth the pixels.
   if (rate <= 0) return `$${formatNumber(rounded)}`;
-  return `$${formatNumber(rounded)} +${rate}`;
+  return `$${formatNumber(rounded)} (+${rate})`;
 }
 
 /**

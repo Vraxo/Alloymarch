@@ -193,7 +193,7 @@ describe("field pause menu", () => {
       // The balance alone leaves the commander guessing at the rate it climbs,
       // so the income follows it. Whole credits, and no per-second suffix: the
       // `+` and the badge imply the rate. See tests/unit/creditsDisplay.test.ts.
-      expect(value.textContent).toBe("$1,234 +3");
+      expect(value.textContent).toBe("$1,234 (+3)");
 
       // With no production there is no rate to show.
       const idle = createView(createMap(20261205, "dust-basin"), 0, 0);
