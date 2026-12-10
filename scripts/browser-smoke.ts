@@ -390,18 +390,24 @@ async function main(): Promise<void> {
      * to be clipped rather than scrolled, so the question is not whether the
      * menu looks tidy — it is whether a phone player can press anything.
      */
-    const phonePage = await browser.newPage({
+    //
+    // The battle page is closed first. Two live WebGL contexts on SwiftShader —
+    // a software rasteriser — starve each other, and the first load of the
+    // second page timed out at 30 s for exactly that reason.
+    await page.close();
+    const phoneContext = await browser.newContext({
       viewport: { width: 780, height: 360 },
       hasTouch: true,
       isMobile: true,
       deviceScaleFactor: 2
     });
+    const phonePage = await phoneContext.newPage();
     phonePage.on("pageerror", (error) => errors.push(String(error)));
     phonePage.on("console", (message) => {
       if (message.type() === "error") errors.push(message.text());
     });
-    await phonePage.goto(origin, { waitUntil: "load" });
-    await phonePage.waitForSelector(".hero-title", { timeout: 15_000 });
+    await phonePage.goto(origin, { waitUntil: "load", timeout: 60_000 });
+    await phonePage.waitForSelector(".hero-title", { timeout: 30_000 });
 
     const home = await phonePage.evaluate(() => {
       const title = document.querySelector(".hero-title")?.getBoundingClientRect();
@@ -435,6 +441,7 @@ async function main(): Promise<void> {
     });
     check(lastReachable, "the last action can be scrolled into reach on a phone");
     await phonePage.close();
+    await phoneContext.close();
 
     // Non-fatal: warnings are reported so a noisy release is visible, but the
     // bar for failing is an error.
