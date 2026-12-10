@@ -3,7 +3,7 @@
 What is tested, how, and where the deliberate gaps are.
 
 ```bash
-npm test              # the suite: 458 tests, ~66 s
+npm test              # the suite: 459 tests, ~66 s
 npm run test:watch    # the same, on change
 npm run test:coverage # measure coverage and check the simulation gate
 npm run test:multiplayer  # real WebSocket end-to-end smoke test
@@ -48,7 +48,7 @@ then, do not move the numbers back into `vitest.config.ts`.
 
 ## Where the coverage is
 
-As of the last measurement (458 tests):
+As of the last measurement (459 tests):
 
 | Scope | Statements | Branches | Note |
 | --- | --- | --- | --- |
@@ -118,6 +118,15 @@ live bugs:
 
 The tests were checked against the *original* code to confirm they fail there —
 a security test that only ever passes is not evidence of anything.
+
+### Wall-clock races
+
+A few interactions are gated on elapsed time — the 360 ms double-click window is
+the main one. Tests for those **must drive `performance.now()` themselves**.
+The double-click test used to read the real clock and pass on a quiet machine;
+under CPU contention the second click landed outside the window and it failed.
+It reproduced 3 out of 3 with the cores saturated, which is roughly a loaded CI
+runner. Both the positive and negative case are now pinned to a test-owned clock.
 
 ## Known gaps
 
