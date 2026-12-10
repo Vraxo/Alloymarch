@@ -125,10 +125,13 @@ npm test               # vitest unit suite
 npm run test:multiplayer  # real WebSocket end-to-end smoke test
 npm run test:architecture # layer/determinism guard
 npm run check          # architecture + typecheck + unit + multiplayer + build
+npm run test:coverage  # coverage report + the src/game threshold
 
 npm run bench          # CPU benchmarks (informational, never gates check)
 npm run bench:json     # same, plus bench-results/bench.json
 ```
+
+Coverage is measured with `npm run test:coverage`, and one threshold is enforced: the simulation (`src/game`) must stay above 85% statements / 80% branches. See [`docs/testing.md`](docs/testing.md) for the numbers, why only that layer is gated, and the known gaps.
 
 Benchmarks measure the simulation tick and the main-thread scene work: tick cost at realistic and stressed entity counts, AI thinking, pathing cold vs warm, fog mask repaint, model building, click raycasts and mask shaping. They print numbers and never fail a build — see [`bench/README.md`](bench/README.md) for the tables, the reference figures and what has already been found with them.
 
@@ -183,6 +186,7 @@ server/                   HTTP + WebSocket server, rooms, static files
 scripts/                  simulate, smoke test, dev orchestration, architecture check
 bench/                    CPU benchmarks (vitest bench), browser capture, findings
 src/perf/                 pure frame-capture statistics (no DOM, unit tested)
+docs/testing.md           what is tested, the coverage gate, and the known gaps
 tests/unit/               vitest suites
 ```
 

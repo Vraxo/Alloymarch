@@ -26,3 +26,30 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
+
+  coverage:
+    name: "Coverage"
+    # Reported on every pull request, enforced only on the simulation. The
+    # numbers land on the run summary, so a drift is visible without opening an
+    # artifact; `docs/testing.md` explains why only src/game is gated.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Measure and check
+        run: npm run test:coverage
+      - name: Summarise
+        if: always()
+        run: node scripts/coverage-summary.mjs >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: coverage
+          path: coverage-json/coverage-final.json
+          retention-days: 14
+          if-no-files-found: warn

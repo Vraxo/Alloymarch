@@ -8,3 +8,4 @@ bench-results/
 .vite/
 *.local
 .DS_Store
+coverage-json/
