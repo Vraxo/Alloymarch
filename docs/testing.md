@@ -14,16 +14,32 @@ npm run test:architecture # layer and determinism guard
 npm run check             # the blocking set: guard, typecheck, tests, sockets, build
 ```
 
-There are six layers, and they fail in different ways:
+The suite is organised by **scope**, not by environment. jsdom is a per-file
+pragma (`// @vitest-environment jsdom`), because needing a DOM is a detail of how
+a test runs, not a statement about what it is testing:
+
+| Folder | What belongs | Files | Tests |
+| --- | --- | --- | --- |
+| `tests/unit/` | one module, no I/O | 30 | — |
+| `tests/dom/` | components that need jsdom | 25 | — |
+| `tests/integration/` | several real components, at most one seam faked | 11 | — |
+| `tests/tooling/` | the coverage gate and bench harness themselves | 4 | — |
+
+And the layers that are not Vitest suites at all:
 
 | Layer | Runner | Catches | Blocks a PR |
 | --- | --- | --- | --- |
-| Unit (`tests/unit`) | Vitest, Node | simulation, server, protocol, wiring | yes |
-| UI (`tests/ui`) | Vitest, jsdom | screens, lobby, previews, client | yes |
+| Unit, DOM, integration | Vitest | simulation, server, wire, screens | yes |
 | Multiplayer smoke | real `ws` on a real port | handshake, snapshots, reconnect | yes |
-| Browser smoke | Chromium on the built bundle | boot, renderer, screens, pause menu | yes |
+| Browser smoke | Chromium on the built bundle | boot, renderer, picking, pause menu | yes |
 | Architecture + coverage | scripts | layering, the `src/game` gate | yes |
 | Soak, mutation | scripts | long-run drift, tests that assert nothing | no, dispatched |
+
+`tests/tooling/` exists because four tests in the old `tests/unit/` folder had
+the coverage scripts and the benchmark harness as their *subject*. They are good
+tests; they just are not tests of Alloymarch, and putting them with the
+simulation made the folder's size a misleading measure of the simulation's
+coverage.
 
 ## The gate
 
@@ -55,7 +71,7 @@ coverage and exited **0**.
 
 A gate that cannot fail is worse than no gate, because it looks like one. So the
 thresholds live in `scripts/check-coverage.mjs`, which reads the JSON report and
-does the comparison itself — and `tests/unit/coverageGate.test.ts` exercises its
+does the comparison itself — and `tests/tooling/coverageGate.test.ts` exercises its
 failure path against a synthetic report, because a gate whose failure has never
 been seen is decoration. If a future Vitest fixes this, the script can go; until
 then, do not move the numbers back into `vitest.config.ts`.
@@ -101,6 +117,32 @@ version shared one `BotController` between the two forks, and a controller
 carries a think timer. Two simulations sharing one is exactly the aliasing that
 causes a real desync, so the fixture now builds fresh controllers per fork.
 
+## Many rooms, one server
+
+`matchServer.test.ts` drives one room, which is where the interesting refusals
+live. It cannot see what only appears with several rooms in flight:
+`tick()` walks every room and hands each a slice of the same elapsed time, out of
+one process, one event loop and one clock.
+
+`tests/integration/roomLoad.test.ts` runs eight rooms and pins three things:
+
+- **Lockstep.** Every room receives the same slice, so every room must advance
+  the same number of steps. Measured as a delta after a warm-up tick, because a
+  room stamps `lastUpdate` when it is created and the first slice is therefore
+  longer for the room built first — comparing absolute ticks would be measuring
+  the test's own setup time.
+- **Isolation.** Two rooms are started from a *pinned* seed, so they begin
+  indistinguishable. A move order sent to one must move that room and leave its
+  twin untouched. A shared-state bug — anything that let one room's command
+  reach another's simulation — breaks the twin comparison immediately.
+- **Completion.** A room that ends by surrender must not disturb the rate the
+  others advance at.
+
+The whole file was checked against a deliberate shared-state bug (every room
+advancing the first room): three of its four tests fail there. Tick *cost* is
+reported, not asserted beyond a generous ceiling — the number is in the failure
+message, where it is worth reading.
+
 ## The wire boundary, attacked
 
 `protocol.test.ts` checks the three messages the client actually sends. That is
@@ -134,7 +176,7 @@ the browser client stops reconnecting and says "reload". A socket that has not
 said hello cannot create a room, because it has not agreed on a message shape
 yet. On the server the cases are a future version, an older build that sends no
 version at all (`clientVersion: null`), and a conforming client that must stay
-connected. In the browser, `tests/ui/protocolMismatch.test.ts` drives a stub
+connected. In the browser, `tests/dom/protocolMismatch.test.ts` drives a stub
 socket and asserts that no new socket is opened after the refusal, even thirty
 seconds of fake time later.
 
@@ -172,7 +214,7 @@ taken — four idle bases would satisfy every bound by doing nothing).
 
 It reports heap growth and tick-cost drift, and fails only on a gross regression:
 a wall-clock number depends on the machine, and this project's rule is that such
-a number informs a change but never gates one. `tests/unit/soakInvariants.test.ts`
+a number informs a change but never gates one. `tests/integration/soakInvariants.test.ts`
 runs the same loop for two minutes inside `npm test`, where a regression is found
 on every run rather than in a dispatched workflow.
 
@@ -195,7 +237,7 @@ replay sides carry the mutation.
 
 ## What is tested beyond line coverage
 
-- **Determinism** (`tests/unit/determinism.test.ts`): a match is recorded as a
+- **Determinism** (`tests/integration/determinism.test.ts`): a match is recorded as a
   seed plus a command log, replayed into a fresh match, and `hashMatch` must
   agree. The fixture is held to having actually fought — units on the field,
   orders issued, casualties taken — because a replay of a match where nothing
@@ -204,27 +246,27 @@ replay sides carry the mutation.
 - **Architecture** (`scripts/check-architecture.mjs`): the simulation cannot
   import Three.js, the DOM, WebSockets or Node built-ins; the server cannot import
   the browser layer; `src` cannot import `bench/`.
-- **Frame capture** (`tests/unit/frameCapture.test.ts`, `captureSession.test.ts`):
+- **Frame capture** (`tests/dom/frameCapture.test.ts`, `captureSession.test.ts`):
   the statistics, the URL gate and the phase runner, without a browser.
-- **Audio** (`tests/unit/gameAudio.test.ts`): WebAudio has no jsdom
+- **Audio** (`tests/dom/gameAudio.test.ts`): WebAudio has no jsdom
   implementation, so these drive a fake graph that refuses connections to
   anything that is not a node. They pin the decisions rather than the sound —
   what is scheduled, how loud, panned where, and what is suppressed: the mute
   and volume gates, a per-sound rate limiter (a hundred projectiles must not
   become a hundred voices), pan clamping, effect-to-sound mapping, and that every
   source started is also stopped, so nothing leaks a voice.
-- **HUD per-frame cost** (`tests/unit/hudFrameCost.test.ts`): counts work rather
+- **HUD per-frame cost** (`tests/dom/hudFrameCost.test.ts`): counts work rather
   than timing it, because a wall-clock assertion on a shared machine is flaky.
   The minimap used to allocate a `<canvas>` per frame (~60/s) and the overlay
   forced a layout flush per frame; both are now pinned at zero, and the tests
   were checked against the original code where each counts 60.
-- **Benchmark harness** (`tests/unit/benchHarness.test.ts`): fixtures are the size
+- **Benchmark harness** (`tests/tooling/benchHarness.test.ts`): fixtures are the size
   the documentation claims, which is what makes the benchmark numbers mean
   anything.
 
 ## The server
 
-`tests/unit/matchServer.test.ts` drives `MatchServer` in-process with fake
+`tests/integration/matchServer.test.ts` drives `MatchServer` in-process with fake
 clients — no socket, no port. That matters because the interesting server
 behaviour is *refusal*, and a client's own code never exercises refusing itself:
 a commander claiming another player's id, a guest rearranging the lobby, an
@@ -232,7 +274,7 @@ unknown fog mode, a command flood, a resume token from a match that is gone.
 `tick(now)` takes its clock as an argument, so a 75-second reconnection timeout
 is tested by advancing a number.
 
-`tests/unit/serverHttp.test.ts` uses raw sockets against a real server, because
+`tests/integration/serverHttp.test.ts` uses raw sockets against a real server, because
 two of its cases need a request line a browser would normalise away. Both were
 live bugs:
 
@@ -271,6 +313,14 @@ runner. Both the positive and negative case are now pinned to a test-owned clock
 - **The mutation run is a sample.** Sixty mutants by default, roughly ten
   minutes. It finds what a sample finds; it is not a claim about `src/game` as a
   whole.
+- **Nothing yet drives the client's view from a snapshot stream.** `applySnapshot`
+  is exercised one snapshot at a time; nothing runs a match, ships thirty seconds
+  of fog-filtered snapshots and asserts the client's `MatchView` agrees with the
+  server's state tick by tick. That is the remaining layer between the fuzz test
+  and the browser test.
+- **No fault injection.** Reconnection is tested for a clean drop; a killed
+  socket mid-frame, a restarted server process and a client that stops reading
+  while the server keeps writing at 15 Hz are all untested.
 - **`scripts/multiplayer-smoke-test.ts` still duplicates some of the server
   suite** over a real socket. It is worth keeping for the end-to-end handshake,
   but the in-process tests are the ones that pin behaviour.

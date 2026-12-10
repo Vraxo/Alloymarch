@@ -178,14 +178,14 @@ Server → client:
 
 | Suite | What it proves |
 | --- | --- |
-| `tests/unit/simulation.test.ts` | Same seed/orders → identical snapshots; economy accrues at a fixed rate; building-only elimination |
+| `tests/integration/simulation.test.ts` | Same seed/orders → identical snapshots; economy accrues at a fixed rate; building-only elimination |
 | `tests/unit/commands.test.ts` | Ownership rejection, movement, production costs/refunds, extractor placement rules, upgrades, turret upgrade tree (branching prerequisites, per-mount weapon profiles, cancel refunds) |
 | `tests/unit/ai.test.ts` | Bot orders are always valid, the bot expands and builds combat units, difficulty scales output |
-| `tests/unit/visibility.test.ts` | Fog hides enemies and enemy economy, spectators see all |
+| `tests/integration/visibility.test.ts` | Fog hides enemies and enemy economy, spectators see all |
 | `tests/unit/map.test.ts` | Deterministic, passable, mirrored maps with reachable pools |
 | `tests/unit/protocol.test.ts` | Parsing, malformed input rejection, full match-start round trip |
-| `tests/ui/appScreens.test.ts` | The DOM shell renders home, skirmish, lobby and manual screens and persists settings |
-| `tests/ui/onlineClient.test.ts` | The real browser WebSocket client connects, matches against a practice bot, receives snapshots and sends commands |
+| `tests/dom/appScreens.test.ts` | The DOM shell renders home, skirmish, lobby and manual screens and persists settings |
+| `tests/integration/onlineClient.test.ts` | The real browser WebSocket client connects, matches against a practice bot, receives snapshots and sends commands |
 | `scripts/multiplayer-smoke-test.ts` | Real WebSocket clients: matchmaking, commands, surrender, private rooms, practice AI, match end |
 | `scripts/check-architecture.mjs` | Layering and determinism guards |
 
