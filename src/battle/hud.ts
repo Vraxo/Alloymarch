@@ -69,6 +69,27 @@ interface AlertEntry {
 const FALLBACK_SELECTION_LINES = 4;
 
 /**
+ * A credit amount, as a commander should read it.
+ *
+ * Credits are whole: the simulation adds income continuously but a balance is
+ * spent in whole units, so a fractional one is noise in the corner of the
+ * screen. Rounded rather than floored so a balance that is one frame short of an
+ * integer still reads as that integer rather than flickering a unit low.
+ *
+ * Income carries a `+` and lives inside the same badge as the balance, so it
+ * needs no unit suffix — `$1,200 +14` reads as "plus fourteen a second" in
+ * context, and `/s` was doing nothing but taking up space.
+ */
+function creditsText(balance: number, income = 0): string {
+  const rounded = Math.round(Number.isFinite(balance) ? balance : 0);
+  const rate = Math.round(Number.isFinite(income) ? income : 0);
+  // Drop the rate when it rounds to nothing: `+0` claims an income the commander
+  // does not have, and a 0.4 drip is not worth the pixels.
+  if (rate <= 0) return `$${formatNumber(rounded)}`;
+  return `$${formatNumber(rounded)} +${rate}`;
+}
+
+/**
  * Keep only the lines that fit, and say how many were left out.
  *
  * Lines are pushed priority-first, so the tail is what gets dropped; the last
@@ -278,11 +299,8 @@ export class BattleHud {
 
     const me = view.players.find((player) => player.id === view.viewerPlayerId);
     // The balance alone leaves the commander guessing at the rate it climbs, so
-    // the income is shown beside it — a per-second figure, because that is what
-    // the simulation actually adds.
-    const income = me?.income ?? 0;
-    const rate = income > 0 ? ` (+${income.toFixed(1)}/s)` : "";
-    this.creditsValue.textContent = `$${formatNumber(me?.credits ?? 0)}${rate}`;
+    // the income is shown beside it.
+    this.creditsValue.textContent = creditsText(me?.credits ?? 0, me?.income ?? 0);
 
     this.renderAlerts(now);
     this.renderSelection(view, selection);
@@ -483,7 +501,7 @@ export class BattleHud {
               : `Constructing ${Math.round(entity.buildProgress * 100)}%`
         );
         lines.push(`Armour: ${buildingDefinition(entity.kind).armor}`);
-        if (level.income) lines.push(`Income +${level.income}/s`);
+        if (level.income) lines.push(`Income +${level.income}`);
         if (level.weapon) {
           lines.push(
             `Range ${level.weapon.range} · ${level.weapon.damage} dmg${level.weapon.splashRadius ? ` · splash ${level.weapon.splashRadius}` : ""}`

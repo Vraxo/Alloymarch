@@ -190,8 +190,10 @@ describe("field pause menu", () => {
       clock.mockReturnValue(10_000);
       game.hud.update(view, new Set(), { placementKind: null });
       const value = game.host.querySelector(".credits-block .resource-value")!;
-      // The balance alone leaves the commander guessing at the rate it climbs.
-      expect(value.textContent).toBe("$1,234 (+2.5/s)");
+      // The balance alone leaves the commander guessing at the rate it climbs,
+      // so the income follows it. Whole credits, and no per-second suffix: the
+      // `+` and the badge imply the rate. See tests/unit/creditsDisplay.test.ts.
+      expect(value.textContent).toBe("$1,234 +3");
 
       // With no production there is no rate to show.
       const idle = createView(createMap(20261205, "dust-basin"), 0, 0);
