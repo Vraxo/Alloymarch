@@ -24,6 +24,7 @@
  */
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
+import type { Page } from "playwright";
 import { startGameServer } from "../server/index";
 
 const argv = process.argv.slice(2);
@@ -33,6 +34,50 @@ function arg(name: string, fallback: string): string {
 }
 const headed = argv.includes("--headed");
 const lingerSeconds = Number(arg("seconds", "3"));
+
+/**
+ * Click around the middle of the screen until a *unit* is selected.
+ *
+ * This is the one thing in the battle layer that a jsdom test cannot reach
+ * honestly: `input.test.ts` covers gestures thoroughly, but it stubs
+ * `scene.pick`, so the raycast against real meshes with a real camera is never
+ * exercised. Here the picking is real; the only concession is that the test
+ * searches for a unit rather than assuming where the camera put one.
+ *
+ * Returns where the click landed, or null. A building counts as a miss: it has
+ * no order line, so it cannot show that an order was issued.
+ */
+async function pickUnit(page: Page): Promise<{ x: number; y: number } | null> {
+  const viewport = page.viewportSize() ?? { width: 1600, height: 900 };
+  const centre = { x: Math.round(viewport.width / 2), y: Math.round(viewport.height / 2) };
+  const offsets: [number, number][] = [
+    [0, 0], [90, 0], [-90, 0], [0, 90], [0, -90],
+    [150, 70], [-150, 70], [150, -70], [-150, -70], [240, 0], [-240, 0], [240, 120], [-240, -120]
+  ];
+
+  for (const [dx, dy] of offsets) {
+    const point = { x: centre.x + dx, y: centre.y + dy };
+    await page.mouse.click(point.x, point.y);
+    await page.waitForTimeout(120);
+    if (!(await page.locator(".selection-health").isVisible())) continue;
+    const body = (await page.textContent(".selection-body")) ?? "";
+    // A unit's detail lines name its role; a structure's say "Operational".
+    if (/(Engineer|Combat|Aircraft)/.test(body)) return point;
+  }
+  return null;
+}
+
+/** Poll a locator's text until it matches, or give up. */
+async function waitForText(page: Page, selector: string, pattern: RegExp, timeoutMs = 4000): Promise<string | null> {
+  const deadline = Date.now() + timeoutMs;
+  let text = "";
+  while (Date.now() < deadline) {
+    text = (await page.textContent(selector)) ?? "";
+    if (pattern.test(text)) return text;
+    await page.waitForTimeout(100);
+  }
+  return null;
+}
 
 const failures: string[] = [];
 function check(condition: boolean, what: string): void {
@@ -131,7 +176,43 @@ async function main(): Promise<void> {
     await page.waitForTimeout(Math.max(1, lingerSeconds) * 1000);
     check(errors.length === 0, `no console or page errors (${errors.length})`);
 
-    /* ---- 4. the pause menu, which is pure DOM over a live match ---- */
+    /* ---- 4. select a unit and give it an order, for real ---- */
+    const picked = await pickUnit(page);
+    check(picked !== null, "clicking the battlefield selects a unit");
+    if (picked) {
+      const title = ((await page.textContent(".selection-title")) ?? "").trim();
+      check(title.length > 0 && title !== "NO SELECTION", `the selection panel names it (${title})`);
+      const healthText = ((await page.textContent(".selection-health-text")) ?? "").trim();
+      check(/\d+ \/ \d+ HP/.test(healthText), `the selection panel shows its health (${healthText})`);
+
+      // An idle unit has no order line. If it has one already, something moved
+      // it on its own and the rest of this check would prove nothing.
+      const before = (await page.textContent(".selection-body")) ?? "";
+      check(!/Order:/.test(before), "a freshly selected unit reports no order");
+
+      // Right-click the ground: select → command → order state, through the
+      // same path a player uses. `input.test.ts` covers the command shape in
+      // jsdom; this proves the same gesture works against a live scene.
+      await page.mouse.click(picked.x + 240, picked.y + 40, { button: "right" });
+      const ordered = await waitForText(page, ".selection-body", /Order: (move|attack)/);
+      check(ordered !== null, "right-clicking the ground issues an order the HUD reports");
+      if (ordered) {
+        const orderLine = ordered.split("\n").find((line) => line.startsWith("Order:")) ?? "";
+        console.log(`  ok    ${orderLine}`);
+      }
+
+      // A control group proves the selection is real state, not a painted
+      // label: the toast counts the units the HUD believes are selected.
+      await page.keyboard.press("Control+1");
+      const toast = await waitForText(page, ".toast", /Group 1 assigned \((\d+) units?\)/);
+      check(toast !== null, "the selection can be bound to a control group");
+      if (toast) {
+        const count = Number(/assigned \((\d+)/.exec(toast)?.[1] ?? 0);
+        check(count > 0, `the control group holds ${count} unit(s)`);
+      }
+    }
+
+    /* ---- 5. the pause menu, which is pure DOM over a live match ---- */
     await page.keyboard.press("Escape");
     const pausePanel = page.locator(".pause-panel");
     await pausePanel.waitFor({ timeout: 5_000 });
