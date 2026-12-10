@@ -31,11 +31,24 @@ export async function serveStatic(
   const url = new URL(request.url ?? "/", "http://localhost");
   if (url.pathname.startsWith("/api") || url.pathname === "/ws") return false;
 
-  const decoded = decodeURIComponent(url.pathname);
+  // Malformed percent-encoding throws, and an uncaught throw here takes down the
+  // whole process — killing every live match over one bad request.
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(url.pathname);
+  } catch {
+    response.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" }).end("Bad request");
+    return true;
+  }
+
   const relative = decoded === "/" ? "index.html" : decoded.replace(/^\/+/, "");
   const root = path.resolve(rootDir);
   const candidate = path.resolve(root, relative);
-  if (!candidate.startsWith(root)) {
+  // Containment must be checked on a path boundary. A plain prefix test lets a
+  // sibling directory (root `dist`, candidate `dist-evil/secret`) through: the
+  // request `GET /..%2fdist-evil/secret.txt` reaches outside the bundle.
+  const withinRoot = candidate === root || candidate.startsWith(root + path.sep);
+  if (!withinRoot) {
     response.writeHead(403).end("Forbidden");
     return true;
   }
