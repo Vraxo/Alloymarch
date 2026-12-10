@@ -125,7 +125,12 @@ npm test               # vitest unit suite
 npm run test:multiplayer  # real WebSocket end-to-end smoke test
 npm run test:architecture # layer/determinism guard
 npm run check          # architecture + typecheck + unit + multiplayer + build
+
+npm run bench          # CPU benchmarks (informational, never gates check)
+npm run bench:json     # same, plus bench-results/bench.json
 ```
+
+Benchmarks measure the simulation tick and the main-thread scene work: tick cost at realistic and stressed entity counts, AI thinking, pathing cold vs warm, fog mask repaint, model building, click raycasts and mask shaping. They print numbers and never fail a build — see [`bench/README.md`](bench/README.md) for the tables, the reference figures and what has already been found with them.
 
 Headless tools:
 
@@ -174,6 +179,7 @@ src/audio/                procedural WebAudio
 src/multiplayer/          protocol, browser client
 server/                   HTTP + WebSocket server, rooms, static files
 scripts/                  simulate, smoke test, dev orchestration, architecture check
+bench/                    CPU benchmarks (vitest bench), fixtures and findings
 tests/unit/               vitest suites
 ```
 
