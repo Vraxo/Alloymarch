@@ -1,0 +1,85 @@
+name: Mutation
+
+# Break the simulation in small, compiling ways and count how many of the
+# breakages a test notices. Coverage says a line ran; this says whether anyone
+# checked it. `docs/testing.md` argues that a gate never seen to fail is
+# decoration — this is the measurement behind that argument.
+#
+# Never gates a pull request: it takes minutes, and a survivor is a conversation
+# about whether a test is missing or a line is unnecessary, not a red build.
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Number of mutants to sample"
+        required: false
+        default: "60"
+      file:
+        description: "One file to mutate (blank for all of src/game)"
+        required: false
+        default: ""
+  pull_request:
+    types: [labeled]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mutation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mutation:
+    name: "Mutation score (src/game)"
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'mutation'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Mutate
+        shell: bash
+        run: |
+          set -o pipefail
+          ARGS=(--limit "${{ inputs.limit || '60' }}" --json bench-results/mutation.json)
+          if [ -n "${{ inputs.file }}" ]; then ARGS+=(--file "${{ inputs.file }}"); fi
+          npm run mutate -- "${ARGS[@]}" 2>&1 | tee mutation-run.log
+      - name: Summarise
+        if: always()
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = "bench-results/mutation.json";
+            if (!fs.existsSync(path)) { console.log("No mutation report written."); process.exit(0); }
+            const r = JSON.parse(fs.readFileSync(path, "utf8"));
+            const lines = [
+              "## Mutation",
+              "",
+              `**${r.score}%** of mutants killed (${r.killed} killed, ${r.survived} survived, ${r.untested} untested).`,
+              ""
+            ];
+            const survivors = r.mutants.filter((m) => m.status === "survived").slice(0, 25);
+            if (survivors.length) {
+              lines.push("| File | Line | Operator | Change |", "| --- | --- | --- | --- |");
+              for (const m of survivors) {
+                const change = `${m.before} → ${m.after}`.replaceAll("|", "\\|");
+                lines.push(`| ${m.file.replace(/^.*Alloymarch\\//, "")} | ${m.line} | ${m.operator} | ${change} |`);
+              }
+            }
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+          '
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mutation
+          path: |
+            bench-results/mutation.json
+            mutation-run.log
+          retention-days: 30
+          if-no-files-found: warn

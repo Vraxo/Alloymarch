@@ -3,6 +3,21 @@ import type { BotDifficulty, Command, MatchMap, MatchResult, MatchSnapshot, Team
 
 /** Wire protocol shared by the browser client and the match server. */
 
+/**
+ * Wire protocol version.
+ *
+ * The client bundle and the match server ship together, but a tab left open
+ * across a deploy does not — it reconnects with the `Command` shapes it was
+ * built against, a half-second before the server tries to read them. Bumping
+ * this and refusing a mismatched `hello` turns "the match desyncs in a
+ * fascinating way, three minutes in" into "reload the page".
+ *
+ * Bump it whenever a message changes shape in a way an older peer would
+ * misread. Adding an optional field does not need a bump; changing or removing
+ * a required one does.
+ */
+export const PROTOCOL_VERSION = 1;
+
 export interface LobbyPlayerInfo {
   playerId: number;
   name: string;
@@ -46,7 +61,13 @@ export interface RoomInfo {
 }
 
 export type ClientMessage =
-  | { type: "hello"; name: string; resumeToken?: string }
+  | {
+      type: "hello";
+      name: string;
+      /** Must equal `PROTOCOL_VERSION`; the server refuses anything else. */
+      version?: number;
+      resumeToken?: string;
+    }
   | {
       type: "find-match";
       practice?: boolean;
@@ -100,6 +121,12 @@ export type ServerMessage =
   | { type: "opponent-left"; playerName: string; reconnectSeconds: number }
   | { type: "opponent-back"; playerName: string }
   | { type: "error"; message: string }
+  /**
+   * The client and server were built against different wire versions. Sent
+   * immediately before the socket is closed, and never followed by anything
+   * else: reconnecting cannot fix a version skew.
+   */
+  | { type: "protocol-mismatch"; serverVersion: number; clientVersion: number | null }
   | { type: "pong"; time: number; serverTime: number };
 
 export const PRACTICE_DIFFICULTY_DEFAULT: BotDifficulty = "normal";

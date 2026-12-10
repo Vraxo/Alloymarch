@@ -1,12 +1,14 @@
 import { randomBytes } from "node:crypto";
-import { botCommands, createBot } from "../../src/game/ai";
-import { createMatch, stepMatch } from "../../src/game/match";
+import { createBot } from "../../src/game/ai";
+import { createMatch } from "../../src/game/match";
 import { createSnapshot } from "../../src/game/snapshot";
-import { SIM_DT, SNAPSHOT_HZ } from "../../src/game/constants";
+import { SNAPSHOT_HZ } from "../../src/game/constants";
 import { isFogMode, normalizeFogMode, type FogMode } from "../../src/game/fog";
 import type { Command, SimEvent, TeamId } from "../../src/game/types";
+import { advanceRoom } from "./roomTick";
 import {
   MAX_ROOM_PLAYERS,
+  PROTOCOL_VERSION,
   type ClientMessage,
   type ServerMessage
 } from "../../src/multiplayer/protocol";
@@ -72,12 +74,50 @@ export class MatchServer {
     return this.rooms.size;
   }
 
+  /**
+   * The version handshake.
+   *
+   * A matching version authenticates the socket and returns true. A mismatch is
+   * terminal: the client is told which versions met, the socket is closed, and
+   * the reason is a distinct message type so the browser can stop reconnecting
+   * instead of hammering a server it can never satisfy.
+   */
+  private acceptHello(client: Client, version: number | undefined): boolean {
+    if (version === PROTOCOL_VERSION) {
+      client.authenticated = true;
+      return true;
+    }
+    this.send(client, {
+      type: "protocol-mismatch",
+      serverVersion: PROTOCOL_VERSION,
+      clientVersion: typeof version === "number" ? version : null
+    });
+    this.log(`refused client ${client.id}: protocol ${version ?? "none"}, server speaks ${PROTOCOL_VERSION}`);
+    // The fake clients in tests have no close(); a real socket always does.
+    if (typeof client.socket?.close === "function") client.socket.close();
+    return false;
+  }
+
   handleMessage(client: Client, message: ClientMessage): void {
+    if (message.type === "hello") {
+      if (!this.acceptHello(client, message.version)) return;
+      client.name = sanitizeName(message.name);
+      if (message.resumeToken) this.tryResume(client, message.resumeToken);
+      return;
+    }
+
+    /*
+     * Everything else needs a hello first. A socket that has not introduced
+     * itself has not proved it speaks this protocol, and accepting a
+     * `create-room` from it would mean trusting a shape we have not agreed on.
+     * `registerClient` sends the welcome, so a conforming client loses nothing.
+     */
+    if (!client.authenticated) {
+      this.send(client, { type: "error", message: "Send hello before joining a match." });
+      return;
+    }
+
     switch (message.type) {
-      case "hello":
-        client.name = sanitizeName(message.name);
-        if (message.resumeToken) this.tryResume(client, message.resumeToken);
-        return;
       case "resume":
         this.tryResume(client, message.token);
         return;
@@ -718,20 +758,14 @@ export class MatchServer {
         continue;
       }
 
-      const elapsed = Math.min((now - room.lastUpdate) / 1000, 0.25);
+      const elapsed = Math.max(0, (now - room.lastUpdate) / 1000);
       room.lastUpdate = now;
-      room.accumulator += elapsed;
+      // Bots, fixed steps and the catch-up clamp live in `advanceRoom`, which
+      // the determinism suite drives directly.
+      const advance = advanceRoom(room, elapsed);
+      this.collectEvents(room, advance.events);
 
-      let steps = 0;
-      while (room.accumulator >= SIM_DT && steps < 8) {
-        this.runBot(room);
-        const events = stepMatch(room.match, SIM_DT);
-        room.accumulator -= SIM_DT;
-        steps += 1;
-        this.collectEvents(room, events);
-      }
-
-      room.snapshotAccumulator += elapsed;
+      room.snapshotAccumulator += Math.min(elapsed, 0.25);
       const snapshotInterval = 1 / SNAPSHOT_HZ;
       if (room.snapshotAccumulator >= snapshotInterval) {
         room.snapshotAccumulator = 0;
@@ -740,17 +774,6 @@ export class MatchServer {
 
       if (room.match.state.phase === "finished" && room.status === "playing") {
         this.finishRoom(room, room.match.state.winnerTeam, "victory");
-      }
-    }
-  }
-
-  private runBot(room: Room): void {
-    if (room.bots.length === 0 || !room.match) return;
-    const state = room.match.state;
-    if (state.phase !== "playing") return;
-    for (const bot of room.bots) {
-      for (const command of botCommands(state, bot)) {
-        state.commandQueue.push({ ...command, tick: state.tick + 1 });
       }
     }
   }

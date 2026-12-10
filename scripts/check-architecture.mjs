@@ -121,24 +121,49 @@ report(
   ])
 );
 
-/* 5. One simulation entry point, shared by every host. */
-const hostFiles = ["src/battle/battleController.ts", "server/multiplayer/matchServer.ts", "scripts/simulate.ts"];
-const missingShared = [];
-for (const file of hostFiles) {
-  try {
-    const source = readFileSync(join(root, file), "utf8");
-    if (!/\bcreateMatch\b/.test(source) || !/\bstepMatch\b/.test(source)) {
-      missingShared.push(`${file}: must drive createMatch/stepMatch`);
+/*
+ * 5. One simulation entry point, shared by every host.
+ *
+ * Two halves, because they moved apart on purpose: the server creates a match
+ * in `matchServer`, and steps it in `roomTick`. The split exists so the
+ * determinism suite can drive the exact room loop the server runs and compare
+ * it against a bare `stepMatch` at the same tick. Checking both halves keeps
+ * the original rule — nobody invents their own loop — while allowing the one
+ * that is now testable to be a module of its own.
+ */
+const creators = ["src/battle/battleController.ts", "server/multiplayer/matchServer.ts", "scripts/simulate.ts"];
+const steppers = ["src/battle/battleController.ts", "server/multiplayer/roomTick.ts", "scripts/simulate.ts"];
+
+function requirePattern(files, pattern, what) {
+  const missing = [];
+  for (const file of files) {
+    try {
+      const source = readFileSync(join(root, file), "utf8");
+      if (!pattern.test(source)) missing.push(`${file}: must ${what}`);
+    } catch {
+      missing.push(`${file}: missing`);
     }
-  } catch {
-    missingShared.push(`${file}: missing`);
   }
+  return missing;
 }
-report("every host drives the shared simulation", missingShared);
+
+report("every host creates the shared match", requirePattern(creators, /\bcreateMatch\b/, "call createMatch"));
+report("every stepper runs the shared tick", requirePattern(steppers, /\bstepMatch\b/, "call stepMatch"));
+
+/* 5b. Tests may drive the server's room loop, but production must not depend on
+ * anything under tests/. */
+report(
+  "no production code imports tests",
+  scan(".", [{ pattern: /\bfrom\s+["'][^"']*(?:\.\.\/)+tests\//, message: "must not import a test file" }])
+);
+
 
 /* 6. Required project scripts exist. */
 const scripts = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).scripts ?? {};
-const requiredScripts = ["dev", "server", "dev:all", "typecheck", "build", "start", "test", "test:multiplayer", "test:architecture"];
+const requiredScripts = [
+  "dev", "server", "dev:all", "typecheck", "build", "start", "test", "test:multiplayer",
+  "test:browser", "test:soak", "test:architecture"
+];
 report(
   "package scripts are intact",
   requiredScripts.filter((name) => !scripts[name]).map((name) => `package.json: missing script "${name}"`)

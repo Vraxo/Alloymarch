@@ -1,3 +1,4 @@
+import { PROTOCOL_VERSION } from "./protocol";
 import type { RoomInfo, ClientMessage, MatchStartInfo, ServerMessage } from "./protocol";
 import type { FogMode } from "../game/fog";
 import type { BotDifficulty, Command, MatchResult, MatchSnapshot, TeamId } from "../game/types";
@@ -76,7 +77,7 @@ export class OnlineClient {
     this.pendingName = name || "Commander";
     this.closedByUser = false;
     if (this.socket && this.socket.readyState === WebSocket.OPEN) {
-      this.send({ type: "hello", name: this.pendingName });
+      this.send({ type: "hello", name: this.pendingName, version: PROTOCOL_VERSION });
       return;
     }
     this.setState("connecting");
@@ -97,7 +98,14 @@ export class OnlineClient {
         this.setState("online");
         window.clearTimeout(timeout);
         this.reconnectAttempts = 0;
-        socket.send(JSON.stringify({ type: "hello", name: this.pendingName, resumeToken: this.resumeToken ?? undefined }));
+        socket.send(
+          JSON.stringify({
+            type: "hello",
+            name: this.pendingName,
+            version: PROTOCOL_VERSION,
+            resumeToken: this.resumeToken ?? undefined
+          })
+        );
         this.startPing();
         if (!settled) {
           settled = true;
@@ -142,7 +150,14 @@ export class OnlineClient {
       this.socket = socket;
       socket.addEventListener("open", () => {
         this.setState("online");
-        socket.send(JSON.stringify({ type: "hello", name: this.pendingName, resumeToken: this.resumeToken ?? undefined }));
+        socket.send(
+          JSON.stringify({
+            type: "hello",
+            name: this.pendingName,
+            version: PROTOCOL_VERSION,
+            resumeToken: this.resumeToken ?? undefined
+          })
+        );
         this.startPing();
       });
       socket.addEventListener("message", (event) => this.handleMessage(event.data));
@@ -227,6 +242,22 @@ export class OnlineClient {
       case "error":
         if (message.message === "That match is no longer available.") this.forgetResumeToken();
         this.emit("error", message.message);
+        break;
+      case "protocol-mismatch":
+        /*
+         * Reconnecting cannot close a version gap, so stop trying. A reload
+         * fetches the bundle the server is actually serving; anything else is
+         * the client hammering a server it can never satisfy.
+         */
+        this.closedByUser = true;
+        // The token is deliberately kept: after the reload the fresh bundle
+        // still holds the seat in the paused match, and dropping it here would
+        // guarantee the player loses one that was only ever a version away.
+        this.setState("offline");
+        this.emit(
+          "error",
+          `This client is out of date (v${message.clientVersion ?? "unknown"}); the server speaks v${message.serverVersion}. Reload the page.`
+        );
         break;
       case "pong":
         this.latency = performance.now() - this.lastPingSentAt;

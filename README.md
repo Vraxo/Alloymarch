@@ -121,8 +121,11 @@ npm run build          # typecheck + production bundle in dist/
 npm start              # production server: serves dist/ and /ws
 
 npm run typecheck      # browser + server TypeScript projects
-npm test               # vitest unit suite
+npm test               # vitest suite: simulation, server, UI
 npm run test:multiplayer  # real WebSocket end-to-end smoke test
+npm run test:browser      # the built bundle in headless Chromium
+npm run test:soak         # 15 simulated minutes of 2v2, invariant checks
+npm run mutate            # mutation score over a sample of src/game
 npm run test:architecture # layer/determinism guard
 npm run check          # architecture + typecheck + unit + multiplayer + build
 npm run test:coverage  # coverage report + the src/game threshold

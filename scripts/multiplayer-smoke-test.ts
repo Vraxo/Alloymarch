@@ -9,6 +9,7 @@
  */
 import WebSocket from "ws";
 import { startGameServer } from "../server/index";
+import { PROTOCOL_VERSION } from "../src/multiplayer/protocol";
 import type { ClientMessage, MatchStartInfo, ServerMessage } from "../src/multiplayer/protocol";
 import type { MatchSnapshot } from "../src/game/types";
 
@@ -93,8 +94,8 @@ async function main(): Promise<void> {
     await a.waitFor((message) => message.type === "welcome");
     await b.waitFor((message) => message.type === "welcome");
 
-    a.send({ type: "hello", name: "Havoc" });
-    b.send({ type: "hello", name: "Vesper" });
+    a.send({ type: "hello", name: "Havoc", version: PROTOCOL_VERSION });
+    b.send({ type: "hello", name: "Vesper", version: PROTOCOL_VERSION });
     a.send({ type: "find-match", fogMode: "bogus" } as unknown as ClientMessage);
     await a.waitFor((message) => message.type === "error" && message.message === "Unknown fog mode.");
     a.send({ type: "find-match" });
@@ -165,7 +166,7 @@ async function main(): Promise<void> {
     a.close();
     await b.waitFor<{ type: "opponent-left" } & ServerMessage>((message) => message.type === "opponent-left");
     const resumed = await connect(server.port, "Vanguard");
-    resumed.send({ type: "hello", name: "Vanguard", resumeToken: welcomeA.resumeToken });
+    resumed.send({ type: "hello", name: "Vanguard", version: PROTOCOL_VERSION, resumeToken: welcomeA.resumeToken });
     const resumedStart = await resumed.waitFor<{ type: "match-start" } & ServerMessage>((message) => message.type === "match-start");
     const resumedInfo = (resumedStart as { info: MatchStartInfo }).info;
     assert(resumedInfo.viewerPlayerId === infoA.viewerPlayerId, "reconnect restores the same seat");
@@ -186,7 +187,7 @@ async function main(): Promise<void> {
     /* ---------- private room ---------- */
     const host = await connect(server.port, "Hostile");
     await host.waitFor((message) => message.type === "welcome");
-    host.send({ type: "hello", name: "Hostile" });
+    host.send({ type: "hello", name: "Hostile", version: PROTOCOL_VERSION });
     host.send({ type: "create-room", fogMode: "basic" });
     const room = await host.waitFor<{ type: "room"; code: string; fogMode: string } & ServerMessage>((message) => message.type === "room");
     const code = (room as { code: string }).code;
@@ -195,7 +196,7 @@ async function main(): Promise<void> {
 
     const guest = await connect(server.port, "Guest");
     await guest.waitFor((message) => message.type === "welcome");
-    guest.send({ type: "hello", name: "Guest" });
+    guest.send({ type: "hello", name: "Guest", version: PROTOCOL_VERSION });
     guest.send({ type: "join-room", code });
     // The guest lands on the opposite team automatically.
     const joined = await host.waitFor<{ type: "room" } & ServerMessage>(
@@ -258,7 +259,7 @@ async function main(): Promise<void> {
     ]);
     for (const client of four) {
       await client.waitFor((message) => message.type === "welcome");
-      client.send({ type: "hello", name: client.name });
+      client.send({ type: "hello", name: client.name, version: PROTOCOL_VERSION });
       client.send({ type: "find-match", size: 4, mapId: "rusted-pass" });
     }
     const teamStart = await four[0].waitFor<{ type: "match-start" } & ServerMessage>((message) => message.type === "match-start", 8000);
@@ -277,7 +278,7 @@ async function main(): Promise<void> {
     /* ---------- practice vs AI ---------- */
     const solo = await connect(server.port, "Solo");
     await solo.waitFor((message) => message.type === "welcome");
-    solo.send({ type: "hello", name: "Solo" });
+    solo.send({ type: "hello", name: "Solo", version: PROTOCOL_VERSION });
     solo.send({ type: "find-match", practice: true, difficulty: "normal", fogMode: "none" });
     const practiceStart = await solo.waitFor<{ type: "match-start" } & ServerMessage>((message) => message.type === "match-start");
     const practiceInfo = (practiceStart as { info: MatchStartInfo }).info;
