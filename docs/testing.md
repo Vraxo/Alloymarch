@@ -263,6 +263,14 @@ replay sides carry the mutation.
 - **Benchmark harness** (`tests/tooling/benchHarness.test.ts`): fixtures are the size
   the documentation claims, which is what makes the benchmark numbers mean
   anything.
+- **Light count** (`tests/unit/blastLights.test.ts`,
+  `tests/dom/blastLightStability.test.ts`): three.js bakes the number of each
+  light type into every lit material's shader, so a light that appears with the
+  first explosion of a match makes the whole battlefield recompile. The tests
+  hold the set of light objects in a real `BattleScene` identical before,
+  during and after a blast, and assert that the blast still lights the ground —
+  otherwise "no recompiles" would be satisfied by a dark pool. Ran against the
+  old code, two of the three fail.
 
 ## The server
 
@@ -325,4 +333,8 @@ runner. Both the positive and negative case are now pinned to a test-owned clock
   suite** over a real socket. It is worth keeping for the end-to-end handshake,
   but the in-process tests are the ones that pin behaviour.
 - **Nothing asserts on the GPU.** Frame pacing is an in-app capture, not a test;
-  see `bench/browser/README.md`.
+  see `bench/browser/README.md`. A player found the one stall the suite could
+  not: the first units to kill each other froze the game for about a second,
+  because an explosion added a light to the scene and recompiled every lit
+  shader. The invariant is now pinned by counting lights, but nothing would
+  have caught a different one-second hitch.

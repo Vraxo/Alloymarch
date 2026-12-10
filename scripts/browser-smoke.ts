@@ -308,6 +308,67 @@ async function main(): Promise<void> {
     await page.locator(".pause-panel").waitFor({ state: "hidden", timeout: 5_000 });
     check(true, "resume closes it again");
 
+    /* ---- 6. the same battle, on a phone held sideways ---- */
+    // Everything above ran at 1600x900. A phone is 780x360 of CSS pixels, and
+    // that is where the HUD used to fall apart: a 244px minimap covering the
+    // tactical picture and a pause menu whose bottom actions were clipped off
+    // the screen. Resizing an already-running battle exercises exactly the
+    // relayout a rotation triggers, and skips the menu screens on the way.
+    await page.setViewportSize({ width: 780, height: 360 });
+    await page.waitForTimeout(600);
+
+    const phoneLayout = await page.evaluate(() => {
+      const rect = (selector: string) => {
+        const element = document.querySelector(selector);
+        if (!element) return null;
+        const box = element.getBoundingClientRect();
+        return { x: box.x, y: box.y, width: box.width, height: box.height, right: box.right, bottom: box.bottom };
+      };
+      return {
+        viewport: { width: window.innerWidth, height: window.innerHeight },
+        overflow: document.documentElement.scrollWidth - window.innerWidth,
+        minimap: rect(".minimap-wrap"),
+        menu: rect(".battle-menu-button"),
+        credits: rect(".credits-block")
+      };
+    });
+
+    check(phoneLayout.overflow <= 0, `the HUD fits a phone viewport (${phoneLayout.viewport.width}x${phoneLayout.viewport.height}, overflow ${phoneLayout.overflow}px)`);
+    const minimap = phoneLayout.minimap;
+    check(
+      minimap !== null && minimap.right <= phoneLayout.viewport.width + 0.5 && minimap.width <= 140 && minimap.width >= 60,
+      `the minimap stays in its corner and stays small (${minimap ? `${Math.round(minimap.width)}px, right edge ${Math.round(minimap.right)}` : "missing"})`
+    );
+    const menu = phoneLayout.menu;
+    check(menu !== null && menu.width >= 40 && menu.height >= 36, `the pause button is thumb-sized (${menu ? `${Math.round(menu.width)}x${Math.round(menu.height)}` : "missing"})`);
+    check(
+      phoneLayout.credits !== null && minimap !== null && phoneLayout.credits.right <= minimap.x + 1,
+      "the credit plate does not run under the minimap"
+    );
+
+    // The pause menu is the one overlay a player cannot do without: on a phone
+    // its actions used to start below the bottom of the screen with no scroll.
+    await page.locator(".battle-menu-button").click();
+    await page.locator(".pause-panel").waitFor({ timeout: 5_000 });
+    const pauseFit = await page.evaluate(() => {
+      const panel = document.querySelector(".pause-panel") as HTMLElement | null;
+      if (!panel) return null;
+      panel.scrollTop = panel.scrollHeight;
+      const box = panel.getBoundingClientRect();
+      const buttons = Array.from(panel.querySelectorAll(".pause-actions button")) as HTMLElement[];
+      const last = buttons[buttons.length - 1];
+      const lastBox = last ? last.getBoundingClientRect() : null;
+      return {
+        fits: box.top >= -1 && box.bottom <= window.innerHeight + 1,
+        lastInside: lastBox !== null && lastBox.top >= box.top - 1 && lastBox.bottom <= box.bottom + 1,
+        label: last?.textContent?.trim() ?? ""
+      };
+    });
+    check(pauseFit !== null && pauseFit.fits, "the pause menu fits a phone held sideways");
+    check(pauseFit !== null && pauseFit.lastInside, `the last pause action can be reached (${pauseFit?.label ?? "none"})`);
+    await page.locator(".pause-actions button", { hasText: /RESUME|RETURN TO BATTLE/ }).first().click();
+    await page.locator(".pause-panel").waitFor({ state: "hidden", timeout: 5_000 });
+
     // Non-fatal: warnings are reported so a noisy release is visible, but the
     // bar for failing is an error.
     for (const warning of warnings.slice(0, 5)) console.log(`  warn  ${warning}`);

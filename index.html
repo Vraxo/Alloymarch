@@ -2,7 +2,13 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <!-- `viewport-fit=cover` is what makes the HUD reach the corners of a
+         notched phone; the battle layout pads itself back out with
+         `env(safe-area-inset-*)` so nothing lands under the cutout. -->
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
     <meta name="theme-color" content="#0b0c0e" />
     <meta
       name="description"

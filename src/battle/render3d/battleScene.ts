@@ -18,6 +18,7 @@ import { buildingTileAnchor } from "../../game/placement";
 import { paletteForCommander } from "./models";
 import { createFogField, type FogField } from "./fogField";
 import { createBattleCamera, placeBattleCamera, resizeBattleCamera } from "./camera";
+import { BlastLightPool } from "./blastLights";
 import { resolveQuality, type QualitySettings, type QualityTier } from "../quality";
 import { createTerrain, type TerrainView } from "./terrain";
 import {
@@ -240,6 +241,13 @@ export class BattleScene {
   private pointerWorld: Vec2 | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private sunLight: THREE.DirectionalLight | null = null;
+  /**
+   * Explosion lights, resident for the whole battle. See `blastLights.ts`: the
+   * light *count* is baked into every lit shader, so a light that appears with
+   * the first blast of a match recompiles the entire scene and stalls a phone
+   * for about a second.
+   */
+  private readonly blastLights = new BlastLightPool(3);
   private disposed = false;
   /** Set when the GPU takes the context away; the frame loop must stop. */
   private contextLost = false;
@@ -337,6 +345,9 @@ export class BattleScene {
     const rim = new THREE.DirectionalLight(0x8fb0d4, 0.72);
     rim.position.set(800, 700, -900);
     this.scene.add(rim);
+    // The blast lights join the scene here, dark, so the light count never
+    // changes once the battle starts.
+    this.scene.add(this.blastLights.group);
     this.sunLight = sun;
 
     this.terrain = createTerrain(map);
@@ -1541,6 +1552,9 @@ export class BattleScene {
     for (const [id, visual] of this.effectVisuals) {
       const stillPresent = seen.has(id) && visual.age <= visual.ttl;
       if (stillPresent) continue;
+      // Hand the blast's light back dark; it stays in the scene, because
+      // removing it would change the light count and recompile everything.
+      this.blastLights.release(visual.blast?.light);
       this.effectLayer.remove(visual.object);
       disposeGroup(visual.object, true);
       this.effectVisuals.delete(id);
@@ -1666,10 +1680,11 @@ export class BattleScene {
         group.add(ring);
 
         // Dynamic light: the flash actually illuminates nearby hulls and the
-        // ground for a beat. Cheap, because it dies with the effect.
-        const light = new THREE.PointLight(0xffa457, 3.2, radius * 7, 2);
-        light.position.y = radius * 0.4;
-        group.add(light);
+        // ground for a beat. It comes from the resident pool rather than being
+        // created here, because a new light in the scene recompiles every lit
+        // material in the battle (a ~1 s stall on a phone, exactly when the
+        // first units trade kills).
+        const light = this.blastLights.acquire(effect.x, effect.y, radius);
 
         return {
           object: group,
@@ -2154,6 +2169,9 @@ export class BattleScene {
     this.projectiles.clear();
     for (const visual of this.effectVisuals.values()) disposeGroup(visual.object, true);
     this.effectVisuals.clear();
+    // Whatever was burning when the match ended must not keep lighting the
+    // next one.
+    this.blastLights.clear();
     for (const wreck of this.wrecks.values()) {
       this.effectLayer.remove(wreck.object);
       disposeGroup(wreck.object, true);
@@ -2194,6 +2212,9 @@ export class BattleScene {
     this.projectiles.clear();
     for (const visual of this.effectVisuals.values()) disposeGroup(visual.object, true);
     this.effectVisuals.clear();
+    // Whatever was burning when the match ended must not keep lighting the
+    // next one.
+    this.blastLights.clear();
     for (const wreck of this.wrecks.values()) {
       this.effectLayer.remove(wreck.object);
       disposeGroup(wreck.object, true);
