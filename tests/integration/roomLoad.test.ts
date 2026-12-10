@@ -3,7 +3,7 @@ import { MatchServer } from "../../server/multiplayer/matchServer";
 import type { Client } from "../../server/core/types";
 import { PROTOCOL_VERSION } from "../../src/multiplayer/protocol";
 import type { ClientMessage, ServerMessage } from "../../src/multiplayer/protocol";
-import type { MatchSnapshot } from "../../src/game/types";
+import type { MatchSnapshot, Vec2 } from "../../src/game/types";
 
 /**
  * Many rooms, one server.
@@ -187,11 +187,15 @@ describe("several rooms under one server", () => {
     const loud = openDuel(server, 1);
     expect(loud.host.playerId).toBe(quiet.host.playerId);
 
+    // Both rooms were dealt the same seed, so their opening snapshots describe
+    // the same match. Taken before any tick, while both are still at tick 0:
+    // comparing them one slice later compares two clocks, not two rooms.
+    expect(fingerprint(snapshotOf(loud.host)!)).toBe(fingerprint(snapshotOf(quiet.host)!));
+
     for (let tick = 0; tick < 4; tick += 1) advance();
 
     const quietBefore = snapshotOf(quiet.host)!;
     const loudBefore = snapshotOf(loud.host)!;
-    expect(fingerprint(loudBefore)).toBe(fingerprint(quietBefore));
 
     // Order one commander's units somewhere else, in the *loud* room only.
     const mover = loudBefore.entities.find((entity) => entity.category === "unit" && entity.ownerId === loud.host.playerId);
@@ -208,17 +212,41 @@ describe("several rooms under one server", () => {
       }
     } as ClientMessage);
 
-    for (let tick = 0; tick < 6; tick += 1) advance();
+    // Wait until the room has actually stepped past the command's tick. A step
+    // is 333 ms and a slice is 100 ms, so "one slice" is neither one step nor
+    // the same number of steps in two rooms built milliseconds apart; asserting
+    // on that is asserting on the clock.
+    let stepped = loudBefore.tick;
+    for (let guard = 0; guard < 20 && stepped <= loudBefore.tick; guard += 1) {
+      advance();
+      stepped = snapshotOf(loud.host)!.tick;
+    }
+    expect(stepped).toBeGreaterThan(loudBefore.tick);
 
     const quietAfter = snapshotOf(quiet.host)!;
     const loudAfter = snapshotOf(loud.host)!;
-    expect(loudAfter.tick).toBe(quietAfter.tick);
-    expect(fingerprint(loudAfter)).not.toBe(fingerprint(quietAfter));
+    // The two rooms may sit one step apart, and that is the server handing out
+    // slices fairly, not a fault.
+    expect(Math.abs(loudAfter.tick - quietAfter.tick)).toBeLessThanOrEqual(1);
+
+    // The order crossed into exactly one room, and the evidence is the goal
+    // rather than a position: positions depend on how many steps each room has
+    // taken, a goal is set by the command itself.
+    const loudUnit = loudAfter.entities.find((entity) => entity.id === mover!.id);
+    const quietUnit = quietAfter.entities.find((entity) => entity.id === mover!.id);
+    expect(loudUnit).toBeDefined();
+    expect(quietUnit).toBeDefined();
+    const target = { x: 300, y: 300 };
+    const offset = (goal: Vec2 | null | undefined): number =>
+      goal ? Math.hypot(goal.x - target.x, goal.y - target.y) : Number.POSITIVE_INFINITY;
+    // The command was worth issuing: the unit was not already headed there.
+    expect(offset(mover!.order?.goal)).toBeGreaterThan(40);
+    expect(offset(loudUnit!.order?.goal)).toBeLessThan(40);
+    // The twin, running the same bot from the same seed, never saw the order.
+    expect(offset(quietUnit!.order?.goal)).toBeGreaterThan(40);
 
     // And the quiet room is still exactly the quiet room: its units are where
     // its own simulation put them, not where the other room's order would.
-    const quietUnit = quietAfter.entities.find((entity) => entity.id === mover!.id);
-    expect(quietUnit).toBeDefined();
     expect(quietUnit!.x).not.toBe(300);
   });
 
