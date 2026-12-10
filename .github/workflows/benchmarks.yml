@@ -1,16 +1,43 @@
 name: Benchmarks
 
-# Informational only: this workflow is dispatched by hand and never gates a pull
-# request. See bench/README.md for why a wall-clock number is not a pass/fail.
+# Informational: nothing here gates a pull request. Two kinds of measurement,
+# because they answer different questions:
+#
+#   cpu      — vitest bench in Node. Deterministic fixtures, comparable ratios.
+#   browser  — the real game in headless Chromium, recording frame times. The
+#              only way to measure a frame without a human at a keyboard.
+#
+# Neither fails on a slow number. A benchmark that fails on wall-clock time is a
+# flaky test, and on shared CI runners the noise is larger than most regressions.
 on:
   workflow_dispatch:
+    inputs:
+      seconds:
+        description: "Seconds per capture phase"
+        required: false
+        default: "6"
+      browser:
+        description: "Also run the headless frame capture"
+        type: boolean
+        required: false
+        default: true
+  # Opt-in per pull request with the `bench` label.
+  pull_request:
+    types: [labeled]
+    branches: [main]
 
 permissions:
   contents: read
 
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  benchmark:
-    name: "Benchmarks (informational)"
+  cpu:
+    name: "CPU benchmarks"
+    # A labelled pull request should only start this when the label is `bench`.
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'bench'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -21,8 +48,46 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run bench:json
+      - name: Summarise
+        run: node scripts/bench-summary.mjs bench-results/bench.json --kind cpu >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: bench-results
-          path: bench-results/bench.json
+          name: bench-cpu
+          path: |
+            bench-results/bench.json
+            bench-results/summary.md
           retention-days: 30
+
+  browser:
+    name: "Frame capture (headless Chromium)"
+    if: |
+      (github.event_name == 'workflow_dispatch' && inputs.browser) ||
+      (github.event_name == 'pull_request' && github.event.label.name == 'bench')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - run: npm run build
+      - name: Capture
+        run: node scripts/browser-capture.mjs --seconds "${{ inputs.seconds || '6' }}"
+      - name: Summarise
+        if: always()
+        run: node scripts/bench-summary.mjs bench-results/frame-capture.json --kind browser >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-browser
+          path: |
+            bench-results/frame-capture.json
+            bench-results/capture-console.log
+            bench-results/capture-failure.png
+            bench-results/summary.md
+          retention-days: 30
+          if-no-files-found: warn
