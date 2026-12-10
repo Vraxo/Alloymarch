@@ -1,0 +1,28 @@
+name: Benchmarks
+
+# Informational only: this workflow is dispatched by hand and never gates a pull
+# request. See bench/README.md for why a wall-clock number is not a pass/fail.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    name: "Benchmarks (informational)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run bench:json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-results
+          path: bench-results/bench.json
+          retention-days: 30

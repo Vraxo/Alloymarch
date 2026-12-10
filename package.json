@@ -21,6 +21,8 @@
     "test:watch": "vitest",
     "test:multiplayer": "tsx scripts/multiplayer-smoke-test.ts",
     "test:architecture": "node scripts/check-architecture.mjs",
+    "bench": "vitest bench --run",
+    "bench:json": "vitest bench --run --outputJson=bench-results/bench.json",
     "check": "npm run test:architecture && npm run typecheck && npm run test && npm run test:multiplayer && npm run build"
   },
   "dependencies": {
