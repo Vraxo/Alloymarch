@@ -167,6 +167,27 @@ describe("battle HUD on a phone", () => {
   });
 });
 
+describe("menu screens on a short viewport", () => {
+  // A phone held sideways is shorter than the title screen's content. The
+  // screens clip, so before this the bottom half of the menu was unreachable
+  // rather than merely off-screen.
+  const short = mediaBodies("max-height: 620px");
+
+  it("scrolls a menu screen instead of cutting it off", () => {
+    expect(short.length).toBe(1);
+    const screen = rules(short[0], ".screen")[0];
+    expect(declare(screen, "overflow-y")).toBe("auto");
+    expect(declare(screen, "overflow-x")).toBe("hidden");
+  });
+
+  it("starts the hero at the top so the scroll can reach it", () => {
+    // `align-items: center` inside a scroll container hides the overflow above
+    // the scroll origin, which is the part holding the title.
+    const main = rules(short[0], ".home-main")[0];
+    expect(declare(main, "align-items")).toBe("flex-start");
+  });
+});
+
 describe("mobile page setup", () => {
   it("lets the HUD reach the corners of a notched screen", () => {
     expect(html).toContain("viewport-fit=cover");

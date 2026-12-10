@@ -4377,6 +4377,30 @@ select.text-input {
   }
 }
 
+/* ==========================================================================
+   Menu screens on a short viewport
+   A phone held sideways is 360-400 CSS pixels tall, and the title screen is
+   taller than that: a CLI-scale hero title, four action cards and a footer.
+   The screens are flex columns with `overflow: hidden`, so what did not fit was
+   not shrunk, it was gone. The battle screen is not a `.screen` and keeps its
+   own layout.
+   ========================================================================== */
+
+@media (max-height: 620px) {
+  .screen {
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+  }
+
+  /* Centring a child taller than its box inside a scroll container pushes half
+     of it above the scroll origin, where scrolling cannot reach it. Start at
+     the top instead and let the screen scroll. */
+  .home-main {
+    align-items: flex-start;
+  }
+}
+
 /* A phone held upright has no room for the two-column bar at all. */
 @media (max-width: 560px) {
   .command-panel {

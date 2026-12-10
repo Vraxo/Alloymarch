@@ -382,6 +382,60 @@ async function main(): Promise<void> {
     await page.locator(".pause-actions button", { hasText: /RESUME|RETURN TO BATTLE/ }).first().click();
     await page.locator(".pause-panel").waitFor({ state: "hidden", timeout: 5_000 });
 
+    /* ---- 7. a phone can reach the battlefield at all ---- */
+    /*
+     * A fresh page in a phone-shaped, touch-emulating context: 780x360 of CSS
+     * pixels with `(pointer: coarse)` matching, which is the branch the resize
+     * above could not reach. The title screen is taller than that, and it used
+     * to be clipped rather than scrolled, so the question is not whether the
+     * menu looks tidy — it is whether a phone player can press anything.
+     */
+    const phonePage = await browser.newPage({
+      viewport: { width: 780, height: 360 },
+      hasTouch: true,
+      isMobile: true,
+      deviceScaleFactor: 2
+    });
+    phonePage.on("pageerror", (error) => errors.push(String(error)));
+    phonePage.on("console", (message) => {
+      if (message.type() === "error") errors.push(message.text());
+    });
+    await phonePage.goto(origin, { waitUntil: "load" });
+    await phonePage.waitForSelector(".hero-title", { timeout: 15_000 });
+
+    const home = await phonePage.evaluate(() => {
+      const title = document.querySelector(".hero-title")?.getBoundingClientRect();
+      const cards = Array.from(document.querySelectorAll(".home-actions button"));
+      const first = cards[0]?.getBoundingClientRect();
+      return {
+        viewport: { width: window.innerWidth, height: window.innerHeight },
+        title: title ? { top: title.top, bottom: title.bottom } : null,
+        first: first ? { top: first.top, bottom: first.bottom, height: first.height } : null,
+        cards: cards.length,
+        coarse: window.matchMedia("(pointer: coarse)").matches
+      };
+    });
+
+    check(home.coarse, "the phone context reports a coarse pointer");
+    check(
+      home.first !== null && home.first.height >= 44 && home.first.top >= -1 && home.first.bottom <= home.viewport.height + 1,
+      `the first action is on-screen and thumb-sized (${home.first ? `${Math.round(home.first.height)}px` : "missing"})`
+    );
+    check(home.cards >= 3, `the title screen still offers its actions (${home.cards})`);
+
+    // The rest of the list has to be *reachable*, not merely present: scroll
+    // the menu to the bottom and the last action must come into view.
+    const lastReachable = await phonePage.evaluate(() => {
+      const screen = document.querySelector(".screen");
+      if (!screen) return false;
+      screen.scrollTop = screen.scrollHeight;
+      const cards = Array.from(document.querySelectorAll(".home-actions button"));
+      const last = cards[cards.length - 1]?.getBoundingClientRect();
+      return last ? last.top >= -1 && last.bottom <= window.innerHeight + 1 : false;
+    });
+    check(lastReachable, "the last action can be scrolled into reach on a phone");
+    await phonePage.close();
+
     // Non-fatal: warnings are reported so a noisy release is visible, but the
     // bar for failing is an error.
     for (const warning of warnings.slice(0, 5)) console.log(`  warn  ${warning}`);
