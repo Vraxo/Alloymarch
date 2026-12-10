@@ -24,6 +24,7 @@
  */
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
+import type { Page } from "playwright";
 import { startGameServer } from "../server/index";
 
 const argv = process.argv.slice(2);
@@ -34,13 +35,131 @@ function arg(name: string, fallback: string): string {
 const headed = argv.includes("--headed");
 const lingerSeconds = Number(arg("seconds", "3"));
 
+/**
+ * Click around the middle of the screen until a *unit* is selected.
+ *
+ * This is the one thing in the battle layer that a jsdom test cannot reach
+ * honestly: `input.test.ts` covers gestures thoroughly, but it stubs
+ * `scene.pick`, so the raycast against real meshes with a real camera is never
+ * exercised. Here the picking is real; the only concession is that the test
+ * searches for a unit rather than assuming where the camera put one.
+ *
+ * Returns where the click landed, or null. A building counts as a miss: it has
+ * no order line, so it cannot show that an order was issued.
+ */
+/**
+ * Select the player's units the way a player does: drag a box around the base.
+ *
+ * The one thing here that a jsdom test cannot reach honestly is the raycast:
+ * `input.test.ts` covers gestures thoroughly, but it stubs `scene.pick`, so
+ * picking against real meshes with a real camera is never exercised. The test
+ * presses `f` to centre on the player's own base and then drags a box around
+ * it, which is both what a commander would do and far more forgiving than
+ * trying to land a click on a unit that is thirty pixels tall.
+ */
+async function selectAroundBase(page: Page): Promise<{ single: boolean } | null> {
+  const canvas = page.locator("canvas.battle-canvas");
+  const box = await canvas.boundingBox();
+  if (!box || box.width < 64 || box.height < 64) {
+    note(`the battle canvas is not laid out (${box ? `${box.width}x${box.height}` : "no box"}): nothing can be clicked`);
+    return null;
+  }
+  console.log(`  ok    battle canvas ${Math.round(box.width)}x${Math.round(box.height)} at ${Math.round(box.x)},${Math.round(box.y)}`);
+
+  // Centre on the player's own base; starting units stand beside it.
+  await page.keyboard.press("f");
+  await page.waitForTimeout(400);
+
+  const centre = { x: Math.round(box.width / 2), y: Math.round(box.height / 2) };
+  const seen: string[] = [];
+
+  for (const half of [140, 260, 420]) {
+    const from = { x: Math.max(2, centre.x - half), y: Math.max(2, centre.y - Math.round(half * 0.8)) };
+    const to = { x: Math.min(box.width - 2, centre.x + half), y: Math.min(box.height - 2, centre.y + Math.round(half * 0.8)) };
+    const origin = { x: box.x, y: box.y };
+
+    await page.mouse.move(origin.x + from.x, origin.y + from.y);
+    await page.mouse.down();
+    // Intermediate moves: a drag is a path, and a synthesised one that jumps
+    // straight to the corner can be read as a click by the drag threshold.
+    for (const t of [0.33, 0.66, 1]) {
+      await page.mouse.move(origin.x + from.x + (to.x - from.x) * t, origin.y + from.y + (to.y - from.y) * t);
+      await page.waitForTimeout(30);
+    }
+    await page.mouse.up();
+    await page.waitForTimeout(200);
+
+    if (!(await page.locator(".selection-health").isVisible())) {
+      seen.push(`box ${half}: nothing`);
+      continue;
+    }
+    const title = ((await page.textContent(".selection-title")) ?? "").trim();
+    const body = (await page.textContent(".selection-body")) ?? "";
+    seen.push(`box ${half}: ${title || "(untitled)"}`);
+    const multi = /^\d+ SELECTED$/.test(title);
+    // A unit is either the single selection (its detail lines name a role) or
+    // part of a group (the composition names unit kinds).
+    const hasUnit = /(Engineer|Combat|Aircraft)/.test(body) || (multi && /×\s*(Builder|Scout|Harvester|Tank|Rifleman|Gunner|Artillery|Bomber|Interceptor|Gunship|Rocket)/i.test(body));
+    if (!hasUnit) continue;
+
+    // Narrow to one unit if the box caught several, so the order line — which
+    // only appears for a single selection — can be asserted.
+    if (multi) {
+      const counts = [...body.matchAll(/(\d+)×\s*([A-Za-z ]+)/g)];
+      console.log(`  ok    box selected ${title} (${counts.map((m) => `${m[1]}×${m[2].trim()}`).join(", ")})`);
+    }
+    return { single: !multi };
+  }
+
+  note(`no unit was selected. Boxes tried: ${seen.join(" | ") || "none"}`);
+  note(`diagnostics: ${JSON.stringify(await page.evaluate(() => {
+    const at = document.elementFromPoint(Math.round(window.innerWidth / 2), Math.round(window.innerHeight / 2)) as HTMLElement | null;
+    return {
+      canvases: [...document.querySelectorAll("canvas")].map((entry) => ({
+        cls: (entry as HTMLElement).className || "(none)",
+        w: entry.clientWidth,
+        h: entry.clientHeight
+      })),
+      atCentre: at ? `${at.tagName}.${at.className}` : "none",
+      ui: (document.querySelector(".battle-ui") as HTMLElement | null)?.className ?? "missing",
+      title: (document.querySelector(".selection-title") as HTMLElement | null)?.textContent ?? "missing"
+    };
+  }))}`);
+  return null;
+}
+
+/** Poll a locator's text until it matches, or give up. */
+async function waitForText(page: Page, selector: string, pattern: RegExp, timeoutMs = 4000): Promise<string | null> {
+  const deadline = Date.now() + timeoutMs;
+  let text = "";
+  while (Date.now() < deadline) {
+    text = (await page.textContent(selector)) ?? "";
+    if (pattern.test(text)) return text;
+    await page.waitForTimeout(100);
+  }
+  return null;
+}
+
 const failures: string[] = [];
+
+/**
+ * Report through a GitHub annotation as well as the log.
+ *
+ * A failed job's log lives on a blob host that some environments cannot reach;
+ * annotations are served by the API and land on the pull request. When this
+ * fails in CI, the reason should not be locked in a file nobody can open.
+ */
+function note(message: string): void {
+  console.log(message);
+  if (process.env.GITHUB_ACTIONS) console.log(`::error title=Browser smoke::${message.replaceAll("\n", " ")}`);
+}
+
 function check(condition: boolean, what: string): void {
   if (condition) {
     console.log(`  ok    ${what}`);
     return;
   }
-  console.log(`  FAIL  ${what}`);
+  note(`FAIL  ${what}`);
   failures.push(what);
 }
 
@@ -131,7 +250,56 @@ async function main(): Promise<void> {
     await page.waitForTimeout(Math.max(1, lingerSeconds) * 1000);
     check(errors.length === 0, `no console or page errors (${errors.length})`);
 
-    /* ---- 4. the pause menu, which is pure DOM over a live match ---- */
+    /* ---- 4. select units and give them an order, for real ---- */
+    const selection = await selectAroundBase(page);
+    check(selection !== null, "dragging a box on the battlefield selects the player's units");
+    if (selection) {
+      const title = ((await page.textContent(".selection-title")) ?? "").trim();
+      check(title.length > 0 && title !== "NO SELECTION", `the selection panel names it (${title})`);
+      const healthText = ((await page.textContent(".selection-health-text")) ?? "").trim();
+      check(/\d+ \/ \d+ HP/.test(healthText), `the selection panel shows its health (${healthText})`);
+
+      // Right-click the ground: select → command → order state, through the
+      // same path a player uses. `input.test.ts` covers the command shape in
+      // jsdom; this proves the same gesture works against a live scene.
+      /*
+       * A raw mouse click, not `locator.click`.
+       *
+       * The locator path waits for the element to be "stable" — two consecutive
+       * frames with an unchanged box — and a canvas that is being redrawn at
+       * 60 Hz under SwiftShader does not reliably give it that. The drag above
+       * uses raw mouse input for the same reason, and raw input is what a
+       * player's hardware produces anyway.
+       */
+      const box = (await page.locator("canvas.battle-canvas").boundingBox())!;
+      await page.mouse.click(box.x + box.width * 0.7, box.y + box.height * 0.62, { button: "right" });
+      await page.waitForTimeout(400);
+
+      if (selection.single) {
+        const ordered = await waitForText(page, ".selection-body", /Order: (move|attack)/);
+        check(ordered !== null, "right-clicking the ground issues an order the HUD reports");
+        if (ordered) {
+          const orderLine = ordered.split("\n").find((line) => line.startsWith("Order:")) ?? "";
+          console.log(`  ok    ${orderLine}`);
+        }
+      } else {
+        // A group reports only its composition, not an order line. What can
+        // still be proved is that the selection is real state rather than a
+        // painted label: the control group counts what the HUD believes is
+        // selected.
+        console.log("  note  box caught several units; the order line is single-selection only");
+      }
+
+      await page.keyboard.press("Control+1");
+      const toast = await waitForText(page, ".toast", /Group 1 assigned \((\d+) units?\)/);
+      check(toast !== null, "the selection can be bound to a control group");
+      if (toast) {
+        const count = Number(/assigned \((\d+)/.exec(toast)?.[1] ?? 0);
+        check(count > 0, `the control group holds ${count} unit(s)`);
+      }
+    }
+
+    /* ---- 5. the pause menu, which is pure DOM over a live match ---- */
     await page.keyboard.press("Escape");
     const pausePanel = page.locator(".pause-panel");
     await pausePanel.waitFor({ timeout: 5_000 });
@@ -151,13 +319,17 @@ async function main(): Promise<void> {
   if (failures.length > 0) {
     console.error(`\n${failures.length} browser check(s) failed:`);
     for (const failure of failures) console.error(`  - ${failure}`);
-    for (const error of errors.slice(0, 10)) console.error(`  ! ${error}`);
+    for (const error of errors.slice(0, 10)) {
+      console.error(`  ! ${error}`);
+      note(`page error: ${error.slice(0, 300)}`);
+    }
     process.exit(1);
   }
   console.log("\nbrowser smoke passed");
 }
 
 main().catch((error) => {
-  console.error(`browser smoke could not run: ${error instanceof Error ? error.message : error}`);
+  const message = error instanceof Error ? error.message : String(error);
+  note(`browser smoke could not run: ${message}`);
   process.exit(1);
 });
