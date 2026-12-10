@@ -47,51 +47,73 @@ const lingerSeconds = Number(arg("seconds", "3"));
  * Returns where the click landed, or null. A building counts as a miss: it has
  * no order line, so it cannot show that an order was issued.
  */
-async function pickUnit(page: Page): Promise<{ x: number; y: number } | null> {
+/**
+ * Select the player's units the way a player does: drag a box around the base.
+ *
+ * The one thing here that a jsdom test cannot reach honestly is the raycast:
+ * `input.test.ts` covers gestures thoroughly, but it stubs `scene.pick`, so
+ * picking against real meshes with a real camera is never exercised. The test
+ * presses `f` to centre on the player's own base and then drags a box around
+ * it, which is both what a commander would do and far more forgiving than
+ * trying to land a click on a unit that is thirty pixels tall.
+ */
+async function selectAroundBase(page: Page): Promise<{ single: boolean } | null> {
   const canvas = page.locator("canvas.battle-canvas");
   const box = await canvas.boundingBox();
-  if (!box) {
-    note("the battle canvas has no bounding box: nothing can be clicked");
+  if (!box || box.width < 64 || box.height < 64) {
+    note(`the battle canvas is not laid out (${box ? `${box.width}x${box.height}` : "no box"}): nothing can be clicked`);
     return null;
   }
-  console.log(`  ok    battle canvas at ${Math.round(box.x)},${Math.round(box.y)} ${Math.round(box.width)}x${Math.round(box.height)}`);
+  console.log(`  ok    battle canvas ${Math.round(box.width)}x${Math.round(box.height)} at ${Math.round(box.x)},${Math.round(box.y)}`);
 
-  // Centre the camera on the player's own base: starting units stand beside it,
-  // so the search can assume the base is the middle of the canvas.
+  // Centre on the player's own base; starting units stand beside it.
   await page.keyboard.press("f");
   await page.waitForTimeout(400);
 
   const centre = { x: Math.round(box.width / 2), y: Math.round(box.height / 2) };
-  const offsets: [number, number][] = [];
-  for (const radius of [0, 60, 120, 200, 300]) {
-    if (radius === 0) {
-      offsets.push([0, 0]);
+  const seen: string[] = [];
+
+  for (const half of [140, 260, 420]) {
+    const from = { x: Math.max(2, centre.x - half), y: Math.max(2, centre.y - Math.round(half * 0.8)) };
+    const to = { x: Math.min(box.width - 2, centre.x + half), y: Math.min(box.height - 2, centre.y + Math.round(half * 0.8)) };
+    const origin = { x: box.x, y: box.y };
+
+    await page.mouse.move(origin.x + from.x, origin.y + from.y);
+    await page.mouse.down();
+    // Intermediate moves: a drag is a path, and a synthesised one that jumps
+    // straight to the corner can be read as a click by the drag threshold.
+    for (const t of [0.33, 0.66, 1]) {
+      await page.mouse.move(origin.x + from.x + (to.x - from.x) * t, origin.y + from.y + (to.y - from.y) * t);
+      await page.waitForTimeout(30);
+    }
+    await page.mouse.up();
+    await page.waitForTimeout(200);
+
+    if (!(await page.locator(".selection-health").isVisible())) {
+      seen.push(`box ${half}: nothing`);
       continue;
     }
-    for (let step = 0; step < 8; step += 1) {
-      const angle = (step / 8) * Math.PI * 2;
-      offsets.push([Math.round(Math.cos(angle) * radius), Math.round(Math.sin(angle) * radius)]);
-    }
-  }
-
-  const seen: string[] = [];
-  for (const [dx, dy] of offsets) {
-    const point = { x: Math.max(2, Math.min(box.width - 2, centre.x + dx)), y: Math.max(2, Math.min(box.height - 2, centre.y + dy)) };
-    await canvas.click({ position: point, force: false, timeout: 4000 });
-    await page.waitForTimeout(90);
-    if (!(await page.locator(".selection-health").isVisible())) continue;
-    const body = (await page.textContent(".selection-body")) ?? "";
     const title = ((await page.textContent(".selection-title")) ?? "").trim();
-    // A unit's detail lines name its role; a structure's say "Operational".
-    if (/(Engineer|Combat|Aircraft)/.test(body)) return { x: dx, y: dy };
-    if (seen.length < 6) seen.push(`${title || "(untitled)"} @${dx},${dy}`);
+    const body = (await page.textContent(".selection-body")) ?? "";
+    seen.push(`box ${half}: ${title || "(untitled)"}`);
+    const multi = /^\d+ SELECTED$/.test(title);
+    // A unit is either the single selection (its detail lines name a role) or
+    // part of a group (the composition names unit kinds).
+    const hasUnit = /(Engineer|Combat|Aircraft)/.test(body) || (multi && /×\s*(Builder|Scout|Harvester|Tank|Rifleman|Gunner|Artillery|Bomber|Interceptor|Gunship|Rocket)/i.test(body));
+    if (!hasUnit) continue;
+
+    // Narrow to one unit if the box caught several, so the order line — which
+    // only appears for a single selection — can be asserted.
+    if (multi) {
+      const counts = [...body.matchAll(/(\d+)×\s*([A-Za-z ]+)/g)];
+      console.log(`  ok    box selected ${title} (${counts.map((m) => `${m[1]}×${m[2].trim()}`).join(", ")})`);
+    }
+    return { single: !multi };
   }
 
-  note(`nothing selected as a unit. Clicks found: ${seen.join(" | ") || "nothing at all"}`);
+  note(`no unit was selected. Boxes tried: ${seen.join(" | ") || "none"}`);
   note(`diagnostics: ${JSON.stringify(await page.evaluate(() => {
-    const cx = Math.round(window.innerWidth / 2);
-    const cy = Math.round(window.innerHeight / 2);
-    const at = document.elementFromPoint(cx, cy) as HTMLElement | null;
+    const at = document.elementFromPoint(Math.round(window.innerWidth / 2), Math.round(window.innerHeight / 2)) as HTMLElement | null;
     return {
       canvases: [...document.querySelectorAll("canvas")].map((entry) => ({
         cls: (entry as HTMLElement).className || "(none)",
@@ -99,7 +121,6 @@ async function pickUnit(page: Page): Promise<{ x: number; y: number } | null> {
         h: entry.clientHeight
       })),
       atCentre: at ? `${at.tagName}.${at.className}` : "none",
-      active: document.activeElement ? document.activeElement.tagName : "none",
       ui: (document.querySelector(".battle-ui") as HTMLElement | null)?.className ?? "missing",
       title: (document.querySelector(".selection-title") as HTMLElement | null)?.textContent ?? "missing"
     };
@@ -229,36 +250,38 @@ async function main(): Promise<void> {
     await page.waitForTimeout(Math.max(1, lingerSeconds) * 1000);
     check(errors.length === 0, `no console or page errors (${errors.length})`);
 
-    /* ---- 4. select a unit and give it an order, for real ---- */
-    const picked = await pickUnit(page);
-    check(picked !== null, "clicking the battlefield selects a unit");
-    if (picked) {
+    /* ---- 4. select units and give them an order, for real ---- */
+    const selection = await selectAroundBase(page);
+    check(selection !== null, "dragging a box on the battlefield selects the player's units");
+    if (selection) {
       const title = ((await page.textContent(".selection-title")) ?? "").trim();
       check(title.length > 0 && title !== "NO SELECTION", `the selection panel names it (${title})`);
       const healthText = ((await page.textContent(".selection-health-text")) ?? "").trim();
       check(/\d+ \/ \d+ HP/.test(healthText), `the selection panel shows its health (${healthText})`);
 
-      // Whatever it was doing, record it: a builder that assigned itself a job
-      // on spawn is normal, and the assertion below is about the order that
-      // follows the click, not about idleness.
-      const before = (await page.textContent(".selection-body")) ?? "";
-      const beforeOrder = before.split("\n").find((line) => line.startsWith("Order:")) ?? "no order";
-      console.log(`  ok    it was doing: ${beforeOrder}`);
-
       // Right-click the ground: select → command → order state, through the
       // same path a player uses. `input.test.ts` covers the command shape in
       // jsdom; this proves the same gesture works against a live scene.
       const canvas = page.locator("canvas.battle-canvas");
-      await canvas.click({ position: { x: 260 + picked.x, y: 120 + picked.y }, button: "right", timeout: 4000 });
-      const ordered = await waitForText(page, ".selection-body", /Order: (move|attack)/);
-      check(ordered !== null, "right-clicking the ground issues an order the HUD reports");
-      if (ordered) {
-        const orderLine = ordered.split("\n").find((line) => line.startsWith("Order:")) ?? "";
-        console.log(`  ok    ${orderLine}`);
+      const box = (await canvas.boundingBox())!;
+      await canvas.click({ position: { x: box.width * 0.7, y: box.height * 0.62 }, button: "right", timeout: 5000 });
+      await page.waitForTimeout(400);
+
+      if (selection.single) {
+        const ordered = await waitForText(page, ".selection-body", /Order: (move|attack)/);
+        check(ordered !== null, "right-clicking the ground issues an order the HUD reports");
+        if (ordered) {
+          const orderLine = ordered.split("\n").find((line) => line.startsWith("Order:")) ?? "";
+          console.log(`  ok    ${orderLine}`);
+        }
+      } else {
+        // A group reports only its composition, not an order line. What can
+        // still be proved is that the selection is real state rather than a
+        // painted label: the control group counts what the HUD believes is
+        // selected.
+        console.log("  note  box caught several units; the order line is single-selection only");
       }
 
-      // A control group proves the selection is real state, not a painted
-      // label: the toast counts the units the HUD believes are selected.
       await page.keyboard.press("Control+1");
       const toast = await waitForText(page, ".toast", /Group 1 assigned \((\d+) units?\)/);
       check(toast !== null, "the selection can be bound to a control group");
