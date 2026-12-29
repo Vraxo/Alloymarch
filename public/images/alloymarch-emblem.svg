@@ -1,6 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="-.5 -.5 768 768">
   <defs>
         <radialGradient
+      id="upper-left-shading"
       cx="280"
       cy="184.674"
       r="102.494"
@@ -26,6 +27,7 @@
       />
     </radialGradient>
         <radialGradient
+      id="upper-right-shading"
       cx="691.781"
       cy="286.719"
       r="664.766"
@@ -50,6 +52,7 @@
       />
     </radialGradient>
         <radialGradient
+      id="lower-right-shading"
       cx="564"
       cy="551.35"
       r="130.495"
