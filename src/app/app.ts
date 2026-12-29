@@ -12,15 +12,18 @@ import { OnlineClient, type ConnectionState } from "../multiplayer/onlineClient"
 import type { LobbyPlayerInfo, RoomInfo } from "../multiplayer/protocol";
 import type { MatchStartInfo } from "../multiplayer/protocol";
 import { clear, el } from "./dom";
-import { uiIcon, type UiIconKey } from "./uiIcons";
+import { iconButton, uiIcon, type UiIconKey } from "./uiIcons";
 import { mapPreviewMarkup } from "./mapPreview";
 import { AttractMode } from "./attractMode";
 import { attractSession } from "./attractSession";
 import { readRuntimeConfig, type BuildEnvironment, type RuntimeConfig } from "./runtimeConfig";
 import { MenuMusic, UiAudio, type UiSound } from "./uiAudio";
-import { loadAudioSettings, saveAudioSettings, type AudioSettings } from "../audio/audioSettings";
+import { AudioPreferences } from "../audio/audioSettings";
 import { loadMouseScheme, mouseButtonLabels, saveMouseScheme } from "./controlSettings";
+import { isEdgeScrollEnabled, PREF_KEYS, readText, setEdgeScrollEnabled, writeText } from "./preferences";
+import { iconLabel, toggleRow, volumeRow } from "./settingsControls";
 import { DIFFICULTIES } from "./difficulties";
+import { botNameFor, DEFAULT_BOT_DIFFICULTY } from "../game/difficulty";
 import {
   createDeploymentBoard,
   deploymentProblem,
@@ -45,7 +48,6 @@ import { BUILDABLE_BUILDINGS, BUILDING_DEFINITIONS } from "../content/buildings"
 
 type ScreenName = "home" | "skirmish" | "lobby" | "manual" | "settings" | "battle";
 
-const PLAYER_KEY = "alloymarch.callsign";
 /** Longest username the lobby and match server accept. */
 const USERNAME_LIMIT = 18;
 
@@ -135,7 +137,8 @@ export class App {
   private manualDemo: ManualDemo | null = null;
   private readonly uiAudio: UiAudio;
   private readonly menuMusic: MenuMusic;
-  private audioSettings: AudioSettings;
+  /** Stored audio state, pushed to both menu channels whenever it changes. */
+  private readonly audioPreferences: AudioPreferences;
   private online: OnlineClient | null = null;
   private onlineUnsubscribe: (() => void) | null = null;
   private lobbyUnsubscribe: (() => void) | null = null;
@@ -150,28 +153,30 @@ export class App {
   constructor(root: HTMLElement) {
     this.root = root;
     this.root.classList.add("app-root");
-    this.callsign = window.localStorage.getItem(PLAYER_KEY) ?? "Commander";
-    this.audioSettings = loadAudioSettings();
-    this.uiAudio = new UiAudio(this.audioSettings.sfxMuted, this.audioSettings.sfxVolume);
-    this.menuMusic = new MenuMusic(this.audioSettings.musicMuted, this.audioSettings.musicVolume);
+    this.callsign = readText(PREF_KEYS.callsign) ?? "Commander";
+    this.audioPreferences = new AudioPreferences();
+    const stored = this.audioPreferences.current;
+    this.uiAudio = new UiAudio(stored.sfxMuted, stored.sfxVolume);
+    this.menuMusic = new MenuMusic(stored.musicMuted, stored.musicVolume);
+    this.audioPreferences.track({ sfx: this.uiAudio, music: this.menuMusic });
     this.runtime = readRuntimeConfig(
       (globalThis as { __ALLOYMARCH_ENV__?: BuildEnvironment }).__ALLOYMARCH_ENV__
     );
     this.root.addEventListener("pointerdown", this.handleUiPress);
   }
 
+  /**
+   * Re-read the stored audio state.
+   *
+   * A battle writes its own settings, so the menu refreshes before every click
+   * sound it plays; `reload` pushes whatever it finds to both channels.
+   */
   private syncAudioSettings(): void {
-    this.audioSettings = loadAudioSettings();
-    this.uiAudio.setMuted(this.audioSettings.sfxMuted);
-    this.uiAudio.setVolume(this.audioSettings.sfxVolume);
-    this.menuMusic.setMuted(this.audioSettings.musicMuted);
-    this.menuMusic.setVolume(this.audioSettings.musicVolume);
+    this.audioPreferences.reload();
   }
 
-  private updateAudioSettings(update: Partial<AudioSettings>): void {
-    this.audioSettings = { ...this.audioSettings, ...update };
-    saveAudioSettings(this.audioSettings);
-    this.syncAudioSettings();
+  private updateAudioSettings(update: Parameters<AudioPreferences["update"]>[0]): void {
+    this.audioPreferences.update(update);
   }
 
   private handleUiPress = (event: PointerEvent): void => {
@@ -273,67 +278,6 @@ export class App {
     screen.appendChild(main);
   }
 
-  private toggleRow(icon: UiIconKey, label: string, initial: boolean, onChange: (value: boolean) => void): HTMLElement {
-    const row = el("div", "toggle-row");
-    row.append(iconLabel("toggle-label with-icon", icon, label));
-    const toggle = el("button", `toggle${initial ? " on" : ""}`);
-    toggle.type = "button";
-    toggle.setAttribute("aria-pressed", String(initial));
-    toggle.addEventListener("click", () => {
-      const next = !toggle.classList.contains("on");
-      toggle.classList.toggle("on", next);
-      toggle.setAttribute("aria-pressed", String(next));
-      onChange(next);
-    });
-    row.appendChild(toggle);
-    return row;
-  }
-
-  private volumeRow(
-    icon: UiIconKey,
-    label: string,
-    muted: boolean,
-    volume: number,
-    onMuted: (value: boolean) => void,
-    onVolume: (value: number) => void
-  ): HTMLElement {
-    const row = el("div", "volume-row");
-    const head = el("div", "volume-head");
-    const toggle = el("button", `toggle${muted ? "" : " on"}`);
-    toggle.type = "button";
-    toggle.setAttribute("aria-pressed", String(!muted));
-    toggle.setAttribute("aria-label", `${label} on or off`);
-    toggle.addEventListener("click", () => {
-      const next = !toggle.classList.contains("on");
-      toggle.classList.toggle("on", next);
-      toggle.setAttribute("aria-pressed", String(next));
-      onMuted(!next);
-    });
-    head.append(iconLabel("toggle-label with-icon", icon, label), toggle);
-
-    const sliderLine = el("div", "volume-slider-line");
-    const slider = el("input", "volume-slider");
-    slider.type = "range";
-    slider.min = "0";
-    slider.max = "100";
-    slider.step = "1";
-    slider.value = String(Math.round(volume * 100));
-    slider.setAttribute("aria-label", `${label} volume`);
-    const output = el("output", "volume-output", `${slider.value}%`);
-    const paint = (): void => {
-      slider.style.setProperty("--fill", `${slider.value}%`);
-      output.textContent = `${slider.value}%`;
-    };
-    paint();
-    slider.addEventListener("input", () => {
-      paint();
-      onVolume(Number(slider.value) / 100);
-    });
-    sliderLine.append(slider, output);
-    row.append(head, sliderLine);
-    return row;
-  }
-
   showSettings(): void {
     const screen = this.mountScreen("settings");
     screen.appendChild(this.pageHeader("SETTINGS", "Commander preferences", () => this.showHome()));
@@ -347,35 +291,27 @@ export class App {
 
     const rows = el("div", "settings-rows");
     rows.append(
-      this.volumeRow(
-        "audio",
-        "SFX",
-        this.audioSettings.sfxMuted,
-        this.audioSettings.sfxVolume,
-        (muted) => this.updateAudioSettings({ sfxMuted: muted }),
-        (volume) => this.updateAudioSettings({ sfxVolume: volume })
-      ),
-      this.volumeRow(
-        "music",
-        "Music",
-        this.audioSettings.musicMuted,
-        this.audioSettings.musicVolume,
-        (muted) => this.updateAudioSettings({ musicMuted: muted }),
-        (volume) => this.updateAudioSettings({ musicVolume: volume })
-      ),
-      this.toggleRow(
-        "edge-scroll",
-        "Edge scroll",
-        window.localStorage.getItem("alloymarch.edgeScroll") === "on",
-        (value) => {
-          window.localStorage.setItem("alloymarch.edgeScroll", value ? "on" : "off");
-        }
-      ),
-      this.toggleRow(
-        "crosshair",
+      volumeRow("settings", "SFX", {
+        icon: "audio",
+        muted: this.audioPreferences.current.sfxMuted,
+        volume: this.audioPreferences.current.sfxVolume,
+        onMuted: (muted) => this.updateAudioSettings({ sfxMuted: muted }),
+        onVolume: (volume) => this.updateAudioSettings({ sfxVolume: volume })
+      }),
+      volumeRow("settings", "Music", {
+        icon: "music",
+        muted: this.audioPreferences.current.musicMuted,
+        volume: this.audioPreferences.current.musicVolume,
+        onMuted: (muted) => this.updateAudioSettings({ musicMuted: muted }),
+        onVolume: (volume) => this.updateAudioSettings({ musicVolume: volume })
+      }),
+      toggleRow("settings", "Edge scroll", isEdgeScrollEnabled(), setEdgeScrollEnabled, "edge-scroll"),
+      toggleRow(
+        "settings",
         "Left-click orders (right selects)",
         loadMouseScheme() === "left-orders",
-        (value) => saveMouseScheme(value ? "left-orders" : "right-orders")
+        (value) => saveMouseScheme(value ? "left-orders" : "right-orders"),
+        "crosshair"
       )
     );
     panel.appendChild(rows);
@@ -450,14 +386,14 @@ export class App {
     const screen = this.mountScreen("skirmish");
     const state = {
       mapId: MAP_PRESETS[0].id,
-      difficulty: "normal" as BotDifficulty,
+      difficulty: DEFAULT_BOT_DIFFICULTY,
       credits: 3500,
       fogMode: DEFAULT_FOG_MODE as FogMode,
       callsign: this.callsign,
       /** Seats keyed by deployment slot, so a pad can be moved without losing order. */
       seats: new Map<number, DeploymentSeat>([
         [0, { slot: 0, name: this.callsign, team: 0, kind: "player" }],
-        [1, { slot: 1, name: "Marshal AI", team: 1, kind: "bot" }]
+        [1, { slot: 1, name: botNameFor(DEFAULT_BOT_DIFFICULTY), team: 1, kind: "bot" }]
       ])
     };
     // The human's own pad, which is also the camera's opening position.
@@ -635,7 +571,7 @@ export class App {
     const deployNote = el("p", "deploy-note", "");
     const deploy = iconButton("primary-button wide deploy", "skirmish", "DEPLOY FORCES", () => {
       this.callsign = (state.callsign || "Commander").slice(0, 18);
-      window.localStorage.setItem(PLAYER_KEY, this.callsign);
+      writeText(PREF_KEYS.callsign, this.callsign);
       const seed = seedInput.value.trim() === "" ? randomSeed() : Number(seedInput.value) >>> 0;
       // A one-sided deployment would be a solo game, so it is refused here and
       // explained on the board's own summary line rather than a stray toast.
@@ -789,7 +725,7 @@ export class App {
       }
       nameCount.textContent = `${clean.trim().length}/${USERNAME_LIMIT}`;
       this.callsign = clean.trim() || "Commander";
-      window.localStorage.setItem(PLAYER_KEY, this.callsign);
+      writeText(PREF_KEYS.callsign, this.callsign);
     };
     nameInput.addEventListener("input", () => commit(false));
     // Trailing spaces are only tidied once the commander leaves the field, so
@@ -1107,7 +1043,7 @@ export class App {
   private async ensureOnline(name: string): Promise<OnlineClient | null> {
     const cleanName = sanitizeUsername(name || this.callsign || "Commander").trim() || "Commander";
     this.callsign = cleanName;
-    window.localStorage.setItem(PLAYER_KEY, cleanName);
+    writeText(PREF_KEYS.callsign, cleanName);
     const existing = this.online;
     if (existing) {
       const state: ConnectionState = existing.connectionState;
@@ -1560,25 +1496,6 @@ function actionCard(variant: string, icon: UiIconKey, title: string, onClick: ()
   card.append(uiIcon(icon, "action-icon"), text, el("span", "action-chevron", "›"));
   card.addEventListener("click", onClick);
   return card;
-}
-
-/** Display name for an AI commander of a given rank. */
-function botNameFor(difficulty: BotDifficulty): string {
-  return difficulty === "easy" ? "Recruit AI" : difficulty === "hard" ? "Veteran AI" : "Marshal AI";
-}
-
-function iconButton(className: string, icon: UiIconKey, label: string, onClick: () => void): HTMLButtonElement {
-  const node = el("button", `${className} has-icon`);
-  node.type = "button";
-  node.append(uiIcon(icon, "btn-icon"), el("span", "btn-label", label));
-  node.addEventListener("click", onClick);
-  return node;
-}
-
-function iconLabel(className: string, icon: UiIconKey, text: string): HTMLSpanElement {
-  const node = el("span", `${className} has-icon`);
-  node.append(uiIcon(icon, "label-icon"), el("span", "label-text", text));
-  return node;
 }
 
 function labelForConnection(state: ConnectionState): string {

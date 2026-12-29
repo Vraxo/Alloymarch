@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { clamp, clamp01, damp, lerpAngle } from "../../engine/math";
 import { buildingDefinition, buildingLevel } from "../../content/buildings";
 import { unitDefinition } from "../../content/units";
 import type {
@@ -515,7 +516,7 @@ export class BattleScene {
   }
 
   zoomBy(factor: number, maxZoom = 2.2): void {
-    this.cameraZoom = Math.min(maxZoom, Math.max(0.42, this.cameraZoom * factor));
+    this.cameraZoom = clamp(this.cameraZoom * factor, 0.42, maxZoom);
     const target = this.clampCameraTarget(this.targetPoint);
     this.target.x = target.x;
     this.target.z = target.y;
@@ -875,7 +876,7 @@ export class BattleScene {
       pulse.ringMaterial.opacity = Math.pow(1 - progress, 1.6) * 1;
       pulse.disc.scale.setScalar(2 + ease * 12);
       pulse.discMaterial.opacity = Math.pow(1 - progress, 2.4) * 0.3;
-      const trailProgress = Math.max(0, Math.min(1, (pulse.age - 0.09) / pulse.ttl));
+      const trailProgress = clamp01((pulse.age - 0.09) / pulse.ttl);
       const trailEase = 1 - Math.pow(1 - trailProgress, 4);
       pulse.trail.scale.setScalar(5 + trailEase * 30);
       pulse.trailMaterial.opacity = pulse.age < 0.09 ? 0 : Math.pow(1 - trailProgress, 1.6) * 0.8;
@@ -1088,7 +1089,7 @@ export class BattleScene {
     visual.targetFacing = aim;
     const previousX = visual.x;
     const previousY = visual.y;
-    const smoothing = 1 - Math.exp(-dt * (this.team === entity.team ? 18 : 10));
+    const smoothing = damp(dt, this.team === entity.team ? 18 : 10);
     visual.x += (visual.targetX - visual.x) * smoothing;
     visual.y += (visual.targetY - visual.y) * smoothing;
     // Ground hulls are rendered from their *travel*, never from simulation
@@ -1100,8 +1101,8 @@ export class BattleScene {
     const travel = Math.hypot(travelX, travelY);
     const air = entity.category === "unit" && unitDefinition(entity.kind).domain === "air";
     // Aircraft are always nose-first, so they do follow their heading.
-    if (air) visual.facing = lerpAngle(visual.facing, entity.facing, 1 - Math.exp(-dt * 12));
-    visual.aim = lerpAngle(visual.aim, aim, 1 - Math.exp(-dt * 16));
+    if (air) visual.facing = lerpAngle(visual.facing, entity.facing, damp(dt, 12));
+    visual.aim = lerpAngle(visual.aim, aim, damp(dt, 16));
     // Two thresholds, not one. Above `HULL_TRAVEL` the chassis follows where it is
     // actually going. Below it the hull is slow enough that the travel vector is
     // mostly float noise, and driving the chassis from that reads as a vehicle
@@ -1110,9 +1111,9 @@ export class BattleScene {
     // pointed.
     if (travel > HULL_TRAVEL) {
       const desiredHull = Math.atan2(travelY, travelX);
-      visual.hullFacing = lerpAngle(visual.hullFacing, desiredHull, 1 - Math.exp(-dt * 14));
+      visual.hullFacing = lerpAngle(visual.hullFacing, desiredHull, damp(dt, 14));
     } else if (travel > HULL_CRAWL && !air) {
-      visual.hullFacing = lerpAngle(visual.hullFacing, entity.facing, 1 - Math.exp(-dt * 8));
+      visual.hullFacing = lerpAngle(visual.hullFacing, entity.facing, damp(dt, 8));
     }
 
     const building: BuildingState | null = entity.category === "building" ? entity : null;
@@ -1139,7 +1140,7 @@ export class BattleScene {
       const scans =
         entity.kind === "turret" || entity.kind === "aa-turret" || entity.kind === "laser-defense";
       const idle = scans && entity.cooldown <= 0.05;
-      visual.scanBlend = Math.max(0, Math.min(1, visual.scanBlend + (idle ? dt * 0.5 : -dt * 5)));
+      visual.scanBlend = clamp01(visual.scanBlend + (idle ? dt * 0.5 : -dt * 5));
       const scan = scans
         ? (Math.sin(this.elapsed * 0.42 + entity.id * 1.7) * 0.38 +
             Math.sin(this.elapsed * 0.17 + entity.id * 0.9) * 0.16) *
@@ -2318,12 +2319,6 @@ function createPlacementGrid(map: MatchMap): THREE.Group {
   return group;
 }
 
-function lerpAngle(from: number, to: number, t: number): number {
-  let difference = ((to - from + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
-  if (Math.abs(difference) < 0.0001) return to;
-  return from + difference * t;
-}
-
 /** The radius a structure actually works in: gun, interceptor or repair aura. */
 function buildingActionRadius(entity: BuildingState): number {
   const level = buildingLevel(entity.kind, entity.level);
@@ -2457,7 +2452,7 @@ function animateBlast(
   fireMaterial.emissiveIntensity = 1.15 * (1 - ballT) ** 1.2;
 
   // Soot: lags behind the fire, drifts up and outward, then fades.
-  const smokeT = Math.min(1, Math.max(0, (t - 0.06) / 0.9));
+  const smokeT = clamp01((t - 0.06) / 0.9);
   for (const puff of blast.smoke) {
     const travel = puff.userData.travel as { x: number; z: number };
     puff.scale.setScalar(radius * (0.16 + smokeT * 0.42));

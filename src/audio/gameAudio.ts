@@ -1,3 +1,4 @@
+import { clamp01 } from "../engine/math";
 import type { Effect, SimEvent } from "../game/types";
 
 /**
@@ -40,7 +41,7 @@ export class GameAudio {
   }
 
   setVolume(volume: number): void {
-    this.volume = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 1));
+    this.volume = clamp01(Number.isFinite(volume) ? volume : 1);
     this.applyMasterGain();
     if (this.volume <= 0) this.stopAmbient();
     else this.startAmbient();

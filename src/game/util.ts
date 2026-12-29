@@ -1,10 +1,17 @@
 import type { MatchMap, Vec2 } from "./types";
+import { clamp } from "../engine/math";
 
-export function clamp(value: number, min: number, max: number): number {
-  return Math.min(Math.max(value, min), max);
-}
-
-/** Keep a point inside the map rectangle, leaving room for an entity radius. */
+/**
+ * Keep a point inside the map rectangle, leaving room for an entity radius.
+ *
+ * Returns `null` when the point was already legal, so callers can skip the
+ * write instead of re-assigning the same numbers.
+ *
+ * @param map the match map whose playable interior (inside the rock rim) counts.
+ * @param x world x of the candidate point.
+ * @param y world y of the candidate point.
+ * @param radius entity radius to keep clear of the rim.
+ */
 export function clampPointToMap(map: MatchMap, x: number, y: number, radius: number): Vec2 | null {
   const minX = map.tileSize + radius;
   const maxX = map.width * map.tileSize - map.tileSize - radius;
@@ -14,20 +21,4 @@ export function clampPointToMap(map: MatchMap, x: number, y: number, radius: num
   const clampedY = clamp(y, minY, maxY);
   if (clampedX === x && clampedY === y) return null;
   return { x: clampedX, y: clampedY };
-}
-
-export function approachZero(value: number, amount: number): number {
-  if (value > 0) return Math.max(0, value - amount);
-  return Math.min(0, value + amount);
-}
-
-export function formatCredits(value: number): string {
-  return Math.floor(value).toLocaleString("en-US");
-}
-
-export function formatClock(seconds: number): string {
-  const total = Math.max(0, Math.floor(seconds));
-  const minutes = Math.floor(total / 60);
-  const rest = total % 60;
-  return `${minutes}:${rest.toString().padStart(2, "0")}`;
 }

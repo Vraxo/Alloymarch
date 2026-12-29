@@ -5,7 +5,7 @@ import type { BuildingLevel, Command, CommandResult, EntityState, MatchState, Pl
 import { setUnitGoal, stopUnit } from "./movement";
 import { createBuildingEntity } from "./structures";
 import { assignBuilderJob, builderQueueFull, clearBuilderQueue, isBuilderWorking } from "./builderJobs";
-import { clamp } from "./util";
+import { clamp, directionOf, spreadAngle } from "../engine/math";
 import { validatePlacement } from "./placement";
 import { isPlannedStructure } from "./construction";
 
@@ -56,10 +56,10 @@ export function formationOffsets(count: number, spacing: number): Vec2[] {
   while (offsets.length < count) {
     const total = ring * 8;
     for (let index = 0; index < total && offsets.length < count; index += 1) {
-      const angle = (index / total) * Math.PI * 2;
+      const unit = directionOf(spreadAngle(index, total));
       offsets.push({
-        x: Math.cos(angle) * ring * spacing,
-        y: Math.sin(angle) * ring * spacing
+        x: unit.x * ring * spacing,
+        y: unit.y * ring * spacing
       });
     }
     ring += 1;

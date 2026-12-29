@@ -56,6 +56,29 @@ const TIERS: Record<QualityTier, Omit<QualitySettings, "tier" | "pixelRatio"> & 
 };
 
 /**
+ * Whether a WebGL2 context can be created at all.
+ *
+ * Two screens probed this with their own copy of the same seven lines. The probe
+ * is not obvious: `getContext` returns `null` on a blocked or unsupported
+ * context rather than throwing, but a driver that runs out of GPU memory *throws*,
+ * and both have to be treated as "no battlefield for you". The context is released
+ * immediately, because browsers cap live contexts at around sixteen and a leaked
+ * probe would then starve the real renderer.
+ */
+export function webglAvailable(): boolean {
+  if (typeof document === "undefined") return false;
+  try {
+    const probe = document.createElement("canvas");
+    const context = probe.getContext("webgl2");
+    if (!context) return false;
+    context.getExtension("WEBGL_lose_context")?.loseContext();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Whether this device should be treated as a phone/tablet. Touch support alone
  * is not enough — laptops have touchscreens — so a coarse primary pointer plus
  * a small viewport is the combination that actually predicts a weak GPU.

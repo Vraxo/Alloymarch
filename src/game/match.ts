@@ -1,4 +1,5 @@
 import { buildingDefinition } from "../content/buildings";
+import { directionOf, spreadAngle } from "../engine/math";
 import { applyCommand } from "./commands";
 import { compactEntities, createSimContext } from "./context";
 import { MAX_MATCH_SECONDS, SIM_DT, STARTING_CREDITS } from "./constants";
@@ -134,10 +135,12 @@ function basePosition(map: MatchMap, team: TeamId, indexOnTeam: number, spawnSlo
   if (spawnSlot !== undefined && map.spawns[spawnSlot]) return map.spawns[spawnSlot];
   const spawn = map.spawns[team] ?? map.spawns[0];
   if (indexOnTeam === 0) return spawn;
-  const angle = (indexOnTeam / 4) * Math.PI * 2;
+  // Four pads, spaced evenly round the spawn. `directionOf` keeps the unit
+  // vector in one place rather than re-deriving cos/sin of a manual turn.
+  const offset = directionOf(spreadAngle(indexOnTeam, 4));
   return {
-    x: spawn.x + Math.cos(angle) * 420,
-    y: spawn.y + Math.sin(angle) * 420
+    x: spawn.x + offset.x * 420,
+    y: spawn.y + offset.y * 420
   };
 }
 
@@ -201,11 +204,13 @@ function placeStartingUnits(state: MatchState, nav: NavGrid, context: ReturnType
     );
     if (!commandCenter) continue;
     STARTING_UNITS.forEach((kind, index) => {
-      const angle = (index / STARTING_UNITS.length) * Math.PI * 2 + (player.team === 1 ? Math.PI : 0);
+      const offset = directionOf(
+        spreadAngle(index, STARTING_UNITS.length, player.team === 1 ? Math.PI : 0)
+      );
       const distance = commandCenter.radius + 150;
       const desired = {
-        x: commandCenter.x + Math.cos(angle) * distance,
-        y: commandCenter.y + Math.sin(angle) * distance
+        x: commandCenter.x + offset.x * distance,
+        y: commandCenter.y + offset.y * distance
       };
       const tile = {
         x: Math.min(state.map.width - 3, Math.max(2, Math.floor(desired.x / state.map.tileSize))),

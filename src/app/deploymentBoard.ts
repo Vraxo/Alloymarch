@@ -1,7 +1,8 @@
 import type { BotDifficulty, TeamId } from "../game/types";
 import { DIFFICULTIES } from "./difficulties";
 import { ALIGNMENT_ORDER, commanderColor, commanderNumber, opposingTeam, teamName } from "./commanderColors";
-import { uiIcon, type UiIconKey } from "./uiIcons";
+import { iconButton, type UiIconKey } from "./uiIcons";
+import { el } from "./dom";
 
 /**
  * Deployment table.
@@ -68,7 +69,7 @@ function orderedSeats(seats: DeploymentSeat[]): DeploymentSeat[] {
 export const DEPLOYMENT_PADS = 4;
 
 export function createDeploymentBoard(adapter: DeploymentAdapter): HTMLElement {
-  const wrap = document.createElement("div");
+  const wrap = el("div");
   wrap.className = "deploy-table-wrap";
   let difficulty: BotDifficulty = "normal";
 
@@ -79,19 +80,19 @@ export function createDeploymentBoard(adapter: DeploymentAdapter): HTMLElement {
     render();
   };
 
-  const table = document.createElement("div");
+  const table = el("div");
   table.className = "deploy-table";
   table.setAttribute("role", "table");
   table.setAttribute("aria-label", "Commanders and deployment");
 
-  const summary = document.createElement("p");
+  const summary = el("p");
   summary.className = "deploy-summary";
 
-  const footer = document.createElement("div");
+  const footer = el("div");
   footer.className = "deploy-footer";
 
   const header = (): HTMLElement => {
-    const row = document.createElement("div");
+    const row = el("div");
     row.className = "deploy-row deploy-head";
     row.setAttribute("role", "row");
     for (const [label, className] of [
@@ -101,7 +102,7 @@ export function createDeploymentBoard(adapter: DeploymentAdapter): HTMLElement {
       ["SPAWN", "deploy-cell-slot"],
       ["", "deploy-cell-actions"]
     ] as const) {
-      const cell = document.createElement("span");
+      const cell = el("span");
       cell.className = className;
       cell.setAttribute("role", "columnheader");
       cell.textContent = label;
@@ -116,7 +117,7 @@ export function createDeploymentBoard(adapter: DeploymentAdapter): HTMLElement {
     table.replaceChildren(header());
 
     if (seats.length === 0) {
-      const empty = document.createElement("p");
+      const empty = el("p");
       empty.className = "deploy-empty";
       empty.textContent = "No commanders yet. Add an AI to open the deployment.";
       table.appendChild(empty);
@@ -124,7 +125,7 @@ export function createDeploymentBoard(adapter: DeploymentAdapter): HTMLElement {
 
     for (const seat of seats) {
       const color = commanderColor(seat.slot);
-      const row = document.createElement("div");
+      const row = el("div");
       row.className = `deploy-row kind-${seat.kind}`;
       row.setAttribute("role", "row");
       row.dataset.slot = String(seat.slot);
@@ -132,7 +133,7 @@ export function createDeploymentBoard(adapter: DeploymentAdapter): HTMLElement {
 
       // The number is painted in that commander's colour, which is the same
       // colour their army wears on the battlefield.
-      const number = document.createElement("span");
+      const number = el("span");
       number.className = "deploy-cell-number deploy-number";
       number.setAttribute("role", "cell");
       number.style.setProperty("--commander-color", color.css);
@@ -140,7 +141,7 @@ export function createDeploymentBoard(adapter: DeploymentAdapter): HTMLElement {
       number.textContent = String(padNumber(seat.slot));
       number.title = `${color.name} — spawn ${padNumber(seat.slot)}`;
 
-      const name = document.createElement("span");
+      const name = el("span");
       name.className = "deploy-cell-name";
       name.setAttribute("role", "cell");
       name.append(document.createTextNode(seat.name));
@@ -148,17 +149,17 @@ export function createDeploymentBoard(adapter: DeploymentAdapter): HTMLElement {
       if (seat.kind === "remote") name.append(badge("HUMAN", "deploy-badge"));
       if (seat.kind === "bot") name.append(badge("AI", "deploy-badge is-ai"));
 
-      const team = document.createElement("span");
+      const team = el("span");
       team.className = "deploy-cell-team";
       team.setAttribute("role", "cell");
       if (adapter.canEditSeat(seat)) {
         // A select rather than a button: it names both choices and stays a
         // single tap on touch.
-        const select = document.createElement("select");
+        const select = el("select");
         select.className = "deploy-select deploy-team-select";
         select.setAttribute("aria-label", `Allegiance for ${seat.name}`);
         for (const value of ALIGNMENT_ORDER) {
-          const option = document.createElement("option");
+          const option = el("option");
           option.value = String(value);
           option.textContent = teamName(value);
           if (value === seat.team) option.selected = true;
@@ -173,15 +174,15 @@ export function createDeploymentBoard(adapter: DeploymentAdapter): HTMLElement {
         team.append(teamName(seat.team));
       }
 
-      const slot = document.createElement("span");
+      const slot = el("span");
       slot.className = "deploy-cell-slot";
       slot.setAttribute("role", "cell");
       if (adapter.canEditSeat(seat)) {
-        const select = document.createElement("select");
+        const select = el("select");
         select.className = "deploy-select deploy-slot-select";
         select.setAttribute("aria-label", `Spawn point for ${seat.name}`);
         for (let index = 0; index < DEPLOYMENT_PADS; index += 1) {
-          const option = document.createElement("option");
+          const option = el("option");
           option.value = String(index);
           // Occupied pads are still listed but flagged, so the choice is explicit.
           const holder = seats.find((entry) => entry.slot === index && entry !== seat);
@@ -197,7 +198,7 @@ export function createDeploymentBoard(adapter: DeploymentAdapter): HTMLElement {
         slot.textContent = String(padNumber(seat.slot));
       }
 
-      const actions = document.createElement("span");
+      const actions = el("span");
       actions.className = "deploy-cell-actions";
       actions.setAttribute("role", "cell");
       if (seat.kind !== "player" && adapter.canTakeSlot(seat.slot) === false && adapter.canAddBot()) {
@@ -221,11 +222,11 @@ export function createDeploymentBoard(adapter: DeploymentAdapter): HTMLElement {
     footer.replaceChildren();
     const free = adapter.freeSlots();
     if (adapter.canAddBot() && free.length > 0) {
-      const difficultySelect = document.createElement("select");
+      const difficultySelect = el("select");
       difficultySelect.className = "deploy-select deploy-difficulty";
       difficultySelect.setAttribute("aria-label", "AI difficulty");
       for (const entry of DIFFICULTIES) {
-        const option = document.createElement("option");
+        const option = el("option");
         option.value = entry.id;
         option.textContent = entry.name;
         if (entry.id === difficulty) option.selected = true;
@@ -307,28 +308,14 @@ export function nextTeam(seats: DeploymentSeat[]): TeamId {
 export { opposingTeam };
 
 function badge(text: string, className: string): HTMLElement {
-  const node = document.createElement("span");
-  node.className = className;
-  node.textContent = text;
-  return node;
+  return el("span", className, text);
 }
 
+/** A glyph-only control: the name lives in `title` and `aria-label`. */
 function iconOnly(icon: UiIconKey, label: string, onClick: () => void): HTMLButtonElement {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "ghost-button deploy-icon-button";
-  button.title = label;
-  button.setAttribute("aria-label", label);
-  button.append(uiIcon(icon, "btn-icon"));
-  button.addEventListener("click", onClick);
-  return button;
+  return iconButton("ghost-button", icon, label, onClick, { modifier: "deploy-icon-button", labelled: false });
 }
 
 function actionButton(className: string, icon: UiIconKey, label: string, onClick: () => void): HTMLButtonElement {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = `${className} deploy-action`;
-  button.append(uiIcon(icon, "btn-icon"), Object.assign(document.createElement("span"), { className: "btn-label", textContent: label }));
-  button.addEventListener("click", onClick);
-  return button;
+  return iconButton(className, icon, label, onClick, { modifier: "deploy-action" });
 }

@@ -4,14 +4,17 @@ import type { FrameTick } from "../perf/frameCapture";
 import { validateCommand } from "../game/commands";
 import { validatePlacement } from "../game/placement";
 import { SIM_DT } from "../game/constants";
+import { StepClock } from "../engine/stepClock";
+import { seatIncomeMultiplier } from "../game/difficulty";
 import type { FogMode } from "../game/fog";
 import { createMatch, stepMatch, type Match } from "../game/match";
 import { createSnapshot } from "../game/snapshot";
-import type { BuildingKind, Command, MatchMap, MatchResult, MatchSnapshot, SimEvent, TeamId } from "../game/types";
+import type { BuildingKind, BotDifficulty, Command, MatchMap, MatchResult, MatchSnapshot, SimEvent, TeamId } from "../game/types";
 import type { MatchStartInfo } from "../multiplayer/protocol";
 import type { OnlineClient } from "../multiplayer/onlineClient";
 import { GameAudio } from "../audio/gameAudio";
-import { loadAudioSettings, saveAudioSettings } from "../audio/audioSettings";
+import { AudioPreferences, type AudioSettings } from "../audio/audioSettings";
+import { isEdgeScrollEnabled } from "../app/preferences";
 import { BattleHud } from "./hud";
 import { toggleFullscreen } from "../app/fullscreen";
 import { BattleInput } from "./input";
@@ -30,7 +33,7 @@ export interface LocalRosterEntry {
   /** Deployment slot on the map, 0-3. */
   spawnSlot: number;
   isBot: boolean;
-  difficulty?: "easy" | "normal" | "hard";
+  difficulty?: BotDifficulty;
 }
 
 export interface LocalBattleConfig {
@@ -39,7 +42,7 @@ export interface LocalBattleConfig {
   mapId: string;
   playerName: string;
   opponentName: string;
-  difficulty: "easy" | "normal" | "hard";
+  difficulty: BotDifficulty;
   startingCredits?: number;
   /** Per-match fog setting chosen in the skirmish setup. */
   fogMode?: FogMode;
@@ -73,7 +76,8 @@ export class BattleController {
   private readonly hud: BattleHud;
   private readonly input: BattleInput;
   private readonly audio = new GameAudio();
-  private audioSettings = loadAudioSettings();
+  /** Stored audio state; the battle only drives the sfx channel. */
+  private readonly audioPreferences = new AudioPreferences();
   private readonly selection = new Set<number>();
   private readonly localBots: BotController[] = [];
   private readonly localMatch: Match | null;
@@ -82,9 +86,17 @@ export class BattleController {
   private paused = false;
   private menuOpen = false;
   private resultsShown = false;
-  private lastFrame = 0;
-  private accumulator = 0;
   private frameHandle = 0;
+  /**
+   * Step banking for the local match. Two steps of debt is the most a frame may
+   * carry: beyond that the device is simply too slow, and replaying the backlog
+   * would only make the next frame worse.
+   */
+  private readonly clock = new StepClock({
+    stepSeconds: SIM_DT,
+    backlogAfterDrain: 2,
+    maxFrameSeconds: 0.08
+  });
   private stopped = false;
   private pendingEvents: SimEvent[] = [];
   private maxEffectIdSeen = 0;
@@ -97,6 +109,10 @@ export class BattleController {
     this.host = host;
     this.config = config;
     this.callbacks = callbacks;
+    // Register the sound channel with the preference store before anything can
+    // change it, so a mute toggled from the pause menu reaches the mixer even if
+    // it happens before the first frame.
+    this.audioPreferences.track({ sfx: this.audio });
 
     const session = resolveSession(config);
     this.localMatch = session.match;
@@ -119,7 +135,7 @@ export class BattleController {
       onTogglePause: () => this.togglePause(),
       onToggleFullscreen: () => this.toggleFullscreen(),
       onControlSettingsChanged: () => this.syncControlSettings(),
-      getAudioSettings: () => this.audioSettings,
+      getAudioSettings: () => this.audioPreferences.current,
       setAudioSettings: (settings) => this.updateAudioSettings(settings)
     });
 
@@ -134,7 +150,7 @@ export class BattleController {
       setPlacement: (kind) => this.setPlacement(kind),
       issue: (command) => this.issue(command),
       isOnline: config.mode === "online",
-      edgeScroll: window.localStorage.getItem("alloymarch.edgeScroll") === "on",
+      edgeScroll: isEdgeScrollEnabled(),
       mouseScheme: loadMouseScheme(),
       onTogglePause: () => this.togglePause(),
       onMute: () => this.toggleMute(),
@@ -203,13 +219,14 @@ export class BattleController {
   }
 
   start(): void {
-    this.lastFrame = performance.now();
+    this.clock.anchor(performance.now());
     this.resumeAudio();
     const loop = (now: number): void => {
       if (this.stopped) return;
       this.frameHandle = requestAnimationFrame(loop);
-      const dt = Math.min(0.08, Math.max(0, (now - this.lastFrame) / 1000));
-      this.lastFrame = now;
+      // A long delta means a backgrounded tab, not a slow frame: cap it so the
+      // first frame back does not try to replay the time the page was hidden.
+      const dt = this.clock.tick(now);
       // Feed the frame-time watcher first: it can drop a quality tier before
       // this frame is drawn, which is cheaper than a frame of stutter.
       this.input.sampleFrame();
@@ -264,15 +281,12 @@ export class BattleController {
 
   /** Push preference changes made inside a battle to the live input layer. */
   private syncControlSettings(): void {
-    this.input.setEdgeScroll(window.localStorage.getItem("alloymarch.edgeScroll") === "on");
+    this.input.setEdgeScroll(isEdgeScrollEnabled());
     this.input.setMouseScheme(loadMouseScheme());
   }
 
-  private updateAudioSettings(settings: typeof this.audioSettings): void {
-    this.audioSettings = settings;
-    saveAudioSettings(settings);
-    this.audio.setVolume(settings.sfxVolume);
-    this.audio.setMuted(settings.sfxMuted);
+  private updateAudioSettings(settings: AudioSettings): void {
+    this.audioPreferences.update(settings);
   }
 
   private togglePause(): void {
@@ -291,16 +305,12 @@ export class BattleController {
 
   private toggleMute(): void {
     const muted = !this.audio.isMuted;
-    this.audioSettings = { ...this.audioSettings, sfxMuted: muted };
-    saveAudioSettings(this.audioSettings);
-    this.audio.setMuted(muted);
+    this.audioPreferences.update({ sfxMuted: muted });
     this.hud.showToast(muted ? "Battle audio muted" : "Battle audio enabled");
   }
 
   private resumeAudio(): void {
-    this.audioSettings = loadAudioSettings();
-    this.audio.setVolume(this.audioSettings.sfxVolume);
-    this.audio.setMuted(this.audioSettings.sfxMuted);
+    this.audioPreferences.reload();
     const onGesture = (): void => {
       void this.audio.resume();
       window.removeEventListener("pointerdown", onGesture);
@@ -315,17 +325,14 @@ export class BattleController {
   private update(dt: number): void {
     const observationStart = this.frameObserver ? performance.now() : 0;
     if (this.localMatch && !this.paused && this.view.phase === "playing") {
-      this.accumulator += dt;
-      let steps = 0;
+      this.clock.add(dt);
       // The catch-up cap comes from the quality tier: a phone that falls behind
       // drops simulation steps rather than compounding the debt each frame.
-      const maxSteps = this.scene.quality.maxSimSteps;
-      while (this.accumulator >= SIM_DT && steps < maxSteps) {
+      const steps = this.clock.drain(this.scene.quality.maxSimSteps);
+      for (let index = 0; index < steps; index += 1) {
         for (const bot of this.localBots) thinkAndEnqueue(this.localMatch.state, bot);
         const events = stepMatch(this.localMatch, SIM_DT);
         this.pendingEvents.push(...events);
-        this.accumulator -= SIM_DT;
-        steps += 1;
       }
       if (steps > 0) {
         const snapshot = createSnapshot(this.localMatch.state, this.view.viewerTeam, this.pendingEvents);
@@ -333,9 +340,6 @@ export class BattleController {
         this.pendingEvents = [];
         this.snapshotApplied();
       }
-      // If the device cannot keep up, discard the backlog instead of trying to
-      // replay it later; the match clock is authoritative on the server anyway.
-      this.accumulator = Math.min(this.accumulator, SIM_DT * 2);
     }
 
     this.pruneSelection();
@@ -592,6 +596,8 @@ function resolveSession(config: BattleConfig): {
     startingCredits: config.startingCredits,
     fogMode: config.fogMode,
     players: roster.map((seat) => {
+      // A seat without its own rank inherits the match's, so the same profile
+      // lookup covers single-opponent skirmishes and four-player lobbies alike.
       const difficulty = seat.difficulty ?? config.difficulty;
       return {
         name: seat.name,
@@ -599,13 +605,7 @@ function resolveSession(config: BattleConfig): {
         spawnSlot: seat.spawnSlot,
         isBot: seat.isBot,
         difficulty: seat.isBot ? difficulty : undefined,
-        incomeMultiplier: seat.isBot
-          ? difficulty === "hard"
-            ? 1.15
-            : difficulty === "easy"
-              ? 0.9
-              : 1
-          : 1
+        incomeMultiplier: seatIncomeMultiplier({ isBot: seat.isBot, difficulty })
       };
     })
   });

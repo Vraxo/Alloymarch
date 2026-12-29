@@ -1,6 +1,8 @@
 import { buildingDefinition, buildingLevel } from "../content/buildings";
 import { unitDefinition } from "../content/units";
+import { spreadAngle } from "../engine/math";
 import { resolveUpgradeTarget, validateCommand } from "./commands";
+import { difficultyProfile } from "./difficulty";
 import { nextRandom } from "./rng";
 import { MAX_PRODUCTION_QUEUE } from "./constants";
 import { isWorldPointVisible, computeTeamVisibility } from "./visibility";
@@ -39,55 +41,6 @@ export interface BotController {
   defending: boolean;
   lastProductionAt: number;
 }
-
-interface BotTuning {
-  thinkInterval: number;
-  builders: number;
-  extractors: number;
-  waveValue: number;
-  waveDelay: number;
-  /** Seconds before the bot is willing to probe with a small force. */
-  firstAttackAt: number;
-  upgradeBudget: number;
-  airFactoryAt: number;
-  composition: UnitKind[];
-}
-
-const TUNING: Record<BotDifficulty, BotTuning> = {
-  easy: {
-    thinkInterval: 1.1,
-    builders: 2,
-    extractors: 2,
-    waveValue: 1400,
-    waveDelay: 26,
-    firstAttackAt: 100,
-    upgradeBudget: 2600,
-    airFactoryAt: 9999,
-    composition: ["tank", "tank", "hover-tank", "scout"]
-  },
-  normal: {
-    thinkInterval: 0.65,
-    builders: 3,
-    extractors: 3,
-    waveValue: 1800,
-    waveDelay: 20,
-    firstAttackAt: 75,
-    upgradeBudget: 2200,
-    airFactoryAt: 210,
-    composition: ["tank", "hover-tank", "artillery", "tank", "heavy-tank", "missile-vehicle"]
-  },
-  hard: {
-    thinkInterval: 0.45,
-    builders: 4,
-    extractors: 4,
-    waveValue: 2400,
-    waveDelay: 14,
-    firstAttackAt: 55,
-    upgradeBudget: 1700,
-    airFactoryAt: 150,
-    composition: ["tank", "heavy-tank", "hover-tank", "artillery", "laser-tank", "heavy-tank", "missile-vehicle"]
-  }
-};
 
 export function createBot(playerId: PlayerId, difficulty: BotDifficulty): BotController {
   return {
@@ -159,7 +112,7 @@ function candidateBuildAnchors(
   const distances = [260, 360, 470, 590, 720, 880];
   for (const distance of distances) {
     for (let step = 0; step < 12; step += 1) {
-      const angle = (step / 12) * Math.PI * 2;
+      const angle = spreadAngle(step, 12);
       const point = {
         x: base.x + Math.cos(angle) * distance,
         y: base.y + Math.sin(angle) * distance
@@ -256,7 +209,7 @@ export function botCommands(state: MatchState, bot: BotController): Command[] {
   if (!player || state.phase !== "playing") return [];
   if (state.time < bot.nextThinkAt) return [];
 
-  const tuning = TUNING[bot.difficulty];
+  const tuning = difficultyProfile(bot.difficulty).tuning;
   bot.nextThinkAt = state.time + tuning.thinkInterval;
   const commands: Command[] = [];
   const entities = ownEntities(state, player.id);

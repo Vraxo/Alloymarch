@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { COMMANDER_COLORS, commanderColorIndex } from "../../content/commanderColors";
 import type { BuildingKind, TeamId, UnitKind } from "../../game/types";
 import { surfaceTexture } from "./textures";
 
@@ -20,19 +21,25 @@ export interface TeamPalette {
  * (menu previews, effect sprites). On the battlefield each commander is
  * coloured by their deployment pad instead, so two allies stay distinguishable:
  * see `paletteForCommander`.
+ *
+ * Derived from the shared content table rather than restated here: these are the
+ * first two pads' hues, which is exactly how the two alignments were coloured
+ * before per-commander pads existed.
  */
 export const TEAM_PALETTES: Record<TeamId, TeamPalette> = {
-  0: { primary: 0x2f7d3c, glow: 0x6ee06a, trim: 0x18241a, name: "Verdant" },
-  1: { primary: 0x9a2f26, glow: 0xff5a44, trim: 0x2a1614, name: "Ember" }
+  0: paletteForPad(0),
+  1: paletteForPad(1)
 };
 
-/** Palettes keyed by deployment pad (0-3). Mirrors `COMMANDER_COLORS`. */
-export const COMMANDER_PALETTES: Record<number, TeamPalette> = {
-  0: { primary: 0x2f7d3c, glow: 0x6ee06a, trim: 0x17241a, name: "Verdant" },
-  1: { primary: 0x9a2f26, glow: 0xff5a44, trim: 0x2a1614, name: "Ember" },
-  2: { primary: 0x2b5a9a, glow: 0x5aa8ff, trim: 0x141c2a, name: "Cobalt" },
-  3: { primary: 0xa8762a, glow: 0xffc65c, trim: 0x2a2114, name: "Amber" }
-};
+/** Palettes keyed by deployment pad. One entry per colour in the content table. */
+export const COMMANDER_PALETTES: Record<number, TeamPalette> = Object.fromEntries(
+  COMMANDER_COLORS.map((_, pad) => [pad, paletteForPad(pad)])
+);
+
+function paletteForPad(index: number): TeamPalette {
+  const color = COMMANDER_COLORS[commanderColorIndex(index)];
+  return { primary: color.primary, glow: color.glow, trim: color.trim, name: color.name };
+}
 
 /**
  * Palette for one entity: its owner's deployment pad when known, otherwise the
@@ -41,7 +48,7 @@ export const COMMANDER_PALETTES: Record<number, TeamPalette> = {
  */
 export function paletteForCommander(slot: number | null | undefined, team: TeamId): TeamPalette {
   if (slot === null || slot === undefined) return TEAM_PALETTES[team];
-  return COMMANDER_PALETTES[Math.abs(Math.floor(slot)) % 4] ?? TEAM_PALETTES[team];
+  return COMMANDER_PALETTES[commanderColorIndex(slot)] ?? TEAM_PALETTES[team];
 }
 
 const geometryCache = new Map<string, THREE.BufferGeometry>();

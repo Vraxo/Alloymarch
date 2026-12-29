@@ -1,4 +1,10 @@
-/** Tiny DOM helpers shared by screens and the battle UI. */
+/**
+ * Tiny DOM helpers shared by screens and the battle UI.
+ *
+ * Only node construction belongs here. Numbers and strings have a home in
+ * `src/engine`, so the menu shell and the battle HUD format the same credit
+ * balance identically.
+ */
 
 export function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -29,12 +35,4 @@ export function button(className: string, label: string, onClick: () => void): H
   node.type = "button";
   node.addEventListener("click", onClick);
   return node;
-}
-
-export function formatNumber(value: number): string {
-  return Math.floor(value).toLocaleString("en-US");
-}
-
-export function clampNumber(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
 }

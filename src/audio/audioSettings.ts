@@ -1,3 +1,13 @@
+import {
+  preferences,
+  PREF_KEYS,
+  readBit,
+  readLevel,
+  writeBit,
+  writeLevel,
+  type StorageLike
+} from "../app/preferences";
+
 /**
  * Persistent audio preferences shared by the menu, battle HUD and settings
  * page. SFX and music keep independent mute switches and volumes: muting a
@@ -15,11 +25,11 @@ export interface AudioSettings {
 }
 
 export const AUDIO_KEYS = {
-  sfxMuted: "alloymarch.sfxMuted",
-  musicMuted: "alloymarch.musicMuted",
-  sfxVolume: "alloymarch.sfxVolume",
-  musicVolume: "alloymarch.musicVolume",
-  legacyMuted: "alloymarch.muted"
+  sfxMuted: PREF_KEYS.sfxMuted,
+  musicMuted: PREF_KEYS.musicMuted,
+  sfxVolume: PREF_KEYS.sfxVolume,
+  musicVolume: PREF_KEYS.musicVolume,
+  legacyMuted: PREF_KEYS.legacyMuted
 } as const;
 
 const DEFAULTS: AudioSettings = {
@@ -29,30 +39,91 @@ const DEFAULTS: AudioSettings = {
   musicVolume: 1
 };
 
-type StorageLike = Pick<Storage, "getItem" | "setItem">;
-
-function readLevel(raw: string | null, fallback: number): number {
-  if (raw === null) return fallback;
-  const value = Number(raw);
-  if (!Number.isFinite(value)) return fallback;
-  return Math.max(0, Math.min(1, value / 100));
+function readMute(key: string, fallback: boolean, storage: StorageLike): boolean {
+  const raw = storage.getItem(key);
+  return raw === null ? fallback : raw === "1";
 }
 
-export function loadAudioSettings(storage: StorageLike = window.localStorage): AudioSettings {
-  const legacyMuted = storage.getItem(AUDIO_KEYS.legacyMuted) === "1";
-  const sfxMuted = storage.getItem(AUDIO_KEYS.sfxMuted);
-  const musicMuted = storage.getItem(AUDIO_KEYS.musicMuted);
+export function loadAudioSettings(storage: StorageLike = preferences()): AudioSettings {
+  const legacyMuted = readBit(PREF_KEYS.legacyMuted, storage);
   return {
-    sfxMuted: sfxMuted === null ? legacyMuted : sfxMuted === "1",
-    musicMuted: musicMuted === null ? legacyMuted : musicMuted === "1",
-    sfxVolume: readLevel(storage.getItem(AUDIO_KEYS.sfxVolume), DEFAULTS.sfxVolume),
-    musicVolume: readLevel(storage.getItem(AUDIO_KEYS.musicVolume), DEFAULTS.musicVolume)
+    sfxMuted: readMute(PREF_KEYS.sfxMuted, legacyMuted, storage),
+    musicMuted: readMute(PREF_KEYS.musicMuted, legacyMuted, storage),
+    sfxVolume: readLevel(PREF_KEYS.sfxVolume, DEFAULTS.sfxVolume, storage),
+    musicVolume: readLevel(PREF_KEYS.musicVolume, DEFAULTS.musicVolume, storage)
   };
 }
 
-export function saveAudioSettings(settings: AudioSettings, storage: StorageLike = window.localStorage): void {
-  storage.setItem(AUDIO_KEYS.sfxMuted, settings.sfxMuted ? "1" : "0");
-  storage.setItem(AUDIO_KEYS.musicMuted, settings.musicMuted ? "1" : "0");
-  storage.setItem(AUDIO_KEYS.sfxVolume, String(Math.round(settings.sfxVolume * 100)));
-  storage.setItem(AUDIO_KEYS.musicVolume, String(Math.round(settings.musicVolume * 100)));
+export function saveAudioSettings(settings: AudioSettings, storage: StorageLike = preferences()): void {
+  writeBit(PREF_KEYS.sfxMuted, settings.sfxMuted, storage);
+  writeBit(PREF_KEYS.musicMuted, settings.musicMuted, storage);
+  writeLevel(PREF_KEYS.sfxVolume, settings.sfxVolume, storage);
+  writeLevel(PREF_KEYS.musicVolume, settings.musicVolume, storage);
+}
+
+/** Anything that plays one audio channel, in the menu or in battle. */
+export interface AudioChannel {
+  setMuted(muted: boolean): void;
+  setVolume(volume: number): void;
+}
+
+/**
+ * The saved audio state, plus the rule that changes are persisted the moment
+ * they happen.
+ *
+ * The menu and the battle each used to keep their own copy of
+ * "load, mutate, save, push to the players" — four lines repeated at every
+ * settings control, and the two copies had quietly diverged on whether a toggle
+ * writes through before or after the sound changes. One owner means the pause
+ * menu and the settings page cannot disagree, and a screen that wants to render
+ * the current state just reads it.
+ */
+interface AudioTargets {
+  sfx?: AudioChannel;
+  music?: AudioChannel;
+}
+
+export class AudioPreferences {
+  private readonly storage: StorageLike;
+  private settings: AudioSettings;
+  /** Channels to re-sync whenever the stored state changes. */
+  private readonly channels = new Set<AudioTargets>();
+
+  constructor(storage: StorageLike = preferences()) {
+    this.storage = storage;
+    this.settings = loadAudioSettings(storage);
+  }
+
+  get current(): AudioSettings {
+    return this.settings;
+  }
+
+  /** Register the players a change must reach. Returns an unregister function. */
+  track(channels: AudioTargets): () => void {
+    this.channels.add(channels);
+    this.apply(channels);
+    return () => this.channels.delete(channels);
+  }
+
+  /** Pull the latest stored values (e.g. the settings page changed them). */
+  reload(): AudioSettings {
+    this.settings = loadAudioSettings(this.storage);
+    for (const channels of this.channels) this.apply(channels);
+    return this.settings;
+  }
+
+  /** Merge an update, persist it, and push it to every tracked channel. */
+  update(update: Partial<AudioSettings>): AudioSettings {
+    this.settings = { ...this.settings, ...update };
+    saveAudioSettings(this.settings, this.storage);
+    for (const channels of this.channels) this.apply(channels);
+    return this.settings;
+  }
+
+  private apply(channels: AudioTargets): void {
+    channels.sfx?.setVolume(this.settings.sfxVolume);
+    channels.sfx?.setMuted(this.settings.sfxMuted);
+    channels.music?.setVolume(this.settings.musicVolume);
+    channels.music?.setMuted(this.settings.musicMuted);
+  }
 }

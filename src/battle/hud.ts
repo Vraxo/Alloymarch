@@ -19,13 +19,16 @@ import { TERRAIN_LAVA, TERRAIN_POOL, TERRAIN_ROCK, TERRAIN_WATER } from "../game
 import { paletteForCommander } from "./render3d/models";
 import { AIR_VISUAL_HEIGHT, type BattleScene } from "./render3d/battleScene";
 import { entityForSelection, renderableEntities, type MatchView } from "./viewState";
-import { clear, el, formatNumber } from "../app/dom";
-import { formatClock } from "../game/util";
+import { clear, el } from "../app/dom";
+import { toggleRow, volumeRow } from "../app/settingsControls";
+import { cssPercent, formatClock, formatCost, formatPercent, toCssColor } from "../engine/format";
+import { clamp01 } from "../engine/math";
 import { iconMarkup, type IconKey } from "./icons";
 import { buildingPreviewMarkup, unitPreviewMarkup } from "./render3d/buildingPreview";
 import { toggleFullscreen } from "../app/fullscreen";
 import type { AudioSettings } from "../audio/audioSettings";
 import { loadMouseScheme, mouseButtonLabels, saveMouseScheme } from "../app/controlSettings";
+import { isEdgeScrollEnabled, setEdgeScrollEnabled } from "../app/preferences";
 import { isPlannedStructure } from "../game/construction";
 
 /**
@@ -86,8 +89,8 @@ function creditsText(balance: number, income = 0): string {
   const rate = Math.round(Number.isFinite(income) ? income : 0);
   // Drop the rate when it rounds to nothing: `+0` claims an income the commander
   // does not have, and a 0.4 drip is not worth the pixels.
-  if (rate <= 0) return `$${formatNumber(rounded)}`;
-  return `$${formatNumber(rounded)} (+${rate})`;
+  if (rate <= 0) return formatCost(rounded);
+  return `${formatCost(rounded)} (+${rate})`;
 }
 
 /**
@@ -314,8 +317,8 @@ export class BattleHud {
     // alignment, so a player on the blue pad sees blue chrome.
     const viewerSlot = view.players.find((player) => player.id === view.viewerPlayerId)?.spawnSlot;
     const palette = paletteForCommander(viewerSlot, view.viewerTeam);
-    this.root.style.setProperty("--team-color", `#${palette.primary.toString(16).padStart(6, "0")}`);
-    this.root.style.setProperty("--team-glow", `#${palette.glow.toString(16).padStart(6, "0")}`);
+    this.root.style.setProperty("--team-color", toCssColor(palette.primary));
+    this.root.style.setProperty("--team-glow", toCssColor(palette.glow));
 
     const me = view.players.find((player) => player.id === view.viewerPlayerId);
     // The balance alone leaves the commander guessing at the rate it climbs, so
@@ -463,7 +466,7 @@ export class BattleHud {
 
     const totalHp = selected.reduce((sum, entity) => sum + entity.hp, 0);
     const totalMaxHp = selected.reduce((sum, entity) => sum + entity.maxHp, 0);
-    const hpRatio = totalMaxHp > 0 ? Math.max(0, Math.min(1, totalHp / totalMaxHp)) : 0;
+    const hpRatio = totalMaxHp > 0 ? clamp01(totalHp / totalMaxHp) : 0;
     this.selectionHealth.classList.remove("hidden");
     this.selectionHealth.style.setProperty("--health", `${(hpRatio * 100).toFixed(2)}%`);
     this.selectionHealth.style.setProperty(
@@ -478,9 +481,9 @@ export class BattleHud {
     const ownerSlot = view.players.find((player) => player.id === first.ownerId)?.spawnSlot;
     const palette = paletteForCommander(ownerSlot ?? view.viewerTeam, first.team);
     this.selectionTeam.classList.remove("hidden");
-    this.selectionTeam.style.setProperty("--selection-color", `#${palette.primary.toString(16).padStart(6, "0")}`);
+    this.selectionTeam.style.setProperty("--selection-color", toCssColor(palette.primary));
     this.selectionTeamName.textContent = `${faction} · ${foreign ? "ENEMY" : "ALLIED"}`;
-    this.selectionTitle.style.color = `#${palette.glow.toString(16).padStart(6, "0")}`;
+    this.selectionTitle.style.color = toCssColor(palette.glow);
 
     if (selected.length === 1) {
       const entity = first;
@@ -518,7 +521,7 @@ export class BattleHud {
             ? "Planned · awaiting an engineer"
             : entity.built
               ? `Operational · ${level.name ?? `Tier ${entity.level}`}`
-              : `Constructing ${Math.round(entity.buildProgress * 100)}%`
+              : `Constructing ${formatPercent(entity.buildProgress)}`
         );
         lines.push(`Armour: ${buildingDefinition(entity.kind).armor}`);
         if (level.income) lines.push(`Income +${level.income}`);
@@ -534,7 +537,7 @@ export class BattleHud {
         if (level.repairAura) lines.push(`Repairs allies within ${level.repairAura.radius}`);
         if (entity.upgrade) {
           lines.push(
-            `Upgrading ${upgradeLabel(entity)} ${Math.round((1 - entity.upgrade.remaining / entity.upgrade.total) * 100)}%`
+            `Upgrading ${upgradeLabel(entity)} ${formatPercent(1 - entity.upgrade.remaining / entity.upgrade.total)}`
           );
         }
         if (entity.queue.length > 0) lines.push(`Production queue: ${entity.queue.length}`);
@@ -616,8 +619,8 @@ export class BattleHud {
           "div",
           "placement-copy",
           affordable
-            ? `$${formatNumber(def.cost)} · Left-click to deploy · Right-click or Esc to cancel`
-            : `Not enough credits — ${def.name} costs $${formatNumber(def.cost)}, you have $${formatNumber(credits)}. The ghost stays red until you can afford it.`
+            ? `${formatCost(def.cost)} · Left-click to deploy · Right-click or Esc to cancel`
+            : `Not enough credits — ${def.name} costs ${formatCost(def.cost)}, you have ${formatCost(credits)}. The ghost stays red until you can afford it.`
         )
       );
       this.commandGrid.appendChild(hint);
@@ -656,7 +659,7 @@ export class BattleHud {
         node.append(
           buildingCommandIcon(kind, view.viewerTeam),
           el("span", "cmd-name", def.name),
-          el("span", "cmd-cost", `$${formatNumber(def.cost)}`)
+          el("span", "cmd-cost", formatCost(def.cost))
         );
         node.title = `${def.name} — ${def.description}`;
         node.addEventListener("click", () => {
@@ -685,7 +688,7 @@ export class BattleHud {
           node.append(
             unitCommandIcon(kind, building.team),
             el("span", "cmd-name", def.name),
-            el("span", "cmd-cost", `$${formatNumber(def.cost)}`)
+            el("span", "cmd-cost", formatCost(def.cost))
           );
           node.title = `${def.name} — ${def.description}`;
           node.addEventListener("click", () => {
@@ -727,10 +730,10 @@ export class BattleHud {
       // Upgrades: every path open from the installed tier — the turret's
       // Gun 2 → Gun 3 line plus the Artillery and Fire branches.
       if (building.upgrade) {
-        const fraction = 1 - building.upgrade.remaining / building.upgrade.total;
+        const fraction = upgradeFraction(building);
         const track = el("div", "upgrade-track");
         const fill = el("div", "upgrade-fill");
-        fill.style.setProperty("--progress", `${(fraction * 100).toFixed(2)}%`);
+        fill.style.setProperty("--progress", cssPercent(fraction));
         track.appendChild(fill);
         this.commandGrid.appendChild(track);
         this.upgradeProgress = { element: fill, buildingId: building.id };
@@ -741,12 +744,12 @@ export class BattleHud {
         cancel.append(
           commandIcon("stop", "action"),
           el("span", "cmd-name", `Cancel ${upgradeLabel(building)}`),
-          el("span", "cmd-cost", `+$${formatNumber(building.upgrade.cost)} refund`)
+          el("span", "cmd-cost", `+${formatCost(building.upgrade.cost)} refund`)
         );
         cancel.title = "Stop this upgrade and refund the full cost.";
         cancel.addEventListener("click", () => this.callbacks.onCancelUpgrade(building.id));
         this.commandGrid.appendChild(cancel);
-        this.commandFooter.textContent = `Upgrading ${upgradeLabel(building)} — ${Math.round(fraction * 100)}% · cancel refunds $${formatNumber(building.upgrade.cost)}`;
+        this.commandFooter.textContent = upgradeFooter(building, fraction);
       } else {
         const options = availableUpgrades(building.kind, building.level);
         for (const option of options) {
@@ -759,7 +762,7 @@ export class BattleHud {
           node.append(
             commandIcon("upgrade", "action"),
             el("span", "cmd-name", `Upgrade: ${option.entry.name ?? `Tier ${option.level}`}`),
-            el("span", "cmd-cost", `$${formatNumber(cost)} · ${option.entry.upgradeTime}s`)
+            el("span", "cmd-cost", `${formatCost(cost)} · ${option.entry.upgradeTime}s`)
           );
           node.title = `${option.entry.name ?? `Tier ${option.level}`} upgrade — takes ${option.entry.upgradeTime}s.`;
           node.addEventListener("click", () => {
@@ -801,15 +804,14 @@ export class BattleHud {
       if (!building || building.category !== "building") continue;
       const item = building.queue[entry.index];
       if (!item) continue;
-      const fraction = Math.max(0, Math.min(1, 1 - item.remaining / Math.max(0.001, item.total)));
-      entry.element.style.setProperty("--progress", `${(fraction * 100).toFixed(2)}%`);
+      entry.element.style.setProperty("--progress", cssPercent(productionFraction(item)));
     }
     if (!this.upgradeProgress) return;
     const building = view.entities.get(this.upgradeProgress.buildingId);
     if (!building || building.category !== "building" || !building.upgrade) return;
-    const fraction = Math.max(0, Math.min(1, 1 - building.upgrade.remaining / Math.max(0.001, building.upgrade.total)));
-    this.upgradeProgress.element.style.setProperty("--progress", `${(fraction * 100).toFixed(2)}%`);
-    this.commandFooter.textContent = `Upgrading ${upgradeLabel(building)} — ${Math.round(fraction * 100)}% · cancel refunds $${formatNumber(building.upgrade.cost)}`;
+    const fraction = upgradeFraction(building);
+    this.upgradeProgress.element.style.setProperty("--progress", cssPercent(fraction));
+    this.commandFooter.textContent = upgradeFooter(building, fraction);
   }
 
   /* ---------------- overlay drawing ---------------- */
@@ -860,7 +862,7 @@ export class BattleHud {
       );
       const barWidth = entity.category === "building" ? 66 : 46;
       const barHeight = selected ? 7 : 5;
-      const ratio = Math.max(0, Math.min(1, entity.hp / entity.maxHp));
+      const ratio = clamp01(entity.hp / entity.maxHp);
       const x = screen.x - barWidth / 2;
       const y = screen.y;
       if (screen.x < -90 || screen.y < -50 || screen.x > width + 90 || screen.y > height + 50) continue;
@@ -913,7 +915,7 @@ export class BattleHud {
       context.font = "600 9px 'Inter Variable', 'Segoe UI', sans-serif";
       context.textAlign = "center";
       context.fillStyle = "rgba(255, 236, 200, 0.95)";
-      context.fillText(`${Math.round(fraction * 100)}%`, screen.x, y - 5);
+      context.fillText(formatPercent(fraction), screen.x, y - 5);
     }
 
     // Rally lines for selected production structures.
@@ -1048,7 +1050,7 @@ export class BattleHud {
       // readable instead of collapsing into two hues.
       const entitySlot = slotById.get(entity.ownerId);
       const palette = paletteForCommander(entitySlot ?? entity.team, entity.team);
-      context.fillStyle = `#${palette.glow.toString(16).padStart(6, "0")}`;
+      context.fillStyle = toCssColor(palette.glow);
       if (entity.category === "building") {
         const size = Math.max(3, entity.radius / 22);
         context.fillRect(x - size, y - size, size * 2, size * 2);
@@ -1212,17 +1214,23 @@ export class BattleHud {
     const section = el("section", "pause-settings");
     const audio = this.callbacks.getAudioSettings();
     section.append(
-      this.sliderRow("SFX", audio.sfxVolume, audio.sfxMuted, (muted) => this.callbacks.setAudioSettings({ ...this.callbacks.getAudioSettings(), sfxMuted: muted }), (volume) =>
-        this.callbacks.setAudioSettings({ ...this.callbacks.getAudioSettings(), sfxVolume: volume })
-      ),
-      this.sliderRow("MUSIC", audio.musicVolume, audio.musicMuted, (muted) => this.callbacks.setAudioSettings({ ...this.callbacks.getAudioSettings(), musicMuted: muted }), (volume) =>
-        this.callbacks.setAudioSettings({ ...this.callbacks.getAudioSettings(), musicVolume: volume })
-      ),
-      this.toggleRow("Edge scroll", edgeScrollEnabled(), (value) => {
-        setEdgeScroll(value);
+      volumeRow("pause", "SFX", {
+        muted: audio.sfxMuted,
+        volume: audio.sfxVolume,
+        onMuted: (muted) => this.callbacks.setAudioSettings({ ...this.callbacks.getAudioSettings(), sfxMuted: muted }),
+        onVolume: (volume) => this.callbacks.setAudioSettings({ ...this.callbacks.getAudioSettings(), sfxVolume: volume })
+      }),
+      volumeRow("pause", "MUSIC", {
+        muted: audio.musicMuted,
+        volume: audio.musicVolume,
+        onMuted: (muted) => this.callbacks.setAudioSettings({ ...this.callbacks.getAudioSettings(), musicMuted: muted }),
+        onVolume: (volume) => this.callbacks.setAudioSettings({ ...this.callbacks.getAudioSettings(), musicVolume: volume })
+      }),
+      toggleRow("pause", "Edge scroll", isEdgeScrollEnabled(), (value) => {
+        setEdgeScrollEnabled(value);
         this.callbacks.onControlSettingsChanged?.();
       }),
-      this.toggleRow("Left-click orders", this.scheme === "left-orders", (value) => {
+      toggleRow("pause", "Left-click orders", this.scheme === "left-orders", (value) => {
         this.scheme = value ? "left-orders" : "right-orders";
         saveMouseScheme(this.scheme);
         this.mouse = mouseButtonLabels(this.scheme);
@@ -1238,61 +1246,6 @@ export class BattleHud {
     fullscreen.addEventListener("click", () => this.callbacks.onToggleFullscreen());
     section.appendChild(fullscreen);
     return section;
-  }
-
-  private sliderRow(
-    label: string,
-    volume: number,
-    muted: boolean,
-    onMuted: (value: boolean) => void,
-    onVolume: (value: number) => void
-  ): HTMLElement {
-    const row = el("div", "pause-slider-row");
-    const head = el("div", "pause-slider-head");
-    const toggle = el("button", `toggle${muted ? "" : " on"}`);
-    toggle.type = "button";
-    toggle.setAttribute("aria-pressed", String(!muted));
-    toggle.setAttribute("aria-label", `${label} on or off`);
-    toggle.addEventListener("click", () => {
-      const next = !toggle.classList.contains("on");
-      toggle.classList.toggle("on", next);
-      toggle.setAttribute("aria-pressed", String(next));
-      onMuted(!next);
-    });
-    head.append(el("span", "pause-slider-label", label), toggle);
-
-    const line = el("div", "pause-slider-line");
-    const slider = el("input", "pause-slider");
-    slider.type = "range";
-    slider.min = "0";
-    slider.max = "100";
-    slider.step = "1";
-    slider.value = String(Math.round(volume * 100));
-    slider.setAttribute("aria-label", `${label} volume`);
-    const output = el("output", "pause-slider-output", `${slider.value}%`);
-    slider.addEventListener("input", () => {
-      output.textContent = `${slider.value}%`;
-      onVolume(Number(slider.value) / 100);
-    });
-    line.append(slider, output);
-    row.append(head, line);
-    return row;
-  }
-
-  private toggleRow(label: string, initial: boolean, onChange: (value: boolean) => void): HTMLElement {
-    const row = el("div", "pause-toggle-row");
-    row.appendChild(el("span", "pause-slider-label", label));
-    const toggle = el("button", `toggle${initial ? " on" : ""}`);
-    toggle.type = "button";
-    toggle.setAttribute("aria-pressed", String(initial));
-    toggle.addEventListener("click", () => {
-      const next = !toggle.classList.contains("on");
-      toggle.classList.toggle("on", next);
-      toggle.setAttribute("aria-pressed", String(next));
-      onChange(next);
-    });
-    row.appendChild(toggle);
-    return row;
   }
 
   hidePause(): void {
@@ -1368,6 +1321,35 @@ function upgradeLabel(building: BuildingState): string {
   return level.name ?? `tier ${target}`;
 }
 
+/**
+ * How far a production queue item has come, in `[0, 1]`.
+ *
+ * `remaining` is clamped against a floor of the item's own clock rather than
+ * zero, so a queue entry created with a zero timer reads as finished instead of
+ * dividing by nothing and painting an empty bar.
+ */
+function productionFraction(item: { remaining: number; total: number }): number {
+  return clamp01(1 - item.remaining / Math.max(0.001, item.total));
+}
+
+/** How far a structure's upgrade has come. */
+function upgradeFraction(building: BuildingState): number {
+  return building.upgrade ? productionFraction(building.upgrade) : 1;
+}
+
+/**
+ * The command footer while an upgrade runs.
+ *
+ * Shared with the per-frame refresh, which is the only way the percentage and
+ * the refund quoted in the panel can be guaranteed to agree with the bar the
+ * commander is watching.
+ */
+function upgradeFooter(building: BuildingState, fraction: number): string {
+  return `Upgrading ${upgradeLabel(building)} — ${formatPercent(fraction)} · cancel refunds ${formatCost(
+    building.upgrade?.cost ?? 0
+  )}`;
+}
+
 function displayName(kind: string): string {
   if (kind in UNIT_DEFINITIONS) return UNIT_DEFINITIONS[kind as UnitKind].name;
   if (kind in BUILDING_DEFINITIONS) return BUILDING_DEFINITIONS[kind as BuildingKind].name;
@@ -1400,14 +1382,3 @@ function buildingCommandIcon(kind: BuildingKind, team: TeamId): HTMLElement {
   return span;
 }
 
-/* ---------------- preference helpers ---------------- */
-
-const EDGE_SCROLL_KEY = "alloymarch.edgeScroll";
-
-function edgeScrollEnabled(): boolean {
-  return window.localStorage.getItem(EDGE_SCROLL_KEY) === "on";
-}
-
-function setEdgeScroll(value: boolean): void {
-  window.localStorage.setItem(EDGE_SCROLL_KEY, value ? "on" : "off");
-}

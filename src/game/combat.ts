@@ -1,5 +1,6 @@
 import { buildingDefinition, buildingLevel } from "../content/buildings";
 import { unitDefinition } from "../content/units";
+import { angleBetween, distanceSquared } from "../engine/math";
 import { DAMAGE_MULTIPLIERS, EFFECT_TTL } from "./constants";
 import { isPlannedStructure } from "./construction";
 import type { SimContext } from "./context";
@@ -45,16 +46,6 @@ export function canWeaponTarget(weapon: WeaponSpec, target: EntityState): boolea
   const targetIsAir = target.category === "unit" && unitDefinition(target.kind).domain === "air";
   if (targetIsAir) return weapon.targets === "air" || weapon.targets === "both";
   return weapon.targets === "ground" || weapon.targets === "both";
-}
-
-export function distanceSquared(a: { x: number; y: number }, b: { x: number; y: number }): number {
-  const dx = a.x - b.x;
-  const dy = a.y - b.y;
-  return dx * dx + dy * dy;
-}
-
-export function distance(a: { x: number; y: number }, b: { x: number; y: number }): number {
-  return Math.sqrt(distanceSquared(a, b));
 }
 
 export function effectiveRange(attacker: EntityState, target: EntityState, weapon: WeaponSpec): number {
@@ -241,7 +232,7 @@ export function fireWeapon(ctx: SimContext, attacker: EntityState, target: Entit
   attacker.cooldown = weapon.cooldown;
   // Aim, not heading. Vehicles shoot where their turret points; the chassis
   // keeps whatever direction its tracks last put it in.
-  const bearing = Math.atan2(target.y - attacker.y, target.x - attacker.x);
+  const bearing = angleBetween(attacker, target);
   if (attacker.category === "unit") attacker.aim = bearing;
   else attacker.facing = bearing;
 
@@ -399,7 +390,7 @@ export function updateLaserDefenses(ctx: SimContext, _dt: number): void {
 
     if (!best) continue;
     entity.cooldown = LASER_INTERCEPT_COOLDOWN;
-    entity.facing = Math.atan2(best.y - entity.y, best.x - entity.x);
+    entity.facing = angleBetween(entity, best);
     addEffect(ctx, "intercept", best.x, best.y, 16, entity.team, {
       fromX: entity.x,
       fromY: entity.y,
@@ -431,6 +422,3 @@ export function tryFireAtTarget(
   return true;
 }
 
-export function angleTo(from: { x: number; y: number }, to: { x: number; y: number }): number {
-  return Math.atan2(to.y - from.y, to.x - from.x);
-}

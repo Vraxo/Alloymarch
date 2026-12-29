@@ -1,3 +1,5 @@
+import { el } from "./dom";
+
 /** Inline SVG glyphs for the pre-battle shell. */
 
 export type UiIconKey =
@@ -170,8 +172,50 @@ export function uiIconMarkup(key: UiIconKey): string {
 }
 
 export function uiIcon(key: UiIconKey, className = "ui-icon"): HTMLSpanElement {
-  const span = document.createElement("span");
-  span.className = className ? `ui-icon ${className}` : "ui-icon";
+  const span = el("span", className ? `ui-icon ${className}` : "ui-icon");
   span.innerHTML = uiIconMarkup(key);
   return span;
+}
+
+/**
+ * A button carrying an inline glyph.
+ *
+ * Three screens had grown their own version of this — the menu, the deployment
+ * table and the icon-only row controls — and they disagreed on whether the label
+ * span or the `has-icon` modifier was present, which is why some buttons in the
+ * shell sat their text on a different baseline than the glyph beside it.
+ *
+ * @param className button classes, e.g. `"primary-button"`.
+ * @param modifier optional extra class the surface uses to size its variant.
+ * @param labelled false for a glyph-only button, which must carry `aria-label`.
+ */
+export function iconButton(
+  className: string,
+  icon: UiIconKey,
+  label: string,
+  onClick: () => void,
+  options: { modifier?: string; labelled?: boolean; title?: string } = {}
+): HTMLButtonElement {
+  const classes = [className, options.modifier, options.labelled === false ? "" : "has-icon"]
+    .filter(Boolean)
+    .join(" ");
+  const button = el("button", classes);
+  button.type = "button";
+  if (options.labelled === false) {
+    button.title = label;
+    button.setAttribute("aria-label", label);
+  }
+  if (options.title) button.title = options.title;
+  button.append(uiIcon(icon, "btn-icon"));
+  // A glyph-only button puts its name in the accessibility layer instead.
+  if (options.labelled !== false) button.append(el("span", "btn-label", label));
+  button.addEventListener("click", onClick);
+  return button;
+}
+
+/** A non-interactive label carrying an inline glyph. */
+export function iconLabel(className: string, icon: UiIconKey, text: string): HTMLSpanElement {
+  const node = el("span", `${className} has-icon`);
+  node.append(uiIcon(icon, "label-icon"), el("span", "label-text", text));
+  return node;
 }

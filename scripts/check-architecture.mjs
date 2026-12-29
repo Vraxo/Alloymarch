@@ -84,7 +84,21 @@ report(
   )
 );
 
-/* 2. The authoritative server reuses the simulation and never the renderer. */
+/* 2. The engine layer is the floor of the browser build: pure, host-neutral and
+ * importable by the simulation. Nothing may push a host concern down into it,
+ * or the shared simulation stops being runnable on the server. */
+report(
+  "engine layer is host-neutral (src/engine)",
+  scan("src/engine", [
+    { pattern: /\bfrom\s+["']three["']/, message: "must not import Three.js" },
+    { pattern: /\bfrom\s+["']node:/, message: "must not import Node built-ins" },
+    { pattern: /\bfrom\s+["']ws["']/, message: "must not import WebSockets" },
+    { pattern: /\bfrom\s+["'][^"']*(battle|app|audio|multiplayer|server|content|game)[^"']*["']/, message: "must not import a layer above it" },
+    { pattern: /\b(document|window|localStorage|sessionStorage|requestAnimationFrame|performance\.now)\b/, message: "must not touch host globals" }
+  ])
+);
+
+/* 3. The authoritative server reuses the simulation and never the renderer. */
 report(
   "server depends on the simulation, not the presentation layer",
   scan("server", [
@@ -94,7 +108,7 @@ report(
   ])
 );
 
-/* 3. The wire protocol is shared by browser and server, so it stays platform-free. */
+/* 4. The wire protocol is shared by browser and server, so it stays platform-free. */
 report(
   "wire protocol is platform-free (src/multiplayer/protocol.ts)",
   scanFiles([join(root, "src/multiplayer/protocol.ts")], [
@@ -102,7 +116,7 @@ report(
   ])
 );
 
-/* 4. Browser layers must not reach into the server. */
+/* 5. Browser layers must not reach into the server. */
 report(
   "browser layers do not import the server",
   scan("src", [
@@ -110,7 +124,7 @@ report(
   ])
 );
 
-/* 4b. The app must not depend on the benchmark harness. */
+/* 5b. The app must not depend on the benchmark harness. */
 report(
   "src does not import the benchmark harness",
   scan("src", [
@@ -122,7 +136,7 @@ report(
 );
 
 /*
- * 5. One simulation entry point, shared by every host.
+ * 6. One simulation entry point, shared by every host.
  *
  * Two halves, because they moved apart on purpose: the server creates a match
  * in `matchServer`, and steps it in `roomTick`. The split exists so the
@@ -150,7 +164,7 @@ function requirePattern(files, pattern, what) {
 report("every host creates the shared match", requirePattern(creators, /\bcreateMatch\b/, "call createMatch"));
 report("every stepper runs the shared tick", requirePattern(steppers, /\bstepMatch\b/, "call stepMatch"));
 
-/* 5b. Tests may drive the server's room loop, but production must not depend on
+/* 6b. Tests may drive the server's room loop, but production must not depend on
  * anything under tests/. */
 report(
   "no production code imports tests",
@@ -158,7 +172,7 @@ report(
 );
 
 
-/* 6. Required project scripts exist. */
+/* 7. Required project scripts exist. */
 const scripts = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).scripts ?? {};
 const requiredScripts = [
   "dev", "server", "dev:all", "typecheck", "build", "start", "test", "test:multiplayer",
