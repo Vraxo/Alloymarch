@@ -1,4 +1,6 @@
 import * as THREE from "three";
+import { clamp, clamp01, damp, lerpAngle } from "../../engine/math";
+import { VisualPool } from "../../engine/visualPool";
 import { buildingDefinition, buildingLevel } from "../../content/buildings";
 import { unitDefinition } from "../../content/units";
 import type {
@@ -15,7 +17,7 @@ import type {
 } from "../../game/types";
 import { isPlannedStructure } from "../../game/construction";
 import { buildingTileAnchor } from "../../game/placement";
-import { paletteForCommander } from "./models";
+import { cloneModelMaterials, paletteForCommander } from "./models";
 import { createFogField, type FogField } from "./fogField";
 import { createBattleCamera, placeBattleCamera, resizeBattleCamera } from "./camera";
 import { BlastLightPool } from "./blastLights";
@@ -171,17 +173,71 @@ export class BattleScene {
   private readonly projectileLayer = new THREE.Group();
   private readonly effectLayer = new THREE.Group();
   private readonly selectionLayer = new THREE.Group();
-  private readonly entities = new Map<number, EntityVisual>();
-  private readonly projectiles = new Map<number, ProjectileVisual>();
-  private readonly effectVisuals = new Map<number, EffectVisual>();
+  /**
+   * Dynamic visuals, one pool per kind.
+   *
+   * Each pool is constructed with the single function that frees its entries, so
+   * releasing a projectile that flew out of vision, releasing every projectile when
+   * a demonstration restarts, and releasing them at teardown are the same code path
+   * rather than three that have to be kept in step by hand. See `src/engine/visualPool`.
+   *
+   * The entity release also cascades to the two rings keyed by the same id: a
+   * selection ring or range circle whose model has gone would otherwise be left
+   * floating where a dead unit used to stand.
+   */
+  private readonly entities = new VisualPool<EntityVisual>({
+    release: (visual, id) => {
+      this.entityLayer.remove(visual.group);
+      // Geometry and non-cloned materials are shared with the model cache and
+      // must survive this visual; `buildMaterials` holds only what it owns.
+      for (const material of visual.buildMaterials) material.dispose();
+      disposeGhostMaterials(visual.group);
+      this.selectionRings.release(id);
+      this.rangeRings.release(id);
+    }
+  });
+  private readonly projectiles = new VisualPool<ProjectileVisual>({
+    release: (visual) => {
+      this.projectileLayer.remove(visual.mesh);
+      disposeGroup(visual.mesh, true);
+    }
+  });
+  private readonly effectVisuals = new VisualPool<EffectVisual>({
+    release: (visual) => {
+      // Hand the blast's light back dark; it stays in the scene, because
+      // removing it would change the light count and recompile everything.
+      this.blastLights.release(visual.blast?.light);
+      this.effectLayer.remove(visual.object);
+      disposeGroup(visual.object, true);
+    }
+  });
   /** Burnt-out vehicle hulls, keyed by the wreck effect id. */
-  private readonly wrecks = new Map<number, { object: THREE.Object3D; material: THREE.MeshStandardMaterial }>();
+  private readonly wrecks = new VisualPool<{ object: THREE.Object3D; material: THREE.MeshStandardMaterial }>({
+    release: (wreck) => {
+      this.effectLayer.remove(wreck.object);
+      // The hull itself is the shared cached model — only the scorch material
+      // belongs to this wreck.
+      wreck.material.dispose();
+    }
+  });
   private readonly pulses: PulseVisual[] = [];
   private readonly pulseRingGeometry = new THREE.RingGeometry(0.82, 1, 48);
   private readonly pulseDiscGeometry = new THREE.CircleGeometry(1, 48);
-  private readonly selectionRings = new Map<number, THREE.Mesh>();
+  private readonly selectionRings = new VisualPool<THREE.Mesh>({
+    release: (ring) => {
+      this.selectionLayer.remove(ring);
+      ring.geometry.dispose();
+      (ring.material as THREE.Material).dispose();
+    }
+  });
   /** Weapon/aura range circles shown under selected structures. */
-  private readonly rangeRings = new Map<number, { ring: THREE.Mesh; disc: THREE.Mesh }>();
+  private readonly rangeRings = new VisualPool<{ ring: THREE.Mesh; disc: THREE.Mesh }>({
+    release: (entry) => {
+      this.selectionLayer.remove(entry.ring, entry.disc);
+      (entry.ring.material as THREE.Material).dispose();
+      (entry.disc.material as THREE.Material).dispose();
+    }
+  });
   private readonly rangeRingGeometry = new THREE.RingGeometry(0.977, 1, 128);
   private readonly rangeDiscGeometry = new THREE.CircleGeometry(1, 96);
   private readonly queueMarkerGroup = new THREE.Group();
@@ -515,7 +571,7 @@ export class BattleScene {
   }
 
   zoomBy(factor: number, maxZoom = 2.2): void {
-    this.cameraZoom = Math.min(maxZoom, Math.max(0.42, this.cameraZoom * factor));
+    this.cameraZoom = clamp(this.cameraZoom * factor, 0.42, maxZoom);
     const target = this.clampCameraTarget(this.targetPoint);
     this.target.x = target.x;
     this.target.z = target.y;
@@ -875,7 +931,7 @@ export class BattleScene {
       pulse.ringMaterial.opacity = Math.pow(1 - progress, 1.6) * 1;
       pulse.disc.scale.setScalar(2 + ease * 12);
       pulse.discMaterial.opacity = Math.pow(1 - progress, 2.4) * 0.3;
-      const trailProgress = Math.max(0, Math.min(1, (pulse.age - 0.09) / pulse.ttl));
+      const trailProgress = clamp01((pulse.age - 0.09) / pulse.ttl);
       const trailEase = 1 - Math.pow(1 - trailProgress, 4);
       pulse.trail.scale.setScalar(5 + trailEase * 30);
       pulse.trailMaterial.opacity = pulse.age < 0.09 ? 0 : Math.pow(1 - trailProgress, 1.6) * 0.8;
@@ -895,36 +951,19 @@ export class BattleScene {
     this.elapsed += dt;
     this.terrain.update(dt);
     const renderables = renderableEntities(view);
-    const alive = new Set<number>();
 
     for (const entity of renderables) {
-      alive.add(entity.id);
-      let visual = this.entities.get(entity.id);
       const ghost = !view.entities.has(entity.id);
-      if (!visual) {
-        visual = this.createVisual(entity, ghost, this.commanderSlot(entity, view));
-        this.entities.set(entity.id, visual);
-        this.entityLayer.add(visual.group);
-      }
-      this.updateVisual(visual, entity, ghost, view, dt);
+      const visual = this.entities.acquire(entity.id, () => {
+        const created = this.createVisual(entity, ghost, this.commanderSlot(entity, view));
+        this.entityLayer.add(created.group);
+        return created;
+      });
+      if (visual) this.updateVisual(visual, entity, ghost, view, dt);
     }
-
-    for (const [id, visual] of this.entities) {
-      if (alive.has(id)) continue;
-      this.entityLayer.remove(visual.group);
-      for (const material of visual.buildMaterials) material.dispose();
-      disposeGhostMaterials(visual.group);
-      disposeGroup(visual.group, false);
-      this.entities.delete(id);
-      const ring = this.selectionRings.get(id);
-      if (ring) {
-        this.selectionLayer.remove(ring);
-        ring.geometry.dispose();
-        (ring.material as THREE.Material).dispose();
-        this.selectionRings.delete(id);
-      }
-      this.disposeRangeRing(id);
-    }
+    // Anything not acquired above belongs to a unit that died, a structure that
+    // was destroyed or cancelled, or a building that left vision.
+    this.entities.sweep();
 
     this.syncWrecks(view);
     this.updateConstructionBeams(view);
@@ -964,17 +1003,16 @@ export class BattleScene {
         ? createUnitModel(entity.kind, palette)
         : createBuildingModel(entity.kind, palette);
     // Building materials are cached and shared by the model factory; clone them
-    // per structure so construction translucency cannot tint other entities.
-    if (entity.category === "building") cloneModelMaterials(group);
+    // per structure so construction translucency cannot tint other entities. The
+    // clones are exactly what this visual owns, and therefore what it may free.
+    // A unit keeps the shared materials and owns none — disposing one on a kill
+    // would make every other live hull of that type rebuild its shader.
+    const owned = entity.category === "building" ? cloneModelMaterials(group) : [];
+    const buildMaterials = owned.filter(
+      (material): material is THREE.MeshStandardMaterial => material instanceof THREE.MeshStandardMaterial
+    );
     const turret = (group.getObjectByName("turret") ?? null) as THREE.Object3D | null;
     const rotor = (group.getObjectByName("rotor") ?? null) as THREE.Object3D | null;
-    const buildMaterials = new Set<THREE.MeshStandardMaterial>();
-    group.traverse((child) => {
-      if (!(child instanceof THREE.Mesh)) return;
-      const material = child.material;
-      const list = Array.isArray(material) ? material : [material];
-      for (const entry of list) if (entry instanceof THREE.MeshStandardMaterial) buildMaterials.add(entry);
-    });
     let scaffold: THREE.Object3D | null = null;
     let scaffoldMaterial: THREE.LineBasicMaterial | null = null;
 
@@ -1032,8 +1070,8 @@ export class BattleScene {
       height,
       modelTop,
       scanBlend: 0,
-      buildMaterials: [...buildMaterials],
-      buildColors: [...buildMaterials].map((material) => material.color.clone()),
+      buildMaterials,
+      buildColors: buildMaterials.map((material) => material.color.clone()),
       buildAlpha: 0,
       buildPlanned: false,
       scaffoldMaterial,
@@ -1088,7 +1126,7 @@ export class BattleScene {
     visual.targetFacing = aim;
     const previousX = visual.x;
     const previousY = visual.y;
-    const smoothing = 1 - Math.exp(-dt * (this.team === entity.team ? 18 : 10));
+    const smoothing = damp(dt, this.team === entity.team ? 18 : 10);
     visual.x += (visual.targetX - visual.x) * smoothing;
     visual.y += (visual.targetY - visual.y) * smoothing;
     // Ground hulls are rendered from their *travel*, never from simulation
@@ -1100,8 +1138,8 @@ export class BattleScene {
     const travel = Math.hypot(travelX, travelY);
     const air = entity.category === "unit" && unitDefinition(entity.kind).domain === "air";
     // Aircraft are always nose-first, so they do follow their heading.
-    if (air) visual.facing = lerpAngle(visual.facing, entity.facing, 1 - Math.exp(-dt * 12));
-    visual.aim = lerpAngle(visual.aim, aim, 1 - Math.exp(-dt * 16));
+    if (air) visual.facing = lerpAngle(visual.facing, entity.facing, damp(dt, 12));
+    visual.aim = lerpAngle(visual.aim, aim, damp(dt, 16));
     // Two thresholds, not one. Above `HULL_TRAVEL` the chassis follows where it is
     // actually going. Below it the hull is slow enough that the travel vector is
     // mostly float noise, and driving the chassis from that reads as a vehicle
@@ -1110,9 +1148,9 @@ export class BattleScene {
     // pointed.
     if (travel > HULL_TRAVEL) {
       const desiredHull = Math.atan2(travelY, travelX);
-      visual.hullFacing = lerpAngle(visual.hullFacing, desiredHull, 1 - Math.exp(-dt * 14));
+      visual.hullFacing = lerpAngle(visual.hullFacing, desiredHull, damp(dt, 14));
     } else if (travel > HULL_CRAWL && !air) {
-      visual.hullFacing = lerpAngle(visual.hullFacing, entity.facing, 1 - Math.exp(-dt * 8));
+      visual.hullFacing = lerpAngle(visual.hullFacing, entity.facing, damp(dt, 8));
     }
 
     const building: BuildingState | null = entity.category === "building" ? entity : null;
@@ -1139,7 +1177,7 @@ export class BattleScene {
       const scans =
         entity.kind === "turret" || entity.kind === "aa-turret" || entity.kind === "laser-defense";
       const idle = scans && entity.cooldown <= 0.05;
-      visual.scanBlend = Math.max(0, Math.min(1, visual.scanBlend + (idle ? dt * 0.5 : -dt * 5)));
+      visual.scanBlend = clamp01(visual.scanBlend + (idle ? dt * 0.5 : -dt * 5));
       const scan = scans
         ? (Math.sin(this.elapsed * 0.42 + entity.id * 1.7) * 0.38 +
             Math.sin(this.elapsed * 0.17 + entity.id * 0.9) * 0.16) *
@@ -1459,17 +1497,14 @@ export class BattleScene {
   }
 
   private syncProjectiles(view: MatchView): void {
-    const alive = new Set<number>();
     for (const projectile of view.projectiles) {
-      alive.add(projectile.id);
-      let visual = this.projectiles.get(projectile.id);
-      if (!visual) {
+      const visual = this.projectiles.acquire(projectile.id, () => {
         const mesh = createProjectileMesh(projectile, this.palette, projectile.team);
         mesh.rotation.y = Math.atan2(-(projectile.targetY - projectile.y), projectile.targetX - projectile.x);
         this.projectileLayer.add(mesh);
-        visual = { mesh, lastX: projectile.x, lastY: projectile.y };
-        this.projectiles.set(projectile.id, visual);
-      }
+        return { mesh, lastX: projectile.x, lastY: projectile.y };
+      });
+      if (!visual) continue;
       const mesh = visual.mesh;
       mesh.position.set(projectile.x, projectile.z, projectile.y);
       const dx = projectile.x - visual.lastX;
@@ -1480,13 +1515,7 @@ export class BattleScene {
       visual.lastX = projectile.x;
       visual.lastY = projectile.y;
     }
-
-    for (const [id, visual] of this.projectiles) {
-      if (alive.has(id)) continue;
-      this.projectileLayer.remove(visual.mesh);
-      disposeGroup(visual.mesh, true);
-      this.projectiles.delete(id);
-    }
+    this.projectiles.sweep();
   }
 
   /**
@@ -1495,12 +1524,9 @@ export class BattleScene {
    * vision and never accept clicks: they are scenery.
    */
   private syncWrecks(view: MatchView): void {
-    const seen = new Set<number>();
     for (const effect of view.effects) {
       if (effect.kind !== "wreck") continue;
-      seen.add(effect.id);
-      let wreck = this.wrecks.get(effect.id);
-      if (!wreck) {
+      const wreck = this.wrecks.acquire(effect.id, () => {
         const kind = (effect.modelKind ?? "builder") as UnitKind;
         const model = createUnitModel(kind, TEAM_PALETTES[effect.team]);
         // Burn it: single dark material, no team paint, no glow.
@@ -1522,35 +1548,26 @@ export class BattleScene {
         model.scale.setScalar(0.92);
         model.position.set(effect.x, 0, effect.y);
         this.effectLayer.add(model);
-        wreck = { object: model, material: charred };
-        this.wrecks.set(effect.id, wreck);
-      }
+        return { object: model, material: charred };
+      });
+      if (!wreck) continue;
       // Hold full strength for most of the ttl, then fade in the last 2 s.
       const fade = effect.ttl > 2 ? 1 : Math.max(0, effect.ttl / 2);
       wreck.material.opacity = fade;
     }
-    for (const [id, wreck] of this.wrecks) {
-      if (seen.has(id)) continue;
-      this.effectLayer.remove(wreck.object);
-      disposeGroup(wreck.object, true);
-      this.wrecks.delete(id);
-    }
+    this.wrecks.sweep();
   }
 
   private syncEffects(view: MatchView, dt: number): void {
-    const seen = new Set<number>();
     for (const effect of view.effects) {
-      seen.add(effect.id);
       // Wrecks are static corpses owned by the entity layer, not timed effects.
       if (effect.kind === "wreck") continue;
-      let visual = this.effectVisuals.get(effect.id);
-      if (!visual) {
+      const visual = this.effectVisuals.acquire(effect.id, () => {
         const created = this.createEffectVisual(effect);
-        if (!created) continue;
-        visual = created;
-        this.effectVisuals.set(effect.id, visual);
-        this.effectLayer.add(visual.object);
-      }
+        if (created) this.effectLayer.add(created.object);
+        return created;
+      });
+      if (!visual) continue;
       visual.age += dt;
       const t = Math.min(1, visual.age / Math.max(0.001, visual.ttl));
       if (visual.object instanceof THREE.PointLight) continue;
@@ -1574,16 +1591,10 @@ export class BattleScene {
       }
     }
 
-    for (const [id, visual] of this.effectVisuals) {
-      const stillPresent = seen.has(id) && visual.age <= visual.ttl;
-      if (stillPresent) continue;
-      // Hand the blast's light back dark; it stays in the scene, because
-      // removing it would change the light count and recompile everything.
-      this.blastLights.release(visual.blast?.light);
-      this.effectLayer.remove(visual.object);
-      disposeGroup(visual.object, true);
-      this.effectVisuals.delete(id);
-    }
+    // An effect can still be in the snapshot with its ttl spent — the simulation
+    // prunes on the same tick it publishes, but a 15 Hz network snapshot can show
+    // one frame stale. Both reasons release through the pool's single callback.
+    this.effectVisuals.sweep((visual) => visual.age > visual.ttl);
   }
 
   private createEffectVisual(effect: Effect): EffectVisual | null {
@@ -1874,43 +1885,37 @@ export class BattleScene {
   /* ---------------- Selection and fog ---------------- */
 
   setSelection(ids: Set<number>): void {
-    const existing = new Set(this.selectionRings.keys());
     for (const id of ids) {
-      existing.delete(id);
-      if (this.selectionRings.has(id)) continue;
       const visual = this.entities.get(id);
       if (!visual?.group) continue;
-      const entityRadius = visual.category === "building" ? 60 : 22;
-      const ring = new THREE.Mesh(
+      this.selectionRings.acquire(id, () => {
+        const entityRadius = visual.category === "building" ? 60 : 22;
+        const ring = new THREE.Mesh(
         new THREE.RingGeometry(entityRadius * 0.85, entityRadius, 24),
         new THREE.MeshBasicMaterial({
-          // The ring matches the commander's own colour, which is how you tell
-          // two allied armies apart at a glance. The palette is rebuilt once
-          // per selection; `syncSelection` recolours these every frame anyway.
-          color: paletteForCommander(visual.spawnSlot, visual.team).glow,
-          transparent: true,
-          opacity: 0.9,
-          side: THREE.DoubleSide,
-          depthWrite: false
-        })
-      );
-      ring.rotation.x = -Math.PI / 2;
-      ring.position.y = 2;
-      this.selectionLayer.add(ring);
-      this.selectionRings.set(id, ring);
+            // The ring matches the commander's own colour, which is how you tell
+            // two allied armies apart at a glance. The palette is rebuilt once
+            // per selection; `syncSelection` recolours these every frame anyway.
+            color: paletteForCommander(visual.spawnSlot, visual.team).glow,
+            transparent: true,
+            opacity: 0.9,
+            side: THREE.DoubleSide,
+            depthWrite: false
+          })
+        );
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.y = 2;
+        this.selectionLayer.add(ring);
+        return ring;
+      });
     }
-    for (const id of existing) {
-      const ring = this.selectionRings.get(id);
-      if (!ring) continue;
-      this.selectionLayer.remove(ring);
-      ring.geometry.dispose();
-      (ring.material as THREE.Material).dispose();
-      this.selectionRings.delete(id);
-    }
+    // Deselecting is the only way a ring is released outside a cascade; the
+    // sweep covers it along with any id whose entity has since gone.
+    this.selectionRings.sweep();
   }
 
   private syncSelection(view: MatchView): void {
-    for (const [id, ring] of this.selectionRings) {
+    for (const [id, ring] of this.selectionRings.entries()) {
       const entity = view.entities.get(id);
       if (!entity) {
         ring.visible = false;
@@ -1941,16 +1946,13 @@ export class BattleScene {
    * judge coverage at a glance.
    */
   private syncRangeRings(view: MatchView): void {
-    const seen = new Set<number>();
-    for (const id of this.selectionRings.keys()) {
+    for (const id of this.selectionRings.ids()) {
       const entity = view.entities.get(id);
       if (!entity || entity.category !== "building") continue;
       const radius = buildingActionRadius(entity);
       if (!radius) continue;
-      seen.add(id);
 
-      let entry = this.rangeRings.get(id);
-      if (!entry) {
+      const entry = this.rangeRings.acquire(id, () => {
         // Rings belong to the commander, matching their selection ring.
         const color = paletteForCommander(this.commanderSlot(entity, view), entity.team).glow;
         const ring = new THREE.Mesh(
@@ -1978,33 +1980,23 @@ export class BattleScene {
         ring.renderOrder = 3;
         disc.renderOrder = 2;
         this.selectionLayer.add(disc, ring);
-        entry = { ring, disc };
-        this.rangeRings.set(id, entry);
-      }
+        return { ring, disc };
+      });
+      if (!entry) continue;
       entry.ring.scale.setScalar(radius);
       entry.disc.scale.setScalar(radius);
       entry.ring.position.set(entity.x, 1.8, entity.y);
       entry.disc.position.set(entity.x, 1.7, entity.y);
       (entry.ring.material as THREE.MeshBasicMaterial).opacity = 0.4 + Math.sin(this.elapsed * 3 + id) * 0.12;
     }
-    for (const id of [...this.rangeRings.keys()]) {
-      if (!seen.has(id)) this.disposeRangeRing(id);
-    }
-  }
-
-  private disposeRangeRing(id: number): void {
-    const entry = this.rangeRings.get(id);
-    if (!entry) return;
-    this.selectionLayer.remove(entry.ring, entry.disc);
-    (entry.ring.material as THREE.Material).dispose();
-    (entry.disc.material as THREE.Material).dispose();
-    this.rangeRings.delete(id);
+    // A structure whose guns are out of range, or a deselect, drops the circle.
+    this.rangeRings.sweep();
   }
 
   private updateDestinationLines(view: MatchView): void {
     const positions = this.destinationPositions;
     let cursor = 0;
-    for (const id of this.selectionRings.keys()) {
+    for (const id of this.selectionRings.ids()) {
       const entity = view.entities.get(id);
       // Order intent is private to the commander who gave it. An inspected
       // enemy still gets a selection ring — it is only the destination line
@@ -2051,7 +2043,7 @@ export class BattleScene {
    */
   private updateBuilderQueues(view: MatchView): void {
     const signature: string[] = [];
-    for (const id of this.selectionRings.keys()) {
+    for (const id of this.selectionRings.ids()) {
       const entity = view.entities.get(id);
       if (!entity || entity.category !== "unit" || entity.team !== view.viewerTeam) continue;
       if (entity.jobQueue.length === 0) continue;
@@ -2081,7 +2073,7 @@ export class BattleScene {
     this.queueMarkerGroup.clear();
 
     let shown = 0;
-    for (const id of this.selectionRings.keys()) {
+    for (const id of this.selectionRings.ids()) {
       const entity = view.entities.get(id);
       if (!entity || entity.category !== "unit" || entity.team !== view.viewerTeam) continue;
       let index = 0;
@@ -2181,42 +2173,7 @@ export class BattleScene {
    * repopulate them from the next match's first snapshot.
    */
   rebind(): void {
-    for (const visual of this.entities.values()) {
-      this.entityLayer.remove(visual.group);
-      for (const material of visual.buildMaterials) material.dispose();
-      disposeGhostMaterials(visual.group);
-      disposeGroup(visual.group, false);
-    }
-    this.entities.clear();
-    for (const visual of this.projectiles.values()) {
-      this.projectileLayer.remove(visual.mesh);
-      disposeGroup(visual.mesh, true);
-    }
-    this.projectiles.clear();
-    for (const visual of this.effectVisuals.values()) disposeGroup(visual.object, true);
-    this.effectVisuals.clear();
-    // Whatever was burning when the match ended must not keep lighting the
-    // next one.
-    this.blastLights.clear();
-    for (const wreck of this.wrecks.values()) {
-      this.effectLayer.remove(wreck.object);
-      disposeGroup(wreck.object, true);
-    }
-    this.wrecks.clear();
-    for (const pulse of this.pulses) {
-      this.effectLayer.remove(pulse.group);
-      pulse.ringMaterial.dispose();
-      pulse.discMaterial.dispose();
-      pulse.trailMaterial.dispose();
-    }
-    this.pulses.length = 0;
-    for (const ring of this.selectionRings.values()) {
-      this.selectionLayer.remove(ring);
-      ring.geometry.dispose();
-      (ring.material as THREE.Material).dispose();
-    }
-    this.selectionRings.clear();
-    for (const id of [...this.rangeRings.keys()]) this.disposeRangeRing(id);
+    this.clearDynamicVisuals();
     this.queueMarkerGroup.clear();
     this.clearGhostPreview();
     // Fog is recomputed from the next view; the field drops its eased alpha so
@@ -2226,28 +2183,22 @@ export class BattleScene {
     this.destinationLines.visible = false;
   }
 
-  dispose(): void {
-    this.disposed = true;
-    this.resizeObserver?.disconnect();
-    for (const visual of this.entities.values()) {
-      disposeGhostMaterials(visual.group);
-      disposeGroup(visual.group, false);
-    }
+  /**
+   * Free everything tied to a match: the six pools, their pulses, their badges.
+   *
+   * This used to be two blocks of 35 lines, one for a match switch and one for
+   * teardown, that had already drifted — the teardown half never freed a cloned
+   * structure material, and the switch half unhooked meshes the teardown half
+   * left attached. One pass over the pools means both are the same promise: a
+   * released visual is unhooked and freed exactly once.
+   */
+  private clearDynamicVisuals(): void {
     this.entities.clear();
-    for (const visual of this.projectiles.values()) {
-      this.projectileLayer.remove(visual.mesh);
-      disposeGroup(visual.mesh, true);
-    }
     this.projectiles.clear();
-    for (const visual of this.effectVisuals.values()) disposeGroup(visual.object, true);
     this.effectVisuals.clear();
     // Whatever was burning when the match ended must not keep lighting the
     // next one.
     this.blastLights.clear();
-    for (const wreck of this.wrecks.values()) {
-      this.effectLayer.remove(wreck.object);
-      disposeGroup(wreck.object, true);
-    }
     this.wrecks.clear();
     for (const pulse of this.pulses) {
       this.effectLayer.remove(pulse.group);
@@ -2256,14 +2207,16 @@ export class BattleScene {
       pulse.trailMaterial.dispose();
     }
     this.pulses.length = 0;
+    this.selectionRings.clear();
+    this.rangeRings.clear();
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.resizeObserver?.disconnect();
+    this.clearDynamicVisuals();
     this.pulseRingGeometry.dispose();
     this.pulseDiscGeometry.dispose();
-    for (const ring of this.selectionRings.values()) {
-      ring.geometry.dispose();
-      (ring.material as THREE.Material).dispose();
-    }
-    this.selectionRings.clear();
-    for (const id of [...this.rangeRings.keys()]) this.disposeRangeRing(id);
     this.rangeRingGeometry.dispose();
     this.rangeDiscGeometry.dispose();
     this.queueMarkerGroup.clear();
@@ -2316,12 +2269,6 @@ function createPlacementGrid(map: MatchMap): THREE.Group {
   lines.frustumCulled = false;
   group.add(lines);
   return group;
-}
-
-function lerpAngle(from: number, to: number, t: number): number {
-  let difference = ((to - from + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
-  if (Math.abs(difference) < 0.0001) return to;
-  return from + difference * t;
 }
 
 /** The radius a structure actually works in: gun, interceptor or repair aura. */
@@ -2457,7 +2404,7 @@ function animateBlast(
   fireMaterial.emissiveIntensity = 1.15 * (1 - ballT) ** 1.2;
 
   // Soot: lags behind the fire, drifts up and outward, then fades.
-  const smokeT = Math.min(1, Math.max(0, (t - 0.06) / 0.9));
+  const smokeT = clamp01((t - 0.06) / 0.9);
   for (const puff of blast.smoke) {
     const travel = puff.userData.travel as { x: number; z: number };
     puff.scale.setScalar(radius * (0.16 + smokeT * 0.42));
@@ -2553,26 +2500,6 @@ function createProjectileMesh(projectile: Projectile, ownPalette: TeamPalette, t
     default:
       return new THREE.Mesh(new THREE.SphereGeometry(2, 6, 6), material);
   }
-}
-
-/**
- * `owned` is false for entity models because their geometry and materials are
- * cached and shared across every instance of that unit type.
- */
-function cloneModelMaterials(group: THREE.Object3D): void {
-  const cache = new Map<THREE.Material, THREE.Material>();
-  const clone = (material: THREE.Material): THREE.Material => {
-    const existing = cache.get(material);
-    if (existing) return existing;
-    const copy = material.clone();
-    cache.set(material, copy);
-    return copy;
-  };
-  group.traverse((child) => {
-    if (!(child instanceof THREE.Mesh)) return;
-    const material = child.material;
-    child.material = Array.isArray(material) ? material.map(clone) : clone(material);
-  });
 }
 
 function disposeGroup(object: THREE.Object3D, owned: boolean): void {

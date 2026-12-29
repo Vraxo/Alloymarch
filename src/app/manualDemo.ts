@@ -3,6 +3,7 @@ import { applySnapshot, createView, type MatchView } from "../battle/viewState";
 import { buildingDefinition } from "../content/buildings";
 import { createSimContext } from "../game/context";
 import { SIM_DT } from "../game/constants";
+import { StepClock } from "../engine/stepClock";
 import { createMatch, stepMatch, type Match } from "../game/match";
 import { nearestOpenWorldPoint } from "../game/pathfinding";
 import { createSnapshot } from "../game/snapshot";
@@ -19,6 +20,7 @@ import {
   type Vec2
 } from "../game/types";
 import { worldToTile } from "../game/map";
+import { webglAvailable } from "../battle/quality";
 
 /**
  * Live field-manual demonstrations.
@@ -57,6 +59,13 @@ export const MANUAL_SCENARIOS: ManualScenarioInfo[] = [
  * are the fights that genuinely need the time to develop.
  */
 const DEFAULT_DEMO_SECONDS = 22;
+/**
+ * A manual demonstration is one of several on a page, so it gets a tighter step
+ * budget than a played match: enough to stay in real time on a normal machine,
+ * never enough to starve the rest of the document.
+ */
+const DEMO_MAX_STEPS_PER_FRAME = 4;
+const DEMO_MAX_BACKLOG_STEPS = 5;
 const DEMO_MAP = "dust-basin";
 /**
  * Every demonstration uses the same terrain. A fixed seed means switching
@@ -65,18 +74,6 @@ const DEMO_MAP = "dust-basin";
  */
 const DEMO_SEED = 0x5eed_1a11;
 const HOSTILE_X = 760;
-
-function webglAvailable(): boolean {
-  try {
-    const probe = document.createElement("canvas");
-    const context = probe.getContext("webgl2");
-    if (!context) return false;
-    context.getExtension("WEBGL_lose_context")?.loseContext();
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 export interface ManualScenarioSetup {
   match: Match;
@@ -410,9 +407,14 @@ export class ManualDemo {
   private scenario: ManualScenario = "objective";
   private loopSeconds = DEFAULT_DEMO_SECONDS;
   private frameHandle = 0;
-  private lastFrame = 0;
   private elapsed = 0;
-  private accumulator = 0;
+  /** Banking and catch-up policy, shared with the other scripted hosts. */
+  private readonly clock = new StepClock({
+    stepSeconds: SIM_DT,
+    maxStepsPerFrame: DEMO_MAX_STEPS_PER_FRAME,
+    maxBacklogSteps: DEMO_MAX_BACKLOG_STEPS,
+    maxFrameSeconds: 0.05
+  });
   private disposed = false;
 
   constructor(host: HTMLElement, onScenario?: (scenario: ManualScenarioInfo) => void) {
@@ -473,10 +475,10 @@ export class ManualDemo {
     this.view = view;
     this.scene = scene;
     this.elapsed = 0;
-    this.accumulator = 0;
+    this.clock.reset();
     const info = MANUAL_SCENARIOS.find((entry) => entry.id === scenario);
     this.loopSeconds = info?.loop ?? DEFAULT_DEMO_SECONDS;
-    this.lastFrame = performance.now();
+    this.clock.anchor(performance.now());
     const hostRect = this.host.getBoundingClientRect();
     const framing = manualScenarioCamera(
       match,
@@ -494,16 +496,13 @@ export class ManualDemo {
 
   private frame = (now: number): void => {
     if (this.disposed || !this.match || !this.scene || !this.view) return;
-    const dt = this.lastFrame === 0 ? 0.016 : Math.min(0.05, (now - this.lastFrame) / 1000);
-    this.lastFrame = now;
+    const dt = this.clock.tick(now);
     this.elapsed += dt;
-    this.accumulator = Math.min(this.accumulator + dt, SIM_DT * 5);
-    let steps = 0;
-    while (this.accumulator >= SIM_DT && steps < 4 && this.match.state.phase === "playing") {
-      stepMatch(this.match, SIM_DT);
-      this.accumulator -= SIM_DT;
-      steps += 1;
-    }
+    this.clock.add(dt);
+    // A scenario that ends early (one side wiped) simply stops paying out the
+    // bank; the restart below clears it.
+    const steps = this.match.state.phase === "playing" ? this.clock.drain() : 0;
+    for (let index = 0; index < steps; index += 1) stepMatch(this.match, SIM_DT);
     if (steps > 0) {
       applySnapshot(this.view, createSnapshot(this.match.state, 0, []), []);
       this.match.state.events = [];

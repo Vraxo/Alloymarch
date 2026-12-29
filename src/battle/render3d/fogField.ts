@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { clamp, clampByte } from "../../engine/math";
 import type { MatchView } from "../viewState";
 
 /**
@@ -295,7 +296,7 @@ export class FogField {
   }
 
   sync(view: MatchView, dt: number): void {
-    const step = Math.max(0, Math.min(0.25, dt));
+    const step = clamp(dt, 0, 0.25);
     this.elapsed += step;
     // The wind always advances, whether or not the mask needs re-uploading. Its
     // heading turns slowly, so the bank curves across the field instead of
@@ -344,7 +345,7 @@ export class FogField {
       // The mask is the eased fog *coverage*: 0 where the player can see, up to
       // UNSEEN_ALPHA over ground they have never looked at. The shader
       // multiplies its own drift by this, so it can never cover seen ground.
-      const value = Math.round(Math.max(0, Math.min(1, raw[index] / UNSEEN_ALPHA)) * 255);
+      const value = clampByte((raw[index] / UNSEEN_ALPHA) * 255);
       const offset = index * 4;
       pixel[offset] = value;
       pixel[offset + 1] = value;

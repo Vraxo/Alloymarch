@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { clamp01, clampByte } from "../../engine/math";
 import { TERRAIN_GROUND, TERRAIN_LAVA, TERRAIN_POOL, TERRAIN_ROCK, TERRAIN_WATER, type MatchMap } from "../../game/types";
 import { createLavaField } from "./lavaField";
 import { applyWaterSurface } from "./waterTexture";
@@ -619,7 +620,7 @@ export function blurMask(data: Uint8ClampedArray, width: number, height: number,
     }
   }
   for (let index = 0; index < width * height; index += 1) {
-    const value = Math.max(0, Math.min(255, source[index]));
+    const value = clampByte(source[index]);
     data[index * 4] = value;
     data[index * 4 + 1] = value;
     data[index * 4 + 2] = value;
@@ -678,8 +679,8 @@ function createWaterSurface(map: MatchMap, waterTiles: { x: number; y: number }[
       const wobble =
         Math.sin(x * 0.021 + Math.sin(y * 0.014) * 1.8) * 0.5 + Math.sin(y * 0.026 + 1.3) * 0.5;
       // Only nudge the very edge of the bank; the body of the pool stays solid.
-      const edgeWeight = Math.max(0, Math.min(1, (current / 255 - 0.55) / 0.35));
-      const value = Math.max(0, Math.min(255, current + wobble * 26 * (1 - edgeWeight) + 26 * edgeWeight));
+      const edgeWeight = clamp01((current / 255 - 0.55) / 0.35);
+      const value = clampByte(current + wobble * 26 * (1 - edgeWeight) + 26 * edgeWeight);
       maskData.data[offset] = value;
       maskData.data[offset + 1] = value;
       maskData.data[offset + 2] = value;

@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { clampByte } from "../../engine/math";
 import type { MatchMap } from "../../game/types";
 
 /**
@@ -133,7 +134,7 @@ export function featherLavaMask(data: Uint8ClampedArray, width: number, height: 
       const warp =
         Math.sin(x * 0.055 + Math.sin(y * 0.031) * 2.1) * 0.5 +
         Math.sin(y * 0.047 - 1.2 + Math.sin(x * 0.026) * 1.7) * 0.5;
-      const value = Math.max(0, Math.min(255, Math.round(current * 255 + warp * 90 * (1 - current))));
+      const value = clampByte(current * 255 + warp * 90 * (1 - current));
       data[offset] = value;
       data[offset + 1] = value;
       data[offset + 2] = value;

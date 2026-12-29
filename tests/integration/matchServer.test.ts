@@ -4,6 +4,7 @@ import type { Client } from "../../server/core/types";
 import { PROTOCOL_VERSION } from "../../src/multiplayer/protocol";
 import type { ClientMessage, ServerMessage } from "../../src/multiplayer/protocol";
 import { MAX_DISCONNECT_SECONDS } from "../../server/core/types";
+import { botNameFor } from "../../src/game/difficulty";
 
 /**
  * The authoritative match server, driven in-process.
@@ -248,6 +249,36 @@ describe("match server: matchmaking", () => {
     send(solo, { type: "find-match", practice: true, difficulty: "hard" });
     const bots = last(solo, "match-start")!.info.players.filter((player) => player.isBot);
     expect(bots).toHaveLength(2);
+  });
+
+  /**
+   * The seat names a client sees must come from `src/game/difficulty`, the table
+   * the browser uses too. The server used to build these strings with its own
+   * ternary, which meant a rank renamed in the menu kept the old name online.
+   */
+  it("names practice bots from the shared difficulty table", () => {
+    for (const difficulty of ["easy", "normal", "hard"] as const) {
+      const solo = makeClient(current, `bot-${difficulty}`, "Solo");
+      send(solo, { type: "find-match", practice: true, difficulty });
+      const bots = last(solo, "match-start")!.info.players.filter((player) => player.isBot);
+      expect(bots.length).toBeGreaterThan(0);
+      for (const bot of bots) expect(bot.name).toBe(botNameFor(difficulty));
+    }
+  });
+
+  /**
+   * `difficulty` arrives on an unvalidated socket message. Before this check the
+   * server forwarded it straight into a seat, so a crafted value produced a bot
+   * whose rank no part of the game could describe — and, worse, one the bot
+   * controller was built with a key that does not exist in its tuning table.
+   */
+  it("rejects a practice rank that is not in the table", () => {
+    const solo = makeClient(current, "a", "Solo");
+    current.handleMessage(solo, { type: "find-match", practice: true, difficulty: "impossible" } as unknown as ClientMessage);
+    const bots = last(solo, "match-start")?.info.players.filter((player) => player.isBot) ?? [];
+    expect(bots.length).toBeGreaterThan(0);
+    // Falls back to the default rank rather than inventing one.
+    for (const bot of bots) expect(bot.name).toBe(botNameFor("normal"));
   });
 
   it("rejects an unknown fog mode instead of defaulting silently", () => {

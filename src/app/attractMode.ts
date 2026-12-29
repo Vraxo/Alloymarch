@@ -2,6 +2,7 @@ import { BattleScene } from "../battle/render3d/battleScene";
 import { applySnapshot, createView, type MatchView } from "../battle/viewState";
 import { createBot, thinkAndEnqueue, type BotController } from "../game/ai";
 import { SIM_DT } from "../game/constants";
+import { StepClock } from "../engine/stepClock";
 import { MAP_PRESETS } from "../game/map";
 import { createMatch, stepMatch, type Match } from "../game/match";
 import { createSnapshot } from "../game/snapshot";
@@ -16,6 +17,7 @@ import {
 import { createSimContext } from "../game/context";
 import { nearestOpenWorldPoint } from "../game/pathfinding";
 import { spawnUnit } from "../game/structures";
+import { webglAvailable } from "../battle/quality";
 
 /**
  * Menu attract mode.
@@ -31,6 +33,13 @@ const PREROLL_SECONDS = 52;
 const WARMUP_STEPS = 240;
 /** Steps per idle frame while the rest of the warm-up catches up. */
 const WARMUP_SLICE = 90;
+/**
+ * Most live steps one frame may run, and the most debt it may carry.
+ *
+ * The backdrop is decorative: it must never cost a menu its frame budget, so a
+ * frame that falls behind drops simulation rather than compounding the debt.
+ */
+const MAX_STEPS_PER_FRAME = 6;
 const MAX_PREVIEW_MATCH_SECONDS = 300;
 const POST_MATCH_SECONDS = 5;
 const ATTRACT_ZOOM = 0.64;
@@ -45,18 +54,6 @@ const EDGE_MARGIN = 32;
 const CLOSE_COMBAT_RANGE = 1650;
 const CLUSTER_RADIUS = 540;
 const BLAST_CLUSTER_RADIUS = 620;
-
-function webglAvailable(): boolean {
-  try {
-    const probe = document.createElement("canvas");
-    const context = probe.getContext("webgl2");
-    if (!context) return false;
-    context.getExtension("WEBGL_lose_context")?.loseContext();
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 export class AttractMode {
   private host: HTMLElement;
@@ -73,13 +70,18 @@ export class AttractMode {
   private drift: Vec2 = { x: 0, y: 0 };
   private driftDirection: Vec2 = { x: 1, y: 0 };
   private nextFocusAt = 0;
-  private accumulator = 0;
+  /** Banking and catch-up policy for the preview match. See `StepClock`. */
+  private readonly clock = new StepClock({
+    stepSeconds: SIM_DT,
+    maxStepsPerFrame: MAX_STEPS_PER_FRAME,
+    maxBacklogSteps: MAX_STEPS_PER_FRAME,
+    maxFrameSeconds: 0.05
+  });
   private postMatch = 0;
   private elapsed = 0;
   /** Deferred attract warm-up steps, drained a slice per frame. */
   private pendingSteps = 0;
   private frameHandle = 0;
-  private lastFrame = 0;
   private disposed = false;
 
   constructor(host: HTMLElement, onScene?: (name: string) => void) {
@@ -92,7 +94,7 @@ export class AttractMode {
     // Reduced-motion users still get a live battlefield, but the establishing
     // drift runs at a much lower speed instead of freezing the camera.
     window.addEventListener("resize", this.renderStill);
-    this.lastFrame = performance.now();
+    this.clock.anchor(performance.now());
     this.frameHandle = requestAnimationFrame(this.frame);
   }
 
@@ -121,12 +123,12 @@ export class AttractMode {
     cancelAnimationFrame(this.frameHandle);
     this.frameHandle = 0;
     // Catch up rather than jumping the camera when frames resume.
-    this.lastFrame = performance.now();
+    this.clock.anchor(performance.now());
   }
 
   resume(): void {
     if (this.disposed || !this.scene || this.frameHandle) return;
-    this.lastFrame = performance.now();
+    this.clock.anchor(performance.now());
     this.frameHandle = requestAnimationFrame(this.frame);
   }
 
@@ -177,7 +179,7 @@ export class AttractMode {
     this.view = createView(match.state.map, 0, 0);
     this.scene = scene;
     this.bots = [createBot(0, "hard"), createBot(1, "hard")];
-    this.accumulator = 0;
+    this.clock.reset();
     this.postMatch = 0;
     this.elapsed = 0;
     this.nextFocusAt = FOCUS_INTERVAL * 0.75;
@@ -276,8 +278,7 @@ export class AttractMode {
 
   private frame = (now: number): void => {
     if (this.disposed) return;
-    const dt = this.lastFrame === 0 ? 0.016 : Math.min(0.05, (now - this.lastFrame) / 1000);
-    this.lastFrame = now;
+    const dt = this.clock.tick(now);
     this.advance(dt);
     if (this.disposed) return;
     this.frameHandle = requestAnimationFrame(this.frame);
@@ -304,18 +305,14 @@ export class AttractMode {
     }
 
     if (match.state.phase === "playing" && match.state.time < MAX_PREVIEW_MATCH_SECONDS) {
-      this.accumulator = Math.min(this.accumulator + dt, SIM_DT * 6);
-      let steps = 0;
-      while (
-        this.accumulator >= SIM_DT &&
-        steps < 6 &&
-        match.state.phase === "playing" &&
-        match.state.time < MAX_PREVIEW_MATCH_SECONDS
-      ) {
+      this.clock.add(dt);
+      const steps = this.clock.drain();
+      for (let index = 0; index < steps; index += 1) {
+        // The preview is a loop, not a match: it stops at the time limit or as
+        // soon as one side is eliminated, and the leftover bank is discarded.
+        if (match.state.phase !== "playing" || match.state.time >= MAX_PREVIEW_MATCH_SECONDS) break;
         for (const bot of this.bots) thinkAndEnqueue(match.state, bot);
         stepMatch(match, SIM_DT);
-        this.accumulator -= SIM_DT;
-        steps += 1;
       }
       if (steps > 0) this.publishState();
     } else {

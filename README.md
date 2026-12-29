@@ -155,9 +155,10 @@ The simulator prints the winner, duration, per-player economy, army composition 
 ## Architecture in one minute
 
 ```
+src/engine                the game's own primitives: math, formatting, step clock, pools
 src/game, src/content     pure deterministic simulation (no DOM, no Three.js, no Node)
 src/battle                browser host: Three.js scene, HUD, input, audio, controller
-src/app                   menus, skirmish setup, multiplayer lobby
+src/app                   menus, skirmish setup, multiplayer lobby, shared DOM
 src/multiplayer           shared wire protocol + browser WebSocket client
 server                    authoritative rooms, command validation, snapshots, static dist
 scripts                   headless simulation, multiplayer smoke test, guards
@@ -165,6 +166,27 @@ tests                     determinism, commands, AI, fog of war, maps, protocol
 ```
 
 The browser, the AI and the server all call the same `createMatch` and `stepMatch`. The AI is just a command producer, not a privileged simulation shortcut. Snapshots are built by `createSnapshot(state, viewerTeam)` and filtered through fog of war before they reach a client.
+
+### The engine layer
+
+There is no third-party game engine here, so the game grew its own bottom layer:
+`src/engine`. It holds the primitives two or more hosts have to agree on — angle
+wrapping, clamping, number and colour formatting, the fixed-step banking clock, the
+per-frame visual pool — and nothing else. It cannot import `three`, the DOM, `src/game`
+or anything above it, and `npm run test:architecture` fails the build if it ever does.
+The engine is also compiled under `tsconfig.server.json` with `lib: ["ES2022"]` and no
+DOM types, so an accidental `window` reference is a type error, not a browser-only
+surprise.
+
+The rule for what earns a place: **a module joins the engine when two hosts need the
+same behaviour, not when two files have similar code.** Three call sites rounding a
+number is a primitive. Two call sites that merely *look* alike but disagree about what
+a frame means — the battle loop, the attract backdrop, the manual's demonstrations —
+stay separate, and only the part they genuinely share moves down. Anything that is one
+screen's layout, wording or click handling belongs in the shell, however tidy it would
+look in a shared folder. That is why `src/engine` is four small files and not a
+`utils.js`: a primitive has a definition of correctness that a caller cannot see, so
+two implementations can be quietly different.
 
 See [ARCHITECTURE.md](./ARCHITECTURE.md) for tick order, the wire protocol, determinism rules and the reconnect lifecycle.
 
@@ -182,7 +204,8 @@ Two known limits: floating-point math is deterministic on a given engine/browser
 ```
 index.html                Vite entry + inline favicon
 src/main.ts               boot
-src/app/                  App shell, screens, styles
+src/app/                  App shell, screens, styles, shared DOM (modals, prefs)
+src/engine/               host-neutral primitives: math, format, step clock, pools
 src/game/                 simulation, commands, AI, fog, snapshots
 src/content/              units and buildings data tables
 src/battle/               renderer, HUD, input, controller

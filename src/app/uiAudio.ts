@@ -11,6 +11,8 @@
  * browsers that block autoplay until the first pointer gesture.
  */
 
+import { clamp01 } from "../engine/math";
+
 export type UiSound = "click" | "confirm" | "back" | "error";
 
 const SOUND_FILES: Record<UiSound, string> = {
@@ -180,7 +182,7 @@ export class MenuMusic {
   }
 }
 
+/** A missing or non-numeric level means "as loud as it was designed to be". */
 function clampVolume(volume: number): number {
-  if (!Number.isFinite(volume)) return 1;
-  return Math.max(0, Math.min(1, volume));
+  return Number.isFinite(volume) ? clamp01(volume) : 1;
 }

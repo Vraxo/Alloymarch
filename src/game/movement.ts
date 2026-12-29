@@ -1,3 +1,4 @@
+import { clamp, PI, wrapAngle } from "../engine/math";
 import { clampPointToMap } from "./util";
 import { unitDefinition } from "../content/units";
 import { findPath, isBlocked, nearestOpenWorldPoint, type NavGrid } from "./pathfinding";
@@ -56,16 +57,14 @@ export function turnRate(unit: UnitState): number {
  */
 export function steerToward(unit: UnitState, desired: number, dt: number): number {
   const rate = turnRate(unit);
-  let delta = desired - unit.facing;
-  while (delta > Math.PI) delta -= Math.PI * 2;
-  while (delta < -Math.PI) delta += Math.PI * 2;
+  const delta = wrapAngle(desired - unit.facing);
   const maxTurn = rate * dt;
-  const applied = Math.max(-maxTurn, Math.min(maxTurn, delta));
+  const applied = clamp(delta, -maxTurn, maxTurn);
   unit.facing += applied;
-  if (Math.abs(unit.facing) > Math.PI * 4) {
+  if (Math.abs(unit.facing) > PI * 4) {
     // Keep the stored heading bounded so long matches never drift into
     // precision problems.
-    unit.facing = Math.atan2(Math.sin(unit.facing), Math.cos(unit.facing));
+    unit.facing = wrapAngle(unit.facing);
   }
   return Math.abs(delta - applied);
 }

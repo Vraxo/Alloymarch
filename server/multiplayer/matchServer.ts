@@ -4,6 +4,8 @@ import { createMatch } from "../../src/game/match";
 import { createSnapshot } from "../../src/game/snapshot";
 import { SNAPSHOT_HZ } from "../../src/game/constants";
 import { isFogMode, normalizeFogMode, type FogMode } from "../../src/game/fog";
+import { botNameFor, incomeMultiplierFor, normalizeDifficulty } from "../../src/game/difficulty";
+import type { BotDifficulty } from "../../src/game/types";
 import type { Command, SimEvent, TeamId } from "../../src/game/types";
 import { advanceRoom } from "./roomTick";
 import {
@@ -127,7 +129,7 @@ export class MatchServer {
         const mapId = this.readMapId(client, message.mapId);
         if (mapId === null) return;
         if (message.practice) {
-          this.createRoom(client, true, message.difficulty ?? "normal", fogMode, mapId);
+          this.createRoom(client, true, normalizeDifficulty(message.difficulty), fogMode, mapId);
         } else {
           this.joinQueue(client, fogMode, mapId, message.size === 4 ? 4 : 2);
         }
@@ -141,7 +143,7 @@ export class MatchServer {
         if (fogMode === null) return;
         const mapId = this.readMapId(client, message.mapId);
         if (mapId === null) return;
-        this.createRoom(client, Boolean(message.practice), message.difficulty ?? "normal", fogMode, mapId);
+        this.createRoom(client, Boolean(message.practice), normalizeDifficulty(message.difficulty), fogMode, mapId);
         return;
       }
       case "join-room":
@@ -283,7 +285,7 @@ export class MatchServer {
   private createRoom(
     client: Client,
     practice: boolean,
-    difficulty: "easy" | "normal" | "hard",
+    difficulty: BotDifficulty,
     fogMode: FogMode,
     mapId: string
   ): void {
@@ -358,9 +360,10 @@ export class MatchServer {
 
   private addBotSeat(
     room: Room,
-    options: { team?: TeamId; spawnSlot?: number; difficulty?: "easy" | "normal" | "hard" }
+    /** Every field here can come from a socket, so all of it is sanitised. */
+    options: { team?: TeamId; spawnSlot?: number; difficulty?: unknown }
   ): void {
-    const difficulty = options.difficulty ?? "normal";
+    const difficulty = normalizeDifficulty(options.difficulty);
     const seat = nextSeat(room.players);
     if (!seat) return;
     const team = options.team !== undefined ? normalizeTeam(options.team) : seat.team;
@@ -381,7 +384,7 @@ export class MatchServer {
     }
     room.players.push({
       playerId: room.players.length,
-      name: `${difficulty === "hard" ? "Veteran" : difficulty === "easy" ? "Recruit" : "Marshal"} AI`,
+      name: botNameFor(difficulty),
       team,
       spawnSlot,
       isBot: true,
@@ -458,7 +461,7 @@ export class MatchServer {
     this.sendRoomState(room);
   }
 
-  private addBot(client: Client, message: { team?: TeamId; spawnSlot?: number; difficulty?: "easy" | "normal" | "hard" }): void {
+  private addBot(client: Client, message: { team?: TeamId; spawnSlot?: number; difficulty?: unknown }): void {
     const room = this.clientLobby(client);
     if (!room) return;
     if (!this.isHost(room, client)) {
@@ -561,7 +564,7 @@ export class MatchServer {
         spawnSlot: player.spawnSlot,
         isBot: player.isBot,
         difficulty: player.difficulty ?? undefined,
-        incomeMultiplier: player.difficulty === "hard" ? 1.15 : player.difficulty === "easy" ? 0.9 : 1
+        incomeMultiplier: incomeMultiplierFor(player.difficulty)
       }))
     });
     room.match = match;

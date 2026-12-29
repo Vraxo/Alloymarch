@@ -2,6 +2,7 @@ import { PROTOCOL_VERSION } from "./protocol";
 import type { RoomInfo, ClientMessage, MatchStartInfo, ServerMessage } from "./protocol";
 import type { FogMode } from "../game/fog";
 import type { BotDifficulty, Command, MatchResult, MatchSnapshot, TeamId } from "../game/types";
+import { clearPreference, PREF_KEYS, readText, writeText } from "../app/preferences";
 
 /** Browser networking client with token-based reconnect for online matches. */
 
@@ -24,7 +25,7 @@ export interface OnlineHandlers {
 
 type Listener = Partial<OnlineHandlers>;
 
-const RESUME_KEY = "alloymarch.resumeToken";
+
 
 export class OnlineClient {
   private socket: WebSocket | null = null;
@@ -40,7 +41,7 @@ export class OnlineClient {
   private lastPingSentAt = 0;
 
   constructor(private readonly url?: string) {
-    this.resumeToken = window.localStorage.getItem(RESUME_KEY);
+    this.resumeToken = readText(PREF_KEYS.resumeToken);
   }
 
   get connectionState(): ConnectionState {
@@ -200,7 +201,7 @@ export class OnlineClient {
     switch (message.type) {
       case "welcome":
         this.resumeToken = message.resumeToken;
-        window.localStorage.setItem(RESUME_KEY, message.resumeToken);
+        writeText(PREF_KEYS.resumeToken, message.resumeToken);
         this.emit("welcome", { name: message.name, resumeToken: message.resumeToken });
         break;
       case "queue-status":
@@ -335,7 +336,7 @@ export class OnlineClient {
 
   private forgetResumeToken(): void {
     this.resumeToken = null;
-    window.localStorage.removeItem(RESUME_KEY);
+    clearPreference(PREF_KEYS.resumeToken);
   }
 
   surrender(): void {

@@ -1,5 +1,6 @@
 import { unitDefinition } from "../content/units";
-import { acquireTarget, addEffect, canWeaponTarget, distance, tryFireAtTarget, targetInRange, weaponFor } from "./combat";
+import { acquireTarget, addEffect, canWeaponTarget, tryFireAtTarget, targetInRange, weaponFor } from "./combat";
+import { angleBetween, distance } from "../engine/math";
 import type { SimContext } from "./context";
 import { advanceUnit, isAirUnit, moveGoalNear, stopUnit } from "./movement";
 import { promoteBuilderJob } from "./builderJobs";
@@ -27,7 +28,7 @@ export function updateUnits(ctx: SimContext, dt: number): void {
  * toward whatever it is currently firing at.
  */
 function aimAt(unit: UnitState, target: { x: number; y: number }): void {
-  unit.aim = Math.atan2(target.y - unit.y, target.x - unit.x);
+  unit.aim = angleBetween(unit, target);
 }
 
 function updateUnit(ctx: SimContext, unit: UnitState, dt: number): void {
