@@ -240,6 +240,73 @@ describe("field pause menu", () => {
     }
   });
 
+  /*
+   * Coupling that only exists because the pause menu lives in its own module now.
+   *
+   * The menu edits the mouse scheme, but the scheme belongs to the HUD's input layer
+   * and is quoted in the hint lines all over the command panel. A split that forgot to
+   * hand the change back would still save it to storage, still show the correct toggle
+   * on next launch — and leave the on-screen hints naming the wrong mouse button for
+   * the rest of the match.
+   */
+  it("relabels the HUD's own hints when the pause menu changes the mouse scheme", () => {
+    const game = harness();
+    const controls = vi.fn();
+    (game.callbacks as { onControlSettingsChanged?: () => void }).onControlSettingsChanged = controls;
+    // The HUD writes DOM at most ten times a second, so the test drives the clock
+    // instead of hoping two calls land far enough apart.
+    let clock = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    try {
+      const view = createView(createMap(20261205, "dust-basin"), 0, 0);
+      game.hud.update(view, new Set(), { placementKind: null });
+      expect(game.host.textContent).toContain("Right-click to move");
+
+      game.hud.showPause({ online: false });
+      (game.host.querySelector('[data-action="pause-settings"]') as HTMLButtonElement).click();
+      const toggles = game.host.querySelectorAll(".pause-toggle-row .toggle");
+      (toggles[1] as HTMLButtonElement).click();
+
+      expect(controls).toHaveBeenCalledTimes(1);
+      // The menu rebuilt itself on the spot, so the toggle is showing the new state.
+      const reopened = game.host.querySelector(".pause-panel")!;
+      expect(reopened.querySelector(".modal-title")?.textContent).toBe("FIELD CONFIGURATION");
+      expect((reopened.querySelectorAll(".pause-toggle-row .toggle")[1] as HTMLButtonElement).getAttribute("aria-pressed")).toBe("true");
+
+      clock += 200;
+      game.hud.update(view, new Set(), { placementKind: null });
+      expect(game.host.textContent).toContain("Left-click to move");
+      expect(game.host.textContent).not.toContain("Right-click to move");
+    } finally {
+      game.cleanup();
+    }
+  });
+
+  it("keeps the online state it was shown with when returning to the list", () => {
+    const game = harness();
+    try {
+      game.hud.showPause({ online: true });
+      (game.host.querySelector('[data-action="pause-settings"]') as HTMLButtonElement).click();
+      (game.host.querySelector('[data-action="pause-back"]') as HTMLButtonElement).click();
+      const panel = game.host.querySelector(".pause-panel")!;
+      expect(panel.querySelector(".modal-title")?.textContent).toBe("MATCH PAUSED");
+      expect(panel.querySelector(".modal-copy")?.textContent).toBe("Online matches keep running.");
+    } finally {
+      game.cleanup();
+    }
+  });
+
+  it("ignores a reopen before any match was paused", () => {
+    const game = harness();
+    try {
+      game.hud.goToPauseMenu();
+      expect(game.host.querySelector(".pause-panel")).toBeNull();
+      expect(game.host.querySelector(".overlay-screen.hidden")).not.toBeNull();
+    } finally {
+      game.cleanup();
+    }
+  });
+
   it("puts a pause button left of the credits for keyboard-free play", () => {
     const game = harness();
     try {

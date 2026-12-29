@@ -20,15 +20,15 @@ import { paletteForCommander } from "./render3d/models";
 import { AIR_VISUAL_HEIGHT, type BattleScene } from "./render3d/battleScene";
 import { entityForSelection, renderableEntities, type MatchView } from "./viewState";
 import { clear, el } from "../app/dom";
-import { toggleRow, volumeRow } from "../app/settingsControls";
+import { hideModal, showModal, type ModalAction } from "../app/modalPanel";
+import { PauseMenu } from "./pauseMenu";
 import { cssPercent, formatClock, formatCost, formatPercent, toCssColor } from "../engine/format";
 import { clamp01 } from "../engine/math";
 import { iconMarkup, type IconKey } from "./icons";
 import { buildingPreviewMarkup, unitPreviewMarkup } from "./render3d/buildingPreview";
 import { toggleFullscreen } from "../app/fullscreen";
 import type { AudioSettings } from "../audio/audioSettings";
-import { loadMouseScheme, mouseButtonLabels, saveMouseScheme } from "../app/controlSettings";
-import { isEdgeScrollEnabled, setEdgeScrollEnabled } from "../app/preferences";
+import { loadMouseScheme, mouseButtonLabels, type MouseScheme } from "../app/controlSettings";
 import { isPlannedStructure } from "../game/construction";
 
 /**
@@ -147,14 +147,12 @@ export class BattleHud {
   private readonly commandHead: HTMLElement;
   private readonly commandGrid: HTMLElement;
   private readonly commandFooter: HTMLElement;
-  private readonly pauseOverlay: HTMLElement;
-  /** True while the settings screen, rather than the pause list, is showing. */
-  private pauseSettingsVisible = false;
   private readonly resultsOverlay: HTMLElement;
+  /** Field pause menu and its settings screen; owns its own overlay. */
+  private readonly pauseMenu: PauseMenu;
   private dragRect: { x0: number; y0: number; x1: number; y1: number } | null = null;
   private alerts: AlertEntry[] = [];
   private alertId = 1;
-  private pauseOptions: { online: boolean } | null = null;
   private lastSignature = "";
   private lastDomUpdate = 0;
   private queueBars: { element: HTMLElement; buildingId: number; index: number }[] = [];
@@ -250,9 +248,20 @@ export class BattleHud {
     this.toast = el("div", "toast");
     this.root.appendChild(this.toast);
 
-    this.pauseOverlay = el("div", "overlay-screen hidden");
+    this.pauseMenu = new PauseMenu({
+      onTogglePause: () => callbacks.onTogglePause(),
+      onRestart: () => callbacks.onRestart(),
+      onExit: () => callbacks.onExit(),
+      onSurrender: () => callbacks.onSurrender(),
+      onToggleFullscreen: () => callbacks.onToggleFullscreen(),
+      getAudioSettings: () => callbacks.getAudioSettings(),
+      setAudioSettings: (settings) => callbacks.setAudioSettings(settings),
+      onControlSettingsChanged: () => this.controlsChanged(),
+      mouseScheme: () => this.scheme,
+      setMouseScheme: (scheme) => this.applyMouseScheme(scheme)
+    });
     this.resultsOverlay = el("div", "overlay-screen hidden");
-    this.root.append(this.pauseOverlay, this.resultsOverlay);
+    this.root.append(this.pauseMenu.element, this.resultsOverlay);
 
     this.layout();
     window.addEventListener("resize", this.handleResize);
@@ -1097,161 +1106,44 @@ export class BattleHud {
 
   /* ---------------- overlays ---------------- */
 
-  /**
-   * Field pause menu. Escape during a match opens this; it is also where the
-   * commander reaches settings without leaving the battle. The panel rebuilds
-   * itself when settings change so toggles and sliders stay truthful.
+  /*
+   * Pause menu. The panel itself lives in `./pauseMenu.ts`; these are the
+   * entry points the controller and the input layer already call.
    */
-  goToPauseMenu(): void {
-    const options = this.pauseOptions;
-    if (!options) return;
-    this.pauseSettingsVisible = false;
-    this.pauseOverlay.classList.remove("hidden");
-    clear(this.pauseOverlay);
-    const panel = el("div", "modal-panel pause-panel");
-    panel.append(
-      el("div", "modal-tag", "FIELD PAUSE"),
-      el("h2", "modal-title", options.online ? "MATCH PAUSED" : "BATTLE PAUSED"),
-      // One line of state. The old panel stacked four paragraphs of explanation
-      // above the buttons, which pushed the actions down the screen for no gain.
-      el(
-        "p",
-        "modal-copy modal-copy-quiet",
-        options.online ? "Online matches keep running." : "Esc or click outside to resume."
-      )
-    );
 
-    // A plain vertical list: one full-width button per action, in the order a
-    // commander actually reaches for them. Settings still live on their own
-    // screen, because a pause menu is a list of things to do, not a slider wall.
-    const actions = el("div", "pause-actions");
-    const resume = el("button", "primary-button", options.online ? "RETURN TO BATTLE" : "RESUME");
-    resume.type = "button";
-    resume.addEventListener("click", () => {
-      // The controller owns pause state and hides the overlay.
-      this.callbacks.onTogglePause();
-    });
-    actions.appendChild(resume);
-
-    const settingsButton = el("button", "ghost-button", "SETTINGS");
-    settingsButton.type = "button";
-    settingsButton.dataset.action = "pause-settings";
-    settingsButton.addEventListener("click", () => this.showPauseSettings(options));
-    actions.appendChild(settingsButton);
-
-    if (!options.online) {
-      const restart = el("button", "ghost-button", "RESTART SKIRMISH");
-      restart.type = "button";
-      restart.addEventListener("click", () => this.callbacks.onRestart());
-      actions.appendChild(restart);
-    }
-
-    const exit = el("button", "ghost-button", "ABANDON MISSION");
-    exit.type = "button";
-    exit.addEventListener("click", () => this.callbacks.onExit());
-    actions.appendChild(exit);
-
-    // Surrender is last and separated: it ends the match, so it should not sit
-    // a stray click away from the button used to get back into it.
-    const surrender = el("button", "danger-button", "SURRENDER");
-    surrender.type = "button";
-    surrender.addEventListener("click", () => this.callbacks.onSurrender());
-    actions.appendChild(surrender);
-
-    panel.appendChild(actions);
-    this.pauseOverlay.appendChild(panel);
-    // Clicking the dimmed field outside the panel resumes, the way every other
-    // game's pause screen does. Only a click that lands on the backdrop itself
-    // counts, so dragging a slider never dismisses the menu.
-    this.pauseOverlay.onclick = (event) => {
-      if (event.target !== this.pauseOverlay) return;
-      event.stopPropagation();
-      this.callbacks.onTogglePause();
-    };
-  }
-
-  /**
-   * The settings screen, reached from the pause menu. It replaces the pause
-   * panel in place so Escape still resumes the match from either one.
-   */
-  showPauseSettings(options: { online: boolean }): void {
-    this.pauseOptions = options;
-    this.pauseSettingsVisible = true;
-    this.pauseOverlay.classList.remove("hidden");
-    clear(this.pauseOverlay);
-    const panel = el("div", "modal-panel pause-panel");
-    panel.append(
-      el("div", "modal-tag", "SETTINGS"),
-      el("h2", "modal-title", "FIELD CONFIGURATION"),
-      el("p", "modal-copy modal-copy-quiet", "Changes apply immediately and are stored on this device.")
-    );
-    panel.appendChild(this.pauseSettings());
-    const actions = el("div", "modal-actions modal-actions-stacked");
-    const back = el("button", "primary-button", "BACK");
-    back.type = "button";
-    back.dataset.action = "pause-back";
-    back.addEventListener("click", () => this.goToPauseMenu());
-    actions.appendChild(back);
-    panel.appendChild(actions);
-    this.pauseOverlay.appendChild(panel);
-    this.pauseOverlay.onclick = (event) => {
-      if (event.target !== this.pauseOverlay) return;
-      event.stopPropagation();
-      // From the settings screen the backdrop closes the whole menu; it does
-      // not matter which, and resuming is the friendlier outcome.
-      this.callbacks.onTogglePause();
-    };
-  }
-
-  /** Kept for the controller's existing call sites. */
+  /** Kept as the controller's vocabulary: `showPause` on pause, `hidePause` on resume. */
   showPause(options: { online: boolean }): void {
-    this.pauseOptions = options;
-    this.goToPauseMenu();
+    this.pauseMenu.show(options);
   }
 
-  /** The same settings exist in the main menu; this is the in-battle copy. */
-  private pauseSettings(): HTMLElement {
-    const section = el("section", "pause-settings");
-    const audio = this.callbacks.getAudioSettings();
-    section.append(
-      volumeRow("pause", "SFX", {
-        muted: audio.sfxMuted,
-        volume: audio.sfxVolume,
-        onMuted: (muted) => this.callbacks.setAudioSettings({ ...this.callbacks.getAudioSettings(), sfxMuted: muted }),
-        onVolume: (volume) => this.callbacks.setAudioSettings({ ...this.callbacks.getAudioSettings(), sfxVolume: volume })
-      }),
-      volumeRow("pause", "MUSIC", {
-        muted: audio.musicMuted,
-        volume: audio.musicVolume,
-        onMuted: (muted) => this.callbacks.setAudioSettings({ ...this.callbacks.getAudioSettings(), musicMuted: muted }),
-        onVolume: (volume) => this.callbacks.setAudioSettings({ ...this.callbacks.getAudioSettings(), musicVolume: volume })
-      }),
-      toggleRow("pause", "Edge scroll", isEdgeScrollEnabled(), (value) => {
-        setEdgeScrollEnabled(value);
-        this.callbacks.onControlSettingsChanged?.();
-      }),
-      toggleRow("pause", "Left-click orders", this.scheme === "left-orders", (value) => {
-        this.scheme = value ? "left-orders" : "right-orders";
-        saveMouseScheme(this.scheme);
-        this.mouse = mouseButtonLabels(this.scheme);
-        this.callbacks.onControlSettingsChanged?.();
-        this.lastSignature = "";
-        // Rebuild in place, on whichever pause screen is showing.
-        if (this.pauseSettingsVisible && this.pauseOptions) this.showPauseSettings(this.pauseOptions);
-        else this.goToPauseMenu();
-      })
-    );
-    const fullscreen = el("button", "ghost-button wide", "TOGGLE FULLSCREEN");
-    fullscreen.type = "button";
-    fullscreen.addEventListener("click", () => this.callbacks.onToggleFullscreen());
-    section.appendChild(fullscreen);
-    return section;
+  /** Re-open the menu on whichever screen was last showing. */
+  goToPauseMenu(): void {
+    this.pauseMenu.reopen();
+  }
+
+  showPauseSettings(): void {
+    this.pauseMenu.showSettings();
   }
 
   hidePause(): void {
-    this.pauseOverlay.classList.add("hidden");
-    this.pauseOverlay.onclick = null;
-    this.pauseSettingsVisible = false;
+    this.pauseMenu.hide();
+  }
+
+  /**
+   * Apply a mouse scheme the player chose in the pause menu.
+   *
+   * The button labels are quoted in five hint lines across the HUD, and the command
+   * card is diffed rather than rewritten, so a scheme change has to invalidate that
+   * diff or the hints keep naming the old buttons until something else moves.
+   */
+  private applyMouseScheme(scheme: MouseScheme): void {
+    this.scheme = scheme;
+    this.mouse = mouseButtonLabels(scheme);
+    this.lastSignature = "";
+  }
+
+  private controlsChanged(): void {
+    this.callbacks.onControlSettingsChanged?.();
   }
 
   showResults(options: {
@@ -1261,16 +1153,6 @@ export class BattleHud {
     viewerTeam: TeamId;
     online: boolean;
   }): void {
-    this.resultsOverlay.classList.remove("hidden");
-    clear(this.resultsOverlay);
-    const panel = el("div", "modal-panel results-panel");
-    const title = options.victory === null ? "STALEMATE" : options.victory ? "VICTORY" : "DEFEAT";
-    panel.append(
-      el("div", "modal-tag", `MISSION ${options.victory ? "ACCOMPLISHED" : options.victory === null ? "INCONCLUSIVE" : "FAILED"}`),
-      el("h2", `modal-title ${options.victory ? "victory" : options.victory === null ? "" : "defeat"}`, title),
-      el("p", "modal-copy", `Engagement duration ${formatClock(options.durationSeconds)}`)
-    );
-
     const table = el("div", "results-table");
     for (const player of options.players) {
       const row = el("div", `results-row${player.team === options.viewerTeam ? " own" : ""}`);
@@ -1283,25 +1165,30 @@ export class BattleHud {
       );
       table.appendChild(row);
     }
-    panel.appendChild(table);
 
-    const actions = el("div", "modal-actions modal-actions-stacked");
+    const actions: ModalAction[] = [];
     if (!options.online) {
-      const rematch = el("button", "primary-button", "RUN IT AGAIN");
-      rematch.type = "button";
-      rematch.addEventListener("click", () => this.callbacks.onRestart());
-      actions.append(rematch);
+      actions.push({ label: "RUN IT AGAIN", className: "primary-button", onClick: () => this.callbacks.onRestart() });
     }
-    const exit = el("button", options.online ? "primary-button" : "ghost-button", "RETURN TO COMMAND");
-    exit.type = "button";
-    exit.addEventListener("click", () => this.callbacks.onExit());
-    actions.append(exit);
-    panel.appendChild(actions);
-    this.resultsOverlay.appendChild(panel);
+    actions.push({
+      label: "RETURN TO COMMAND",
+      className: options.online ? "primary-button" : "ghost-button",
+      onClick: () => this.callbacks.onExit()
+    });
+
+    showModal(this.resultsOverlay, {
+      className: "results-panel",
+      tag: `MISSION ${options.victory ? "ACCOMPLISHED" : options.victory === null ? "INCONCLUSIVE" : "FAILED"}`,
+      title: options.victory === null ? "STALEMATE" : options.victory ? "VICTORY" : "DEFEAT",
+      titleClass: options.victory ? "victory" : options.victory === null ? "" : "defeat",
+      copy: `Engagement duration ${formatClock(options.durationSeconds)}`,
+      content: [table],
+      actions
+    });
   }
 
   hideResults(): void {
-    this.resultsOverlay.classList.add("hidden");
+    hideModal(this.resultsOverlay);
   }
 }
 
