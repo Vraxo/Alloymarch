@@ -1,5 +1,9 @@
 # Alloymarch
 
+<p align="center">
+  <img src="public/images/alloymarch-emblem.svg" width="220" alt="Alloymarch tank emblem" />
+</p>
+
 [![CI](https://github.com/Vraxo/Alloymarch/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Vraxo/Alloymarch/actions/workflows/ci.yml)
 
 A Rusted Warfare–inspired real-time strategy **vertical slice**: one deterministic simulation, three hosts (browser, AI, authoritative server), one command language.
