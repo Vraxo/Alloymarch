@@ -109,7 +109,7 @@ Explosion lighting comes from a fixed pool (`src/battle/render3d/blastLights.ts`
 
 Spectators/tests call `createSnapshot(state, null)` for an unfiltered view.
 
-Buildings that leave vision disappear from the snapshot; last-known ghost structures are a client-side memory concern, deliberately outside the simulation.
+Buildings that leave vision disappear from the snapshot; last-known ghost structures are a client-side memory concern, deliberately outside the simulation. The renderer draws a remembered structure with its own materials darkened toward the fog and its animations stopped — `updateVisual` parks a ghost where it was last seen and returns before touching any clock. A ghost that keeps sweeping its gun reads as a live defence, and one drawn as a flat pale silhouette reads as brighter than the thing it is supposed to be a memory of. Enemy units are not remembered at all: they vanish with the vision.
 
 ## Local browser host
 

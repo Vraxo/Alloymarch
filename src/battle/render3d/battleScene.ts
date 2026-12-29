@@ -913,6 +913,7 @@ export class BattleScene {
       if (alive.has(id)) continue;
       this.entityLayer.remove(visual.group);
       for (const material of visual.buildMaterials) material.dispose();
+      disposeGhostMaterials(visual.group);
       disposeGroup(visual.group, false);
       this.entities.delete(id);
       const ring = this.selectionRings.get(id);
@@ -1053,6 +1054,30 @@ export class BattleScene {
     if (visual.ghost !== ghost) {
       tintGhost(visual.group, ghost);
       visual.ghost = ghost;
+    }
+
+    if (ghost) {
+      /*
+       * A remembered structure is a memory, not a participant: park it where it
+       * was last seen and stop every clock it drives.
+       *
+       * It used to keep animating — the idle turret sweep, the rotor spin, the
+       * hover bob, the barrel recoil — because this ran for remembered
+       * structures exactly as it runs for live ones, which reads as "that thing
+       * is still there and still working". The ghost exists because it may be
+       * neither.
+       */
+      visual.x = entity.x;
+      visual.y = entity.y;
+      visual.targetX = entity.x;
+      visual.targetY = entity.y;
+      visual.targetFacing = entity.facing;
+      visual.group.position.set(entity.x, visual.height, entity.y);
+      if (entity.category === "building") {
+        // A remembered build site keeps the stump it was last seen as.
+        visual.group.scale.y = entity.built ? 1 : 0.25 + Math.max(0.08, entity.buildProgress) * 0.75;
+      }
+      return;
     }
 
     visual.targetX = entity.x;
@@ -2159,6 +2184,7 @@ export class BattleScene {
     for (const visual of this.entities.values()) {
       this.entityLayer.remove(visual.group);
       for (const material of visual.buildMaterials) material.dispose();
+      disposeGhostMaterials(visual.group);
       disposeGroup(visual.group, false);
     }
     this.entities.clear();
@@ -2203,7 +2229,10 @@ export class BattleScene {
   dispose(): void {
     this.disposed = true;
     this.resizeObserver?.disconnect();
-    for (const visual of this.entities.values()) disposeGroup(visual.group, false);
+    for (const visual of this.entities.values()) {
+      disposeGhostMaterials(visual.group);
+      disposeGroup(visual.group, false);
+    }
     this.entities.clear();
     for (const visual of this.projectiles.values()) {
       this.projectileLayer.remove(visual.mesh);
@@ -2301,25 +2330,80 @@ function buildingActionRadius(entity: BuildingState): number {
   return level.weapon?.range ?? level.interceptRadius ?? level.repairAura?.radius ?? 0;
 }
 
+/**
+ * The tone a remembered structure is pushed toward: the fog it now sits in.
+ *
+ * Darker than the battlefield rather than lighter. A ghost is "you remember
+ * this was here", and the one thing it must not be is the brightest object on
+ * the field.
+ */
+const GHOST_TINT = new THREE.Color(0x141a1f);
+
+interface GhostMaterials {
+  originalMaterial?: THREE.Material | THREE.Material[];
+  ghostMaterial?: THREE.Material | THREE.Material[];
+}
+
+/**
+ * The model's own materials, dimmed.
+ *
+ * This used to be one unlit `MeshBasicMaterial` at `#8899aa` and 34% opacity for
+ * every mesh, which over grass reads as a flat white silhouette: an enemy
+ * structure the fog had closed over turned pale and bright, the opposite of
+ * fading out. Cloning the real materials and darkening them keeps the lit
+ * shape, the team paint and the silhouette, and costs one material per mesh for
+ * as long as the memory lasts.
+ */
+function ghostMaterialsFor(material: THREE.Material | THREE.Material[]): THREE.Material | THREE.Material[] {
+  const dim = (source: THREE.Material): THREE.Material => {
+    const clone = source.clone();
+    const lit = clone as THREE.MeshStandardMaterial;
+    if (lit.color) lit.color.multiplyScalar(0.4).lerp(GHOST_TINT, 0.55);
+    // A memory of a structure does not glow: its lamps are what tells a player
+    // at a glance that something is still running.
+    if (lit.emissive) lit.emissive.setRGB(0, 0, 0);
+    if ("emissiveIntensity" in lit) lit.emissiveIntensity = 0;
+    clone.transparent = true;
+    clone.opacity = 0.82;
+    clone.depthWrite = true;
+    return clone;
+  };
+  return Array.isArray(material) ? material.map(dim) : dim(material);
+}
+
+/** Swap a model between its live look and its remembered one. */
 function tintGhost(group: THREE.Group, ghost: boolean): void {
   group.traverse((child) => {
     const mesh = child as THREE.Mesh;
     if (!mesh.isMesh) return;
-    const userData = mesh.userData as { originalMaterial?: THREE.Material | THREE.Material[]; ghostMaterial?: THREE.Material };
+    const userData = mesh.userData as GhostMaterials;
     if (ghost) {
       if (!userData.originalMaterial) userData.originalMaterial = mesh.material;
-      if (!userData.ghostMaterial) {
-        userData.ghostMaterial = new THREE.MeshBasicMaterial({
-          color: 0x8899aa,
-          transparent: true,
-          opacity: 0.34,
-          depthWrite: false
-        });
-      }
+      if (!userData.ghostMaterial) userData.ghostMaterial = ghostMaterialsFor(userData.originalMaterial);
       mesh.material = userData.ghostMaterial;
     } else if (userData.originalMaterial) {
       mesh.material = userData.originalMaterial;
     }
+  });
+}
+
+/**
+ * Drop the ghost-side materials of a model that is leaving the scene.
+ *
+ * The originals are shared with the model factory, so they must survive; the
+ * dim clones belong to this one structure and would otherwise sit in the
+ * program cache for the rest of the match.
+ */
+function disposeGhostMaterials(group: THREE.Object3D): void {
+  group.traverse((child) => {
+    const mesh = child as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const userData = mesh.userData as GhostMaterials;
+    const materials = userData.ghostMaterial;
+    if (!materials) return;
+    if (Array.isArray(materials)) materials.forEach((material) => material.dispose());
+    else materials.dispose();
+    userData.ghostMaterial = undefined;
   });
 }
 

@@ -263,6 +263,14 @@ replay sides carry the mutation.
 - **Benchmark harness** (`tests/tooling/benchHarness.test.ts`): fixtures are the size
   the documentation claims, which is what makes the benchmark numbers mean
   anything.
+- **Ghost memory** (`tests/dom/fogGhost.test.ts`): a real `BattleScene`, one
+  enemy turret, and the fog closing over it. The remembered structure must keep
+  the model's own materials (darkened, translucent) rather than one flat pale
+  material, must stop its idle turret sweep, and must come back in full colour
+  and sweeping again when it is scouted a second time. The sweep is asserted to
+  be *running* before the fog arrives, or freezing it would prove nothing. Both
+  halves were checked against the old code: restoring the flat ghost fails the
+  colour test, removing the freeze fails the turret test.
 - **Light count** (`tests/unit/blastLights.test.ts`,
   `tests/dom/blastLightStability.test.ts`): three.js bakes the number of each
   light type into every lit material's shader, so a light that appears with the
