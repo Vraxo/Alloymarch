@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import * as THREE from "three";
 import {
   applyBuildingLevelVisuals,
+  cloneModelMaterials,
   createBuildingModel,
+  createUnitModel,
   TEAM_PALETTES
 } from "../../src/battle/render3d/models";
 import { buildingDefinition } from "../../src/content/buildings";
@@ -132,5 +134,83 @@ describe("factory footprints", () => {
       expect(size.x).toBeLessThanOrEqual(def.footprint.w * tile);
       expect(size.z).toBeLessThanOrEqual(def.footprint.h * tile);
     }
+  });
+});
+
+/**
+ * Material ownership.
+ *
+ * The renderer releases an entity visual when the entity dies, leaves vision or the
+ * match ends. What it may dispose there is only what that visual was given its own
+ * copy of — the shared cache is what keeps a hundred tanks in one shader, and
+ * disposing a cache entry on a kill forces every other live hull of that type to
+ * rebuild it. That used to happen, because the scene collected "all standard
+ * materials on this model" as the set it owned.
+ */
+describe("material ownership", () => {
+  function meshMaterials(group: THREE.Object3D): THREE.Material[] {
+    const found: THREE.Material[] = [];
+    group.traverse((child) => {
+      if (!(child instanceof THREE.Mesh)) return;
+      const material = child.material;
+      if (Array.isArray(material)) found.push(...material);
+      else if (material) found.push(material);
+    });
+    return found;
+  }
+
+  it("hands every unit of a kind the same material objects", () => {
+    const first = createUnitModel("tank", TEAM_PALETTES[0]);
+    const second = createUnitModel("tank", TEAM_PALETTES[0]);
+    const shared = meshMaterials(first).filter((material) => meshMaterials(second).includes(material));
+    expect(shared.length).toBeGreaterThan(0);
+  });
+
+  it("returns exactly the materials a cloned model owns", () => {
+    const model = createUnitModel("tank", TEAM_PALETTES[0]);
+    const before = meshMaterials(model);
+    const owned = cloneModelMaterials(model);
+    expect(owned.length).toBeGreaterThan(0);
+    // Every material now on the model is one the caller was handed, and none of the
+    // originals it replaced are still reachable from it.
+    for (const material of meshMaterials(model)) expect(owned).toContain(material);
+    for (const material of before) expect(owned).not.toContain(material);
+  });
+
+  it("leaves the shared cache usable when a model releases only its own", () => {
+    const first = createUnitModel("tank", TEAM_PALETTES[0]);
+    const cached = meshMaterials(first)[0];
+    let cacheDisposed = false;
+    cached.addEventListener("dispose", () => {
+      cacheDisposed = true;
+    });
+
+    const mine = createUnitModel("tank", TEAM_PALETTES[0]);
+    for (const material of cloneModelMaterials(mine)) material.dispose();
+    expect(cacheDisposed).toBe(false);
+
+    // The stronger check: the cache still hands out that same material object, so a
+    // unit built after the release is unaffected by it.
+    const later = createUnitModel("tank", TEAM_PALETTES[0]);
+    expect(meshMaterials(later)).toContain(cached);
+  });
+
+  it("gives two meshes that shared a material the same clone", () => {
+    const model = createBuildingModel("fabricator", TEAM_PALETTES[1]);
+    // A factory model does reuse materials across meshes — otherwise the whole
+    // cache, and this test, would be pointless.
+    const sources = new Set(meshMaterials(model));
+    expect(
+      meshMaterials(model).length,
+      "a model should reference more meshes than distinct materials"
+    ).toBeGreaterThan(sources.size);
+
+    const owned = cloneModelMaterials(model);
+    // One clone per distinct source, and no source left behind: if this ever
+    // returns one entry per mesh, a model fragments into parts that no longer
+    // share a shader program, and the returned set stops being what to dispose.
+    expect(owned.length).toBe(sources.size);
+    expect(new Set(owned).size).toBe(owned.length);
+    for (const material of meshMaterials(model)) expect(owned).toContain(material);
   });
 });

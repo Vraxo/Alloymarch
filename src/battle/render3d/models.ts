@@ -51,6 +51,38 @@ export function paletteForCommander(slot: number | null | undefined, team: TeamI
   return COMMANDER_PALETTES[commanderColorIndex(slot)] ?? TEAM_PALETTES[team];
 }
 
+/**
+ * Give one model its own materials, and hand back the clones.
+ *
+ * Everything this factory builds shares two caches: geometries by dimensions and
+ * materials by `kind:color:emissive`. That is the point — hundreds of tanks are one
+ * draw state, and a material the shader has already compiled is a frame that does
+ * not stall. But it means a model drawn from the cache owns *nothing*: a structure
+ * that fades in during construction would fade in every other copy of itself, and
+ * a visual that disposed its materials on death would force every live hull of that
+ * type to rebuild its shader.
+ *
+ * So the caller clones, and the returned list is the complete set of materials that
+ * clone — the only set the caller may dispose. Anything still on a mesh but absent
+ * from this list belongs to the cache and must outlive the entity.
+ */
+export function cloneModelMaterials(group: THREE.Object3D): THREE.Material[] {
+  const cache = new Map<THREE.Material, THREE.Material>();
+  const clone = (material: THREE.Material): THREE.Material => {
+    const existing = cache.get(material);
+    if (existing) return existing;
+    const copy = material.clone();
+    cache.set(material, copy);
+    return copy;
+  };
+  group.traverse((child) => {
+    if (!(child instanceof THREE.Mesh)) return;
+    const material = child.material;
+    child.material = Array.isArray(material) ? material.map(clone) : clone(material);
+  });
+  return [...cache.values()];
+}
+
 const geometryCache = new Map<string, THREE.BufferGeometry>();
 const materialCache = new Map<string, THREE.Material>();
 
