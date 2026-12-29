@@ -20,10 +20,10 @@ a test runs, not a statement about what it is testing:
 
 | Folder | What belongs | Files | Tests |
 | --- | --- | --- | --- |
-| `tests/unit/` | one module, no I/O | 30 | — |
-| `tests/dom/` | components that need jsdom | 25 | — |
-| `tests/integration/` | several real components, at most one seam faked | 11 | — |
-| `tests/tooling/` | the coverage gate and bench harness themselves | 4 | — |
+| `tests/unit/` | one module, no I/O | 38 | 255 |
+| `tests/dom/` | components that need jsdom | 29 | 228 |
+| `tests/integration/` | several real components, at most one seam faked | 11 | 109 |
+| `tests/tooling/` | the coverage gate and bench harness themselves | 4 | 29 |
 
 And the layers that are not Vitest suites at all:
 
@@ -279,6 +279,32 @@ replay sides carry the mutation.
   during and after a blast, and assert that the blast still lights the ground —
   otherwise "no recompiles" would be satisfied by a dark pool. Ran against the
   old code, two of the three fail.
+
+- **Visual lifetimes** (`tests/unit/visualPool.test.ts`): a pool entry is released
+  on the first frame after its id stops arriving, never the one where it was created;
+  a displaced entry is released rather than silently overwritten; a release that
+  cascades (an entity dying must also drop its selection and range rings) drains both
+  pools; and teardown releases what a mid-frame sweep has not. Written against
+  `visualPool.ts` directly, with no GL context, because the bug this prevents was in the
+  bookkeeping and not the pixels: `dispose()` freed a different set of objects than
+  `rebind()` did, and the two had already drifted apart.
+- **Material ownership** (`tests/unit/models.test.ts`): two units of a kind must share
+  material objects, `cloneModelMaterials` must hand back exactly the clones the caller
+  now owns (one per distinct source, not one per mesh), and disposing those must leave
+  the shared cache usable by the next unit built. Restoring the old behaviour — collect
+  every `MeshStandardMaterial` found on the model — fails the ownership test, which is
+  how a corpse used to dispose geometry that living units were still drawing.
+- **Modals** (`tests/dom/modalPanel.test.ts`, `tests/dom/resultsScreen.test.ts`): the
+  shell rebuilds the panel instead of stacking a second one, a pause list is not a
+  footer row, and a click inside the panel never counts as "clicked outside" — the rule
+  that stops a volume-drag from dismissing the menu. The scoreboard's own tests pin the
+  things a player reads: the verdict wording per outcome, the viewer's row marked as
+  theirs, and that an online match offers no rematch.
+- **Pause menu coupling** (`tests/dom/pauseMenu.test.ts`): the menu edits the mouse
+  scheme but the HUD owns it, so the test flips the toggle and asserts the HUD's own
+  hint lines relabel on the next frame. Deleting that hand-off leaves storage correct,
+  the toggle truthful on next launch, and five lines of on-screen help naming the wrong
+  mouse button — which is exactly the failure mode an extraction of this kind produces.
 
 ## The server
 

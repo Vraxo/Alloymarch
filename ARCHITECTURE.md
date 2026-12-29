@@ -60,6 +60,7 @@ way: the engine compiles against `lib: ["ES2022"]` with no DOM at all.
 | `math.ts` | `clamp`, `clamp01`, `clampByte`, `lerp`, `remap`, `approach`, `damp`, `wrapAngle`, `angleDelta`, `lerpAngle`, `angleBetween`, `distance`, `spreadAngle`, `directionOf` |
 | `format.ts` | `formatNumber`, `formatCost`, `formatClock`, `formatPercent`, `cssPercent`, `toCssColor` |
 | `stepClock.ts` | `StepClock` — fixed-step banking, per-frame budgets, backlog discard, frame-delta clamping |
+| `visualPool.ts` | `VisualPool` — keyed per-frame objects with one release callback and a sweep that collects everything not seen |
 
 Three rules decided where the line was drawn, and they are worth stating because
 they are what makes this layer more than a `utils.js`:
@@ -79,6 +80,23 @@ they are what makes this layer more than a `utils.js`:
 - **Time-based smoothing is a primitive.** Four `1 - Math.exp(-dt * n)` calls in
   the renderer became `damp(dt, n)`. The inline forms were correct but each was a
   chance to write the version that runs at a different speed on a 120 Hz panel.
+- **A lifetime is a primitive too.** `VisualPool` came out of the renderer, where six
+  `Map`s each hand-rolled the same three moves — create on first sighting, keep while
+  the id keeps arriving, destroy when it stops — and had to repeat them on death, on a
+  sweep, on a match switch and on teardown. Four of those paths had already drifted:
+  `dispose()` leaked the cloned materials `rebind()` freed, and both un-hooked
+  selection rings from a different place. The pool makes "how many ways can this object
+  die?" one question with one answer, and it is Three.js-free so the lifecycle is
+  testable without a GL context.
+
+The renderer's `disposeGroup` sits just below the line: it is the mirror-image rule
+about *ownership*, and it is why `cloneModelMaterials` now returns the clones it made.
+A model is assembled from shared cached geometry and materials so a hundred tanks draw
+in one batch; releasing one must free only what that instance was handed its own copy
+of. Asking the scene to guess — "traverse and dispose whatever looks like a material" —
+is what made the wrecks free shared geometry out from under living units. Ownership is
+now decided where the object is made, and `tests/unit/models.test.ts` asserts the
+shared cache survives a release.
 
 `src/app/preferences.ts` sits just above the line on purpose: it is the one door
 to `localStorage`, so a key is spelled once, each value knows its own encoding,
@@ -182,6 +200,27 @@ had grown its own copy of the mute switch — four in total, all deriving the ne
 from the button's class list, and only some of them mirroring `aria-pressed` or
 repainting the slider fill.
 
+Two further splits in the same direction came from asking which of the HUD's jobs do
+*not* run every frame:
+
+- `src/app/modalPanel.ts` is the shell the pause menu, the results screen and the
+  confirmation dialogs are built from — unhide, empty, tag/title/copy, a row of buttons,
+  and the one detail every copy had to rediscover: a backdrop click dismisses only when
+  the click landed on the dimmed field, so dragging a volume slider and releasing outside
+  its track never closes the menu.
+- `src/battle/pauseMenu.ts` is the whole field pause menu, extracted from `BattleHud`.
+  The HUD diffs a match snapshot; the pause menu renders while the simulation is stopped
+  and rebuilds from user preferences, so it owned three fields and four methods nothing
+  else in the class read. The HUD keeps the mouse scheme (the input layer and five hint
+  lines read it) and hands the menu a getter and a setter; `tests/dom/pauseMenu.test.ts`
+  asserts that flipping the scheme in the menu still relabels the HUD's own hints on the
+  next frame, which is the coupling that split could silently break.
+
+The split rule for the shell is the mirror of the engine's: shared *structure* moves into
+`src/app`, but shared *state* needs an owner. A modal has no state of its own beyond
+which overlay is up, so six call sites can share one builder. The mouse scheme does have
+state, so exactly one module reads and writes it and everyone else is told.
+
 ## AI
 
 The bot is an ordinary player:
@@ -263,6 +302,9 @@ Server → client:
 | `tests/unit/engineFormat.test.ts` | Currency/clock/percent output (no negative clocks, no 140% health bars), and the audio preference store persisting and re-pushing |
 | `tests/unit/stepClock.test.ts` | Banking, per-frame budgets, backlog discard, restored-tab deltas, paused hosts accruing no debt |
 | `tests/unit/difficulty.test.ts` | Rank ordering, monotonic income/aggression, unique seat names, junk-rank sanitisation |
+| `tests/unit/visualPool.test.ts` | Entries survive only the frames they are seen in, a displaced entry is released not overwritten, cascading releases (entity → its rings) and teardown both drain the pool, and a sweep during a release cannot skip an entry |
+| `tests/dom/modalPanel.test.ts` | Panel rebuild replaces rather than accumulates, list vs footer button layouts, and backdrop dismissal that ignores a click inside the panel |
+| `tests/unit/models.test.ts` | Every unit of a kind shares one material, a cloned model owns exactly the clones it was handed, and releasing them leaves the shared cache usable |
 | `tests/unit/preferences.test.ts` | Key registry, each value's encoding, and a browser that refuses `localStorage` degrading instead of throwing |
 | `scripts/multiplayer-smoke-test.ts` | Real WebSocket clients: matchmaking, commands, surrender, private rooms, practice AI, match end |
 | `scripts/check-architecture.mjs` | Layering, engine host-neutrality and determinism guards |
@@ -283,6 +325,8 @@ Floating-point results are stable within a JS engine/runtime; cross-engine bit-e
 - **New AI rank:** add one entry to `DIFFICULTY_PROFILES` in `src/game/difficulty.ts`. The menu list, the skirmish briefing, the local roster's income and the server's bot seat all derive from it.
 - **New deployment pad:** add one entry to `COMMANDER_COLORS` in `src/content/commanderColors.ts`. The renderer's `COMMANDER_PALETTES` and `TEAM_PALETTES` are built from that table, so the DOM shell and the 3D field cannot drift on what a pad looks like.
 - **New host-visible setting:** add the key to `PREF_KEYS` in `src/app/preferences.ts` and read it through the helper matching its encoding.
+- **New modal or confirmation dialog:** call `showModal` in `src/app/modalPanel.ts` rather than rebuilding a `modal-panel` by hand; it owns the panel classes, the button layouts and the backdrop rule.
+- **New per-frame visual in the renderer:** add a `VisualPool` in `battleScene.ts` with its release callback, `acquire` it while syncing from the view, and `sweep` at the end. Do not add a `Map` and a hand-written teardown pass — that is the shape that leaked.
 - **Commander colours:** the pad palette lives in `src/content/commanderColors.ts`; the renderer's `COMMANDER_PALETTES` and the DOM hex strings are both read from it, so a hue is tuned in one place.
 - **New maps:** add a `MAP_PRESETS` entry and generation parameters in `src/game/map.ts`.
 - **New game modes:** implement another server room type or a new controller config; keep commands and `stepMatch` untouched.
